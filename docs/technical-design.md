@@ -146,15 +146,15 @@ CREATE VIRTUAL TABLE clips_fts USING fts5(
 
 ```tsx
 <Window id="picker" kind="popup" frame="none" level="floating" workspaces="all"
-        activate={false} taskbar={false} closeOnEscape={false} closeOnBlur={false} defaultSize={{ width: 360, height: 480 }} />
+        activate={false} focusable={isSearchMode} taskbar={false} closeOnEscape={false} closeOnBlur={false} defaultSize={{ width: 360, height: 480 }} />
 ```
 
-高度按 10 行 + 搜索框 + 分类栏定，上面的数值是占位，做界面时再定。
+高度按 10 行 + 搜索框 + 分类栏定，上面的数值是占位，做界面时再定。Windows 浏览态必须同时设 `focusable={false}`（否则仅 `activate={false}` 点击时仍会抢焦点，见 7.1 V1），进入搜索态时动态切为 `true` 再 `focus()`。
 
 ### 3.2 唤起
 
 1. 快捷键默认 `mod+shift+v`，可在设置里改。普通组合键用 `GlobalShortcut.register`，返回 `false`（被占用）时提示。
-2. **Windows 支持设为 Win+V**：系统剪贴板历史占用它，`RegisterHotKey` 会失败。录到 Win+V（以及其他系统保留的 Win 组合）时改由 Rust 的低级键盘钩子（`WH_KEYBOARD_LL`）拦截并吞掉按键，并处理 Win 键松开时不弹出开始菜单。不改注册表、不重启资源管理器。备选：写 `HKCU\...\Explorer\Advanced\DisabledHotkeys=V` 关闭系统的 Win+V 后正常注册，但需重启资源管理器。待 Windows 实测。
+2. **Windows 支持设为 Win+V**：系统剪贴板历史占用它，`RegisterHotKey` 会失败。录到 Win+V（以及其他系统保留的 Win 组合）时改由 Rust 的低级键盘钩子（`WH_KEYBOARD_LL`）拦截并吞掉按键，并在吞掉 `V` 时注入一次未分配虚拟键的 key-up（`VK 0xFF`，带自定义 `dwExtraInfo` 标记）使系统不将松开 Win 键识别为单独按下，从而不弹出开始菜单。不改注册表、不重启资源管理器。（Windows 实测通过，见 7.1 V3。）
 3. 触发后先调 Rust `captureTarget()`，一次返回：文本光标矩形（macOS 辅助功能 API 取焦点元素的选区范围，Windows 先 `GetGUIThreadInfo` 的 caret、再 UIA；取不到为 `null`）、鼠标坐标和当前前台应用 / 窗口句柄。坐标都换算成 NSH 的屏幕坐标（主显示器左上角为原点、单位为点）。必须在显示窗口之前调用。
 4. 定位与 CleanClip 一致：**优先贴文本光标，取不到再用鼠标位置**。有文本光标时窗口左上角放在光标矩形下方 4 pt、左对齐；否则放在鼠标右下方 8 pt。TS 用 `displays()` 找到锚点所在显示器，超出 `visibleBounds` 时向左 / 向上翻转并夹紧（向上翻转时放在光标矩形上方，不遮住当前行）。不少应用（部分 Electron、终端、自绘编辑器）不暴露文本光标，会落到鼠标位置。
 5. 重置状态：清空搜索、选中第一条、回到第一页；然后 `show()`，**不调用 `focus()`**。
@@ -211,7 +211,7 @@ CREATE VIRTUAL TABLE clips_fts USING fts5(
 1. TS：`picker.hide()`。
 2. Rust `paste(id, { plain, restoreFocus })`：
    - 从库里取出该记录的全部格式，带自写标记写入系统剪贴板；
-   - 仅窗口已激活时（`restoreFocus`，即 Windows 搜索状态或 macOS 回退方案）：把焦点还给 `captureTarget()` 记下的目标（macOS 激活该应用，Windows `SetForegroundWindow`），轮询到它确实在前台，最多 300 ms；
+   - 仅窗口已激活时（`restoreFocus`，即 Windows 搜索状态或 macOS 回退方案）：把焦点还给 `captureTarget()` 记下的目标（macOS 激活该应用；Windows 需在 `picker.hide()` **之前**、本进程仍持有前台权时调用 `SetForegroundWindow`，再轮询到目标在前台，最多 300 ms，之后隐藏窗口，避免 Windows 前台锁导致 `SetForegroundWindow` 失败）；
    - 合成 Cmd+V / Ctrl+V（macOS `CGEvent`，Windows `SendInput`）；Windows 上若触发键是 Win+V，先等 Win 键松开再发；
    - 更新 `last_used_at`、`use_count`。
 3. 粘贴后该内容留在系统剪贴板上（不恢复之前的内容）。
@@ -295,6 +295,22 @@ Rust 依赖：`rusqlite`（bundled）、`clipboard-rs`、`sha2`、`image`（缩�
 | V7 | 写回剪贴板 + 合成 Cmd/Ctrl+V 能粘贴到原输入位置（文本、图片、富文本、文件各试一次） | macOS / Windows | — |
 
 macOS 的在本机做；Windows 的需要一台 Windows 机器（开 Windows 子会话）。
+
+### 7.1 Windows 实测结论（Stage 0）
+
+测试环境：Windows Server 2022（1600×1200，96 DPI / 100% 缩放）、`nsh 0.9.0 (ec27ee3 nightly 2026-12-14)`、Rust `windows 0.62.2` + `clipboard-rs 0.3.6`、微软拼音中文输入法（`zh-Hans-CN`，`HKL=0x08040804`）。
+
+| # | 结论 | 实测结果与设计调整 |
+|---|---|---|
+| V1 | **通过（需加 `focusable={false}`）** | 仅设 `activate={false}` 时 NSH 显示走 `SW_SHOWNOACTIVATE` 不抢焦点，但不会设 `WS_EX_NOACTIVATE` / `MA_NOACTIVATE`（`exstyle=0x00000088`），鼠标点击窗口会抢走前台焦点。**调整**：浏览态同时传 `focusable={false}`（实测 `exstyle=0x08000088`，`WS_EX_NOACTIVATE=true`、`WS_EX_TOOLWINDOW=true`、`WS_EX_TOPMOST=true`），显示与点击按钮（`onPress` 正常触发）均保持 `notepad.exe` 在前台；进入搜索态时动态将 `focusable` 改为 `true` 并调用 `Window.get("picker")?.focus()`，NSH 动态移除 `WS_EX_NOACTIVATE` 并激活窗口。无需在 Rust 侧改原生窗口属性。 |
+| V3 | **通过（走主方案）** | 1) **Win+V 拦截**：`WH_KEYBOARD_LL` 拦截并吞掉 `V` 时，若不补发掩码键，松开 `LWin` 会弹出开始菜单（`SearchApp.exe`）；注入 `VK 0xFF` key-up（带自定义 `dwExtraInfo` 标记）后，前台保持原应用、开始菜单与系统剪贴板历史均不弹出。<br>2) **导航键与外部点击**：`WH_KEYBOARD_LL` 可在原应用保持前台时完整截获并吞掉 `↑/↓/0-9/Enter/Esc`，原应用不收字符；同线程 `WH_MOUSE_LL` 可检测窗口外点击。<br>3) **首字符重放 + 中文输入法**：在 Notepad 处于微软拼音中文态下，钩子吞掉首键 `h` → 激活 NSH popup（`<Input>` 聚焦）→ 等待 `GetForegroundWindow()` 就绪 + 约 30 ms 后用 `SendInput` **同时带 `wVk` 与硬件扫描码 `wScan`**（取自 `KBDLLHOOKSTRUCT.scanCode` / `MapVirtualKeyW`）重放 `h` → 续打 `a` `o` `Space`，NSH `<Input>` 正常拼出 `好`（Notepad 未收到任何字符）。实现注意点：`SetFocus` 必须在窗口所属 UI 线程调用；激活过渡期（~30–50 ms）内到达的后续按键建议暂存排队再按序重放，避免快打乱序。 |
+| V4 | **通过（含退化过滤规则）** | 进程开启 `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`，物理坐标除以 `GetDpiForWindow / 96.0` 转逻辑 pt。实测 5 个应用 / 7 个输入场景：<br>- **Notepad (`Edit`)**：`GetGUIThreadInfo` 命中；UIA 不支持。<br>- **WordPad (`RICHEDIT50W`)**：`GetGUIThreadInfo`、UIA `TextPattern2.GetCaretRange`、`TextPattern.GetSelection` 均命中。<br>- **Chrome 地址栏 (`OmniboxViewViews`)**：`GetGUIThreadInfo` 无；UIA `TextPattern2` 不支持；**`TextPattern.GetSelection` 命中**。<br>- **Chrome 网页 `contenteditable`**：`GetGUIThreadInfo` 无；**UIA `TextPattern.GetSelection` 命中**。<br>- **Chrome 网页 `<textarea>`**：`GetGUIThreadInfo` 无；UIA `TextPattern.GetSelection` 返回**退化空矩形 `(0,0,1,0)`**（高度为 0）。<br>- **PowerShell (`conhost.exe`)**：`GetGUIThreadInfo` 命中；UIA `GetSelection` 返回空。<br>- **Explorer（文件列表）**：均无文本光标，按预期落到鼠标位置。<br>**调整**：查询顺序定为 `GetGUIThreadInfo` → UIA `TextPattern2.GetCaretRange` → UIA `TextPattern.GetSelection` → 鼠标位置；必须校验返回矩形 `height > 0` 且非 `(0,0)` 退化矩形，否则视为无效并退回鼠标位置。 |
+| V7 | **通过（含焦点恢复顺序调整）** | 四种类型均通过 `clipboard-rs` 写回 + `SendInput` Ctrl+V（含等待 Win 键松开）实测粘贴成功：<br>- **纯文本**（附自定义 `RegisterClipboardFormatW` 自写标记）→ Notepad，光标处精确插入。<br>- **富文本**：RTF → WordPad（保留粗体/斜体）；HTML → Chrome `contenteditable`（保留粗体/斜体与中文）。<br>- **图片**（64×64 PNG）→ WordPad，图片正常嵌入。<br>- **文件列表**（`CF_HDROP`）→ Explorer 目标目录，文件实际复制到目标文件夹并校验内容一致。<br>**调整**：1) `clipboard-rs` 的单格式 `set_*` 会清空剪贴板，多格式写回需用批量 `set(Vec<ClipboardContent>)` 后再以 `OpenClipboard` + `SetClipboardData`（不调 `EmptyClipboard`）追加自定义自写标记；2) `restoreFocus: true` 时必须在 `picker.hide()` **之前**（本进程仍为前台时）调用 `SetForegroundWindow(target)` 并轮询确认前台切换，否则非前台进程调用易被 Windows 前台锁拦截（实测后台进程调 `SetForegroundWindow` 300 ms 超时失败）。 |
+
+**Windows 阶段 0 未覆盖项（需在后续真机 / 阶段 7 补测）**：
+- **UIPI 跨权限退化**：当前测试机为管理员提权会话（`TokenIsElevated=true`），未能复现「普通权限 MyClip 向管理员窗口 `SendInput` 被 UIPI 拦截」的场景；3.6 节的 UIPI 检测与 `copiedOnly` 退化设计保留，待非提权标准用户环境验证。
+- **未安装的常用第三方应用**：测试机未安装 VS Code、Windows Terminal、微信、Office，V4 光标定位成功率尚未覆盖这些应用；且单显示器 100% 缩放，高 DPI（125%/150%/200%）与多屏跨 DPI 坐标换算待真机复测。
+- **按应用独立输入法模式**：Windows 默认全局输入法下微软拼音重放已通过；「允许我为每个应用窗口使用不同的输入法」开启时的跨窗口 IME 状态同步未测。
 
 ## 8. 实施计划
 
