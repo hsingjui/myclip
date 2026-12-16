@@ -238,7 +238,7 @@ function SettingClearHistory() {
 			<Button
 				accessibilityLabel="连收藏一起清空"
 				onPress={() => clearHistoryIncludePinned.update((prev) => !prev)}
-				class="h-8 flex-row items-center gap-1.5 rounded-[8px] border px-2.5 transition-colors duration-150"
+				class="h-8 flex-row items-center rounded-[8px] border px-3 transition-colors duration-150"
 				classList={{
 					"border-primary bg-primary/10": clearHistoryIncludePinned(),
 					"border-border bg-card hover:bg-secondary/60":
@@ -246,7 +246,7 @@ function SettingClearHistory() {
 				}}
 			>
 				<Text
-					class="-translate-y-[0.5px] text-[13px] leading-5"
+					class="-translate-y-[0.5px] text-[14px] leading-5"
 					classList={{
 						"font-medium text-primary": clearHistoryIncludePinned(),
 						"font-normal text-muted-foreground": !clearHistoryIncludePinned(),

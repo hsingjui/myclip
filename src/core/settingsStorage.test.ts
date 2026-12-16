@@ -1,5 +1,6 @@
 import { expect, test } from "nsh/test";
 import {
+	clipboardTextMatchesDeletedClip,
 	computeClearSince,
 	formatByteSize,
 	formatShortcutLabel,
@@ -129,4 +130,31 @@ test("keyEventToShortcut and formatShortcutLabel handle modifiers and platforms"
 		},
 	};
 	expect(keyEventToShortcut(modifierOnly, true)).toBeNull();
+});
+
+test("clipboardTextMatchesDeletedClip normalizes whitespace and avoids short-prefix false positives", () => {
+	const items = [
+		{ kind: "text" as const, pinned: false, preview: "hello world" },
+		{ kind: "text" as const, pinned: false, preview: "a" },
+		{ kind: "text" as const, pinned: true, preview: "secret pinned" },
+		{ kind: "text" as const, pinned: false, preview: "x".repeat(200) },
+	];
+
+	// Multiline clipboard text matches whitespace-collapsed preview
+	expect(clipboardTextMatchesDeletedClip("hello\n  world\n", items, true)).toBe(
+		true,
+	);
+	// Short preview "a" must not falsely match unrelated "apple"
+	expect(clipboardTextMatchesDeletedClip("apple", items, true)).toBe(false);
+	// Pinned clip is preserved when keepPinned=true, matched when keepPinned=false
+	expect(clipboardTextMatchesDeletedClip("secret pinned", items, true)).toBe(
+		false,
+	);
+	expect(clipboardTextMatchesDeletedClip("secret pinned", items, false)).toBe(
+		true,
+	);
+	// Truncated 200-char preview matches longer clipboard text by prefix
+	expect(
+		clipboardTextMatchesDeletedClip(`${"x".repeat(200)} trailing`, items, true),
+	).toBe(true);
 });

@@ -17,7 +17,10 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::Value};
 use tokio::sync::{broadcast, oneshot};
 
 use super::{
-    cleanup::{DEFAULT_AGE_CLEANUP_INTERVAL, delete_clip_ids, exec_cleanup_orphans, exec_prune},
+    cleanup::{
+        DEFAULT_AGE_CLEANUP_INTERVAL, delete_clip_ids, exec_cleanup_orphans, exec_prune,
+        load_persisted_limits, save_persisted_limits,
+    },
     schema::{
         INLINE_BLOB_THRESHOLD, configure_read_connection, configure_write_connection, migrate,
     },
@@ -114,7 +117,7 @@ impl StoreEngine {
         configure_write_connection(&write_conn)?;
         migrate(&mut write_conn)?;
 
-        let initial_limits = StoreLimits::default();
+        let initial_limits = load_persisted_limits(&data_dir);
         // Run startup orphan GC and retention age pruning before serving requests (§2.5).
         exec_cleanup_orphans(&write_conn, &data_dir)?;
         exec_prune(
@@ -507,14 +510,19 @@ fn run_writer(
             }
             WriteCmd::UpsertBlocking { clip, reply } => {
                 let current_limits = limits.lock().map(|guard| guard.clone()).unwrap_or_default();
+                let defer = cleanup_deferred.load(Ordering::SeqCst);
                 let res = exec_upsert(
                     &mut conn,
                     &data_dir,
                     paused.load(Ordering::SeqCst),
                     &current_limits,
+                    defer,
                     clip,
                 );
                 if let Ok(UpsertOutcome::Inserted(id) | UpsertOutcome::Deduplicated(id)) = &res {
+                    if defer && matches!(res, Ok(UpsertOutcome::Inserted(_))) {
+                        pending_quota_prune = true;
+                    }
                     let _ = changes.send(StoreChangeEvent {
                         reason: StoreChangeReason::Upsert,
                         clip_id: Some(*id),
@@ -565,6 +573,7 @@ fn run_writer(
                 if let Ok(mut guard) = limits.lock() {
                     *guard = new_limits.clone();
                 }
+                let _ = save_persisted_limits(&data_dir, &new_limits);
                 if cleanup_deferred.load(Ordering::SeqCst) {
                     pending_age_prune = true;
                     let _ = reply.send(Ok(()));

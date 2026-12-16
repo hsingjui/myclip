@@ -12,6 +12,67 @@ pub const MS_PER_DAY: i64 = 86_400_000;
 /// Interval between periodic retention-age cleanup runs (1 hour per design doc §2.5).
 pub const DEFAULT_AGE_CLEANUP_INTERVAL: Duration = Duration::from_secs(3600);
 
+const LIMITS_FILE_NAME: &str = "limits.json";
+
+/// Loads persisted retention limits from `${data_dir}/limits.json`, falling back to defaults.
+pub(crate) fn load_persisted_limits(data_dir: &Path) -> StoreLimits {
+    let path = data_dir.join(LIMITS_FILE_NAME);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return StoreLimits::default();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return StoreLimits::default();
+    };
+    let defaults = StoreLimits::default();
+    let max_age_days = match val.get("maxAgeDays") {
+        Some(serde_json::Value::Null) => None,
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .or(defaults.max_age_days),
+        None => defaults.max_age_days,
+    };
+    let max_count = val
+        .get("maxCount")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(defaults.max_count);
+    let max_bytes = val
+        .get("maxBytes")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(defaults.max_bytes);
+    let max_image_bytes = val
+        .get("maxImageBytes")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(defaults.max_image_bytes);
+    StoreLimits {
+        max_age_days,
+        max_count,
+        max_bytes,
+        max_image_bytes,
+    }
+}
+
+/// Atomically persists retention limits to `${data_dir}/limits.json` so startup pruning honors them.
+pub(crate) fn save_persisted_limits(
+    data_dir: &Path,
+    limits: &StoreLimits,
+) -> Result<(), StoreError> {
+    let payload = serde_json::json!({
+        "maxAgeDays": limits.max_age_days,
+        "maxCount": limits.max_count,
+        "maxBytes": limits.max_bytes,
+        "maxImageBytes": limits.max_image_bytes,
+    });
+    let bytes =
+        serde_json::to_vec(&payload).map_err(|err| StoreError::InvalidData(err.to_string()))?;
+    let tmp_path = data_dir.join(format!("{LIMITS_FILE_NAME}.tmp.{}", std::process::id()));
+    let final_path = data_dir.join(LIMITS_FILE_NAME);
+    fs::write(&tmp_path, bytes)?;
+    fs::rename(&tmp_path, &final_path)?;
+    Ok(())
+}
+
 /// Extracts a validated relative thumbnail path (`thumbs/...`) from a clip's JSON metadata.
 pub(crate) fn extract_thumb_path(meta: Option<&str>) -> Option<String> {
     let raw = meta?;

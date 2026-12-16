@@ -1,9 +1,10 @@
 import { Storage } from "nsh";
 import type { KeyEvent } from "nsh";
-import type { StoreLimits, StoreUsage } from "../types";
+import type { ClipItem, StoreLimits, StoreUsage } from "../types";
 
 export const SETTINGS_STORAGE_KEY = "myclip:settings:v1";
 const MS_PER_HOUR = 3_600_000;
+const MAX_PREVIEW_CHARS = 200;
 
 export type ClearHistoryRange = "1h" | "today" | "all";
 
@@ -107,6 +108,36 @@ export function computeClearSince(
 	const startOfDay = new Date(nowMs);
 	startOfDay.setHours(0, 0, 0, 0);
 	return startOfDay.getTime();
+}
+
+/**
+ * Checks whether the current system clipboard text matches a clip about to be deleted.
+ * Normalizes whitespace to match Rust `make_text_preview` and requires an exact match
+ * for non-truncated previews so short clips cannot falsely match unrelated clipboard text.
+ */
+export function clipboardTextMatchesDeletedClip(
+	currentText: string,
+	items: readonly Pick<ClipItem, "kind" | "pinned" | "preview">[],
+	keepPinned: boolean,
+): boolean {
+	const normalized = currentText.trim().split(/\s+/).join(" ");
+	if (normalized.length === 0) {
+		return false;
+	}
+	return items.some((item) => {
+		if (keepPinned && item.pinned) {
+			return false;
+		}
+		if (item.kind !== "text" && item.kind !== "rich") {
+			return false;
+		}
+		if (item.preview.length === 0) {
+			return false;
+		}
+		return item.preview.length >= MAX_PREVIEW_CHARS
+			? normalized.startsWith(item.preview)
+			: normalized === item.preview;
+	});
 }
 
 /**

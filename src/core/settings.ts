@@ -10,6 +10,7 @@ import { Application, GlobalShortcut } from "nsh/desktop";
 import type { StoreUsage } from "../types";
 import type { ClearHistoryRange } from "./settingsStorage";
 import {
+	clipboardTextMatchesDeletedClip,
 	computeClearSince,
 	formatShortcutLabel,
 	formatUsageSummary,
@@ -633,17 +634,16 @@ export async function bindQuickMenuShortcutHandler(
 }
 
 async function applyQuickMenuShortcut(shortcut: string): Promise<boolean> {
-	if (registeredShortcut && registeredShortcut !== shortcut) {
-		try {
-			GlobalShortcut.unregister(registeredShortcut);
-		} catch {
-			// Ignore unregister errors.
-		}
-		registeredShortcut = null;
-	}
-
 	const handler = quickMenuShortcutHandler;
 	if (!handler) {
+		if (registeredShortcut) {
+			try {
+				GlobalShortcut.unregister(registeredShortcut);
+			} catch {
+				// Ignore unregister errors.
+			}
+			registeredShortcut = null;
+		}
 		// Probe availability when no picker handler is attached yet, then release.
 		try {
 			const ok = await GlobalShortcut.register(shortcut, () => {});
@@ -660,19 +660,42 @@ async function applyQuickMenuShortcut(shortcut: string): Promise<boolean> {
 		}
 	}
 
+	const prevRegistered = registeredShortcut;
+	if (prevRegistered === shortcut) {
+		shortcutConflict.set(null);
+		return true;
+	}
+	if (prevRegistered) {
+		try {
+			GlobalShortcut.unregister(prevRegistered);
+		} catch {
+			// Ignore unregister errors.
+		}
+		registeredShortcut = null;
+	}
+
 	try {
 		const ok = await GlobalShortcut.register(shortcut, handler);
 		if (ok) {
 			registeredShortcut = shortcut;
 			shortcutConflict.set(null);
-		} else {
-			shortcutConflict.set("快捷键已被占用");
+			return true;
 		}
-		return ok;
+		shortcutConflict.set("快捷键已被占用");
 	} catch {
 		shortcutConflict.set("快捷键注册失败");
-		return false;
 	}
+
+	if (prevRegistered) {
+		try {
+			if (await GlobalShortcut.register(prevRegistered, handler)) {
+				registeredShortcut = prevRegistered;
+			}
+		} catch {
+			// Ignore rollback errors.
+		}
+	}
+	return false;
 }
 
 /**
@@ -818,15 +841,13 @@ export async function clearHistoryNow(): Promise<void> {
 		if (since === undefined) {
 			try {
 				if (await Clipboard.hasText()) {
-					const currentText = (await Clipboard.readText()).trim();
-					if (currentText.length > 0) {
+					const currentText = await Clipboard.readText();
+					if (currentText.trim().length > 0) {
 						const { items } = await listClips({ limit: 50 });
-						shouldClearSystemClipboard = items.some(
-							(item) =>
-								(!keepPinned || !item.pinned) &&
-								(item.kind === "text" || item.kind === "rich") &&
-								item.preview.length > 0 &&
-								currentText.startsWith(item.preview),
+						shouldClearSystemClipboard = clipboardTextMatchesDeletedClip(
+							currentText,
+							items,
+							keepPinned,
 						);
 					}
 				}

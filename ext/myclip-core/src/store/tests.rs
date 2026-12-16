@@ -1082,3 +1082,78 @@ fn resolve_data_dir_works_outside_reactive_runtime() {
     let dir = super::resolve_data_dir();
     assert!(!dir.as_os_str().is_empty());
 }
+
+#[tokio::test]
+async fn startup_honors_persisted_limits_and_does_not_prune_longer_retention() {
+    let dir = TempDir::new().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let forty_five_days_ago = now - 45 * 86_400_000i64;
+
+    let clip_id;
+    {
+        let engine = StoreEngine::open(dir.path()).unwrap();
+        engine
+            .set_limits(StoreLimits {
+                max_age_days: Some(90),
+                max_count: 5000,
+                max_bytes: 5 * 1024 * 1024 * 1024,
+                max_image_bytes: 50 * 1024 * 1024,
+            })
+            .await
+            .unwrap();
+
+        let UpsertOutcome::Inserted(id) = engine
+            .upsert_clip(text_clip(
+                "45-day clip survives restart",
+                forty_five_days_ago,
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("expected Inserted");
+        };
+        clip_id = id;
+    }
+
+    // Reopen: startup age pruning must use persisted 90-day limit rather than default 30-day limit.
+    let engine = StoreEngine::open(dir.path()).unwrap();
+    assert_eq!(engine.limits().max_age_days, Some(90));
+    assert_eq!(engine.limits().max_count, 5000);
+    assert!(engine.get_clip(clip_id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn blocking_upsert_respects_deferred_cleanup_while_picker_open() {
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    engine
+        .set_limits(StoreLimits {
+            max_age_days: None,
+            max_count: 1,
+            max_bytes: 0,
+            max_image_bytes: 0,
+        })
+        .await
+        .unwrap();
+
+    engine.set_cleanup_deferred(true);
+    engine
+        .upsert_clip_blocking(text_clip("blocking 1", now))
+        .unwrap();
+    engine
+        .upsert_clip_blocking(text_clip("blocking 2", now + 1))
+        .unwrap();
+    assert_eq!(engine.usage().await.unwrap().count, 2);
+
+    engine.set_cleanup_deferred(false);
+    let _ = engine.flush_deferred_cleanup().await.unwrap();
+    assert_eq!(engine.usage().await.unwrap().count, 1);
+}
