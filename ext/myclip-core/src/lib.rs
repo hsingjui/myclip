@@ -4,17 +4,17 @@
 use nsh_core::prelude::*;
 
 pub mod capture;
+pub mod hotkey;
 pub mod paste;
+pub mod platform;
 pub mod store;
-// Reserved submodules for upcoming parallel stages:
-// pub mod hotkey;
-// pub mod platform;
 
 /// Registers native modules exported to TypeScript (`import ... from "myclip-core"`).
 #[native_module("myclip-core")]
 fn native(registry: &mut Registry) {
     registry.module::<store::Store>();
     registry.module::<paste::Paste>();
+    registry.module::<hotkey::Hotkey>();
 }
 
 #[cfg(test)]
@@ -60,10 +60,39 @@ mod tests {
             .find(|m| m.name == "Paste")
             .expect("Paste module registered");
         let methods: Vec<&str> = paste.functions.iter().map(|f| f.name).collect();
-        for expected in ["paste", "copy", "checkFiles", "accessibility"] {
+        for expected in [
+            "paste",
+            "copy",
+            "checkFiles",
+            "captureTarget",
+            "restoreTargetFocus",
+            "accessibility",
+        ] {
             assert!(
                 methods.contains(&expected),
                 "expected `{expected}` in Paste methods: {methods:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn registry_exports_hotkey_module_methods() {
+        let reg = crate::registry();
+        let hotkey = reg
+            .module_specs()
+            .into_iter()
+            .find(|m| m.name == "Hotkey")
+            .expect("Hotkey module registered");
+        let methods: Vec<&str> = hotkey.functions.iter().map(|f| f.name).collect();
+        for expected in [
+            "setSystemShortcut",
+            "captureKeys",
+            "replayPendingKeys",
+            "onOutsidePress",
+        ] {
+            assert!(
+                methods.contains(&expected),
+                "expected `{expected}` in Hotkey methods: {methods:?}"
             );
         }
     }

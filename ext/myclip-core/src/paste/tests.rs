@@ -4,13 +4,15 @@ use std::{fs, path::Path, sync::Mutex, time::Duration};
 
 use tempfile::TempDir;
 
+use crate::store::{
+    ClipKind, NewClip, NewClipFile, NewClipFormat, UpsertOutcome,
+    db::StoreEngine,
+    types::{hash_files, hash_rich},
+};
+#[cfg(target_os = "macos")]
 use crate::{
     capture::should_skip_formats,
-    store::{
-        ClipKind, NewClip, NewClipFile, NewClipFormat, UpsertOutcome,
-        db::StoreEngine,
-        types::{hash_files, hash_image, hash_rich, hash_text},
-    },
+    store::types::{hash_image, hash_text},
 };
 
 use super::{

@@ -27,6 +27,9 @@ pub const SELF_WRITE_FORMAT: &str = "com.example.myclip.self-write";
 /// Maximum width/height in pixels for generated PNG thumbnails under `thumbs/`.
 pub const THUMBNAIL_MAX_EDGE: u32 = 256;
 
+/// Windows clipboard format whose `DWORD` value (`0`) opts content out of clipboard history.
+pub const WIN_CAN_INCLUDE_HISTORY_FORMAT: &str = "CanIncludeInClipboardHistory";
+
 /// Clipboard format names indicating concealed, transient, or password-manager content.
 pub const SKIP_FORMATS: &[&str] = &[
     SELF_WRITE_FORMAT,
@@ -117,10 +120,16 @@ impl ClipboardSource for SystemClipboard {
     }
 
     fn get_image_png(&self) -> Option<Vec<u8>> {
-        // Fast path on macOS: if raw PNG bytes are already on the pasteboard,
+        // Fast path: if raw PNG bytes are already on the clipboard,
         // return them directly so oversized images can be rejected before decoding.
         #[cfg(target_os = "macos")]
         if let Ok(raw) = self.ctx.get_buffer("public.png")
+            && !raw.is_empty()
+        {
+            return Some(raw);
+        }
+        #[cfg(target_os = "windows")]
+        if let Ok(raw) = self.ctx.get_buffer("PNG")
             && !raw.is_empty()
         {
             return Some(raw);
@@ -142,11 +151,38 @@ pub fn should_skip_formats(formats: &[String]) -> bool {
     })
 }
 
+/// Returns `true` when Windows `CanIncludeInClipboardHistory` data explicitly
+/// disallows storing the clipboard entry (DWORD == 0).
+pub fn should_skip_can_include_history(raw: Option<&[u8]>) -> bool {
+    match raw {
+        Some(bytes) if bytes.len() >= 4 => {
+            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0
+        }
+        Some(_) => true,
+        None => false,
+    }
+}
+
 fn has_skip_marker(source: &dyn ClipboardSource) -> bool {
     let formats = source.available_formats();
     if should_skip_formats(&formats) {
         return true;
     }
+
+    let has_can_include = formats
+        .iter()
+        .any(|fmt| fmt.eq_ignore_ascii_case(WIN_CAN_INCLUDE_HISTORY_FORMAT))
+        || (formats.is_empty()
+            && source.has(ContentFormat::Other(
+                WIN_CAN_INCLUDE_HISTORY_FORMAT.to_owned(),
+            )));
+    if has_can_include {
+        let raw = source.get_buffer(WIN_CAN_INCLUDE_HISTORY_FORMAT);
+        if should_skip_can_include_history(raw.as_deref()) {
+            return true;
+        }
+    }
+
     if formats.is_empty() {
         return SKIP_FORMATS
             .iter()
@@ -316,10 +352,21 @@ fn system_time_to_ms(time: SystemTime) -> Option<i64> {
 
 /// Normalizes a file URL (`file:///...`) or local path into a plain filesystem path.
 pub fn normalize_file_path(raw: &str) -> String {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim().trim_end_matches('\0');
     if let Some(rest) = trimmed.strip_prefix("file://") {
         let stripped = rest.strip_prefix("localhost").unwrap_or(rest);
-        percent_decode(stripped)
+        let decoded = percent_decode(stripped);
+        let bytes = decoded.as_bytes();
+        // On Windows, file URLs look like `file:///C:/path/to/file`.
+        if bytes.len() >= 3
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+        {
+            decoded[1..].to_owned()
+        } else {
+            decoded
+        }
     } else {
         trimmed.to_owned()
     }

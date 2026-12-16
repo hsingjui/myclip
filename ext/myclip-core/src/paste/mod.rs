@@ -9,6 +9,9 @@
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+#[cfg(target_os = "windows")]
+pub mod windows;
+
 #[cfg(test)]
 mod tests;
 
@@ -192,14 +195,16 @@ pub trait PasteBackend: Send + Sync {
 }
 
 /// Fallback backend for platforms where native paste synthesis is not yet implemented.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 #[derive(Debug, Default, Clone, Copy)]
 struct FallbackPasteBackend;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 impl PasteBackend for FallbackPasteBackend {
     fn write_payload(&self, payload: &ClipboardWritePayload) -> Result<(), PasteError> {
-        use clipboard_rs::{Clipboard, ClipboardContent, ClipboardContext, RustImageData};
+        use clipboard_rs::{
+            Clipboard, ClipboardContent, ClipboardContext, RustImageData, common::RustImage,
+        };
 
         use crate::capture::SELF_WRITE_FORMAT;
 
@@ -262,7 +267,12 @@ fn default_backend() -> &'static dyn PasteBackend {
         static BACKEND: macos::MacosPasteBackend = macos::MacosPasteBackend;
         &BACKEND
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        static BACKEND: windows::WindowsPasteBackend = windows::WindowsPasteBackend;
+        &BACKEND
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         static BACKEND: FallbackPasteBackend = FallbackPasteBackend;
         &BACKEND
@@ -566,6 +576,23 @@ impl Paste {
         let store = global_store()?;
         check_files_for_ids(&store, ids)
             .await
+            .map_err(JsError::from)
+    }
+
+    /// Captures the current foreground target window, text caret rect (if available),
+    /// and mouse cursor position in logical screen points. Must be called before showing
+    /// the picker window.
+    pub fn capture_target() -> crate::platform::CapturedTarget {
+        crate::platform::capture_target()
+    }
+
+    /// Restores foreground focus to the previously captured target window (up to 300 ms).
+    ///
+    /// On Windows, call this BEFORE `picker.hide()` while MyClip still holds foreground
+    /// privileges so `SetForegroundWindow` is not blocked by the foreground lock.
+    pub fn restore_target_focus() -> Result<bool, JsError> {
+        default_backend()
+            .restore_focus(last_target_pid(), FOCUS_RESTORE_TIMEOUT)
             .map_err(JsError::from)
     }
 

@@ -18,7 +18,8 @@ use crate::store::db::StoreEngine;
 pub use self::{
     processor::{
         CaptureOutcome, ClipboardSource, SELF_WRITE_FORMAT, SKIP_FORMATS, SystemClipboard,
-        THUMBNAIL_MAX_EDGE, capture_once, normalize_file_path, should_skip_formats,
+        THUMBNAIL_MAX_EDGE, WIN_CAN_INCLUDE_HISTORY_FORMAT, capture_once, normalize_file_path,
+        should_skip_can_include_history, should_skip_formats,
     },
     watcher::{CaptureService, DEBOUNCE_DURATION, DebouncedCapturer},
 };

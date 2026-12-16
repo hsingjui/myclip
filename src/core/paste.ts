@@ -30,6 +30,32 @@ export interface ClipFileStatus {
 	files: FileEntryStatus[];
 }
 
+export interface TargetPoint {
+	x: number;
+	y: number;
+}
+
+export interface TargetRect {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+export interface CapturedTarget {
+	caret?: TargetRect | null;
+	cursor: TargetPoint;
+	app?: string | null;
+}
+
+export function captureTarget(): CapturedTarget {
+	return Paste.captureTarget();
+}
+
+export function restoreTargetFocus(): boolean {
+	return Paste.restoreTargetFocus();
+}
+
 export function pasteClip(
 	id: ClipItem["id"],
 	opts?: PasteOptions,

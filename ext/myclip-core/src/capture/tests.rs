@@ -26,6 +26,7 @@ use super::{
 #[derive(Default, Clone)]
 struct MockSnapshot {
     formats: Vec<String>,
+    buffers: std::collections::HashMap<String, Vec<u8>>,
     text: Option<String>,
     html: Option<String>,
     rtf: Option<String>,
@@ -77,8 +78,8 @@ impl ClipboardSource for MockClipboard {
         }
     }
 
-    fn get_buffer(&self, _format: &str) -> Option<Vec<u8>> {
-        None
+    fn get_buffer(&self, format: &str) -> Option<Vec<u8>> {
+        self.state.lock().unwrap().buffers.get(format).cloned()
     }
 
     fn get_text(&self) -> Option<String> {
@@ -506,4 +507,61 @@ async fn live_macos_clipboard_watcher_end_to_end() {
     assert_eq!(store.usage().await.unwrap().count, 4);
 
     service.stop();
+}
+
+#[test]
+fn can_include_in_clipboard_history_respects_dword_value() {
+    use super::processor::{WIN_CAN_INCLUDE_HISTORY_FORMAT, should_skip_can_include_history};
+
+    assert!(should_skip_can_include_history(Some(&0u32.to_le_bytes())));
+    assert!(should_skip_can_include_history(Some(&[])));
+    assert!(!should_skip_can_include_history(Some(&1u32.to_le_bytes())));
+    assert!(!should_skip_can_include_history(None));
+
+    let dir = TempDir::new().unwrap();
+    let store = StoreEngine::open(dir.path()).unwrap();
+
+    // DWORD = 0 -> skip
+    let mut blocked_snap = MockSnapshot {
+        formats: vec![WIN_CAN_INCLUDE_HISTORY_FORMAT.to_owned()],
+        text: Some("secret-from-win-app".to_owned()),
+        ..Default::default()
+    };
+    blocked_snap.buffers.insert(
+        WIN_CAN_INCLUDE_HISTORY_FORMAT.to_owned(),
+        0u32.to_le_bytes().to_vec(),
+    );
+    let blocked = MockClipboard::new(blocked_snap);
+    assert_eq!(
+        capture_once(&blocked, &store).unwrap(),
+        CaptureOutcome::SkippedMarker
+    );
+
+    // DWORD = 1 -> allow
+    let mut allowed_snap = MockSnapshot {
+        formats: vec![WIN_CAN_INCLUDE_HISTORY_FORMAT.to_owned()],
+        text: Some("public-from-win-app".to_owned()),
+        ..Default::default()
+    };
+    allowed_snap.buffers.insert(
+        WIN_CAN_INCLUDE_HISTORY_FORMAT.to_owned(),
+        1u32.to_le_bytes().to_vec(),
+    );
+    let allowed = MockClipboard::new(allowed_snap);
+    assert!(matches!(
+        capture_once(&allowed, &store).unwrap(),
+        CaptureOutcome::Inserted(_)
+    ));
+}
+
+#[test]
+fn normalizes_windows_file_urls_and_c_hdrop_paths() {
+    assert_eq!(
+        normalize_file_path("file:///C:/Users/demo/hello%20world.txt"),
+        "C:/Users/demo/hello world.txt"
+    );
+    assert_eq!(
+        normalize_file_path("C:\\Users\\demo\\notes.md\0"),
+        "C:\\Users\\demo\\notes.md"
+    );
 }
