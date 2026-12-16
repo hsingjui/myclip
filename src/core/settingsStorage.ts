@@ -1,0 +1,303 @@
+import { Storage } from "nsh";
+import type { KeyEvent } from "nsh";
+import type { StoreLimits, StoreUsage } from "../types";
+
+export const SETTINGS_STORAGE_KEY = "myclip:settings:v1";
+const MS_PER_HOUR = 3_600_000;
+
+export type ClearHistoryRange = "1h" | "today" | "all";
+
+export interface StorageLimitSettings {
+	storageRetentionDays: string;
+	storageMaxItems: string;
+	storageMaxBytes: string;
+	storageMaxImageBytes: string;
+}
+
+const DEFAULT_MAX_AGE_DAYS = 30;
+const DEFAULT_MAX_COUNT = 1000;
+const DEFAULT_MAX_BYTES = 1024 * 1024 * 1024;
+const DEFAULT_MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+function parsePositiveInt(raw: string, fallback: number): number {
+	const parsed = Number(raw);
+	if (!Number.isFinite(parsed) || parsed <= 0) {
+		return fallback;
+	}
+	return Math.floor(parsed);
+}
+
+/**
+ * Safely merges persisted JSON with defaults, dropping unknown or mistyped keys.
+ */
+export function parseStoredSettings<T extends object>(
+	raw: string | null,
+	defaults: T,
+): T {
+	if (!raw) {
+		return { ...defaults };
+	}
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		if (
+			typeof parsed !== "object" ||
+			parsed === null ||
+			Array.isArray(parsed)
+		) {
+			return { ...defaults };
+		}
+		const record = parsed as Record<string, unknown>;
+		const result = { ...defaults } as Record<string, unknown>;
+		for (const key of Object.keys(defaults)) {
+			const candidate = record[key];
+			if (candidate !== undefined && typeof candidate === typeof result[key]) {
+				result[key] = candidate;
+			}
+		}
+		return result as T;
+	} catch {
+		return { ...defaults };
+	}
+}
+
+/**
+ * Converts UI storage settings strings into the Rust `Store.setLimits` payload.
+ */
+export function settingsToStoreLimits(
+	values: StorageLimitSettings,
+): StoreLimits {
+	const maxAgeDays =
+		values.storageRetentionDays === "forever"
+			? null
+			: parsePositiveInt(values.storageRetentionDays, DEFAULT_MAX_AGE_DAYS);
+	const maxCount =
+		values.storageMaxItems === "unlimited"
+			? 0
+			: parsePositiveInt(values.storageMaxItems, DEFAULT_MAX_COUNT);
+	const maxBytes =
+		values.storageMaxBytes === "unlimited"
+			? 0
+			: parsePositiveInt(values.storageMaxBytes, DEFAULT_MAX_BYTES);
+	const maxImageBytes =
+		values.storageMaxImageBytes === "unlimited"
+			? 0
+			: parsePositiveInt(values.storageMaxImageBytes, DEFAULT_MAX_IMAGE_BYTES);
+
+	return {
+		maxAgeDays,
+		maxCount,
+		maxBytes,
+		maxImageBytes,
+	};
+}
+
+/**
+ * Computes the `since` epoch-ms lower bound for `Store.clear`.
+ */
+export function computeClearSince(
+	range: ClearHistoryRange,
+	nowMs: number = Date.now(),
+): number | undefined {
+	if (range === "all") {
+		return undefined;
+	}
+	if (range === "1h") {
+		return Math.max(0, nowMs - MS_PER_HOUR);
+	}
+	const startOfDay = new Date(nowMs);
+	startOfDay.setHours(0, 0, 0, 0);
+	return startOfDay.getTime();
+}
+
+/**
+ * Formats a byte count into a compact human-readable label.
+ */
+export function formatByteSize(bytes: number): string {
+	if (!Number.isFinite(bytes) || bytes <= 0) {
+		return "0 B";
+	}
+	const kb = 1024;
+	const mb = kb * 1024;
+	const gb = mb * 1024;
+	if (bytes < kb) {
+		return `${Math.round(bytes)} B`;
+	}
+	if (bytes < mb) {
+		return `${(bytes / kb).toFixed(1)} KB`;
+	}
+	if (bytes < gb) {
+		return `${(bytes / mb).toFixed(1)} MB`;
+	}
+	return `${(bytes / gb).toFixed(2)} GB`;
+}
+
+export function formatUsageSummary(usage: StoreUsage): string {
+	return `${usage.count} 条 · ${formatByteSize(usage.bytes)}`;
+}
+
+const MODIFIER_ONLY_KEYS = new Set([
+	"Shift",
+	"Control",
+	"Alt",
+	"Meta",
+	"OS",
+	"Super",
+	"AltGraph",
+	"CapsLock",
+	"Dead",
+	"Unidentified",
+]);
+
+const CODE_TO_KEY: Record<string, string> = {
+	Space: "space",
+	Semicolon: ";",
+	Comma: ",",
+	Period: ".",
+	Slash: "/",
+	Backslash: "\\",
+	BracketLeft: "[",
+	BracketRight: "]",
+	Minus: "-",
+	Equal: "=",
+	Backquote: "`",
+	Quote: "'",
+};
+
+function normalizeShortcutKey(
+	event: Pick<KeyEvent, "key" | "code">,
+): string | null {
+	if (MODIFIER_ONLY_KEYS.has(event.key)) {
+		return null;
+	}
+	if (event.code.startsWith("Key") && event.code.length === 4) {
+		return event.code.slice(3).toLowerCase();
+	}
+	if (event.code.startsWith("Digit") && event.code.length === 6) {
+		return event.code.slice(5);
+	}
+	if (event.code in CODE_TO_KEY) {
+		return CODE_TO_KEY[event.code];
+	}
+	if (/^F([1-9]|1[0-9]|2[0-4])$/.test(event.key)) {
+		return event.key.toLowerCase();
+	}
+	const lower = event.key.toLowerCase();
+	if (lower === " ") {
+		return "space";
+	}
+	if (lower.length === 1) {
+		return lower;
+	}
+	switch (lower) {
+		case "enter":
+		case "tab":
+		case "backspace":
+		case "delete":
+		case "arrowup":
+		case "arrowdown":
+		case "arrowleft":
+		case "arrowright":
+			return lower;
+		default:
+			return null;
+	}
+}
+
+/**
+ * Converts a keyboard event into a canonical NSH shortcut string (e.g. `"mod+shift+v"`).
+ * Returns `null` if the event is modifier-only or lacks a modifier key.
+ */
+export function keyEventToShortcut(
+	event: Pick<KeyEvent, "key" | "code" | "modifiers">,
+	isMac: boolean,
+): string | null {
+	const key = normalizeShortcutKey(event);
+	if (!key) {
+		return null;
+	}
+	const { control, alt, shift, platform } = event.modifiers;
+	if (!control && !alt && !platform) {
+		return null;
+	}
+
+	const parts: string[] = [];
+	if (isMac) {
+		if (platform) parts.push("mod");
+		if (control) parts.push("ctrl");
+	} else {
+		if (control) parts.push("mod");
+		if (platform) parts.push("meta");
+	}
+	if (alt) parts.push("alt");
+	if (shift) parts.push("shift");
+	parts.push(key);
+	return parts.join("+");
+}
+
+const KEY_DISPLAY_NAMES: Record<string, string> = {
+	space: "Space",
+	enter: "Enter",
+	tab: "Tab",
+	backspace: "Backspace",
+	delete: "Delete",
+	arrowup: "↑",
+	arrowdown: "↓",
+	arrowleft: "←",
+	arrowright: "→",
+};
+
+/**
+ * Formats a canonical NSH shortcut string (`"mod+shift+v"`) for display on the current OS.
+ */
+export function formatShortcutLabel(shortcut: string, isMac: boolean): string {
+	const tokens = shortcut
+		.split("+")
+		.map((part) => part.trim().toLowerCase())
+		.filter(Boolean);
+	if (tokens.length === 0) {
+		return shortcut;
+	}
+
+	const key = tokens[tokens.length - 1];
+	const mods = new Set(tokens.slice(0, -1));
+	const displayKey = KEY_DISPLAY_NAMES[key] ?? key.toUpperCase();
+
+	if (isMac) {
+		const symbols: string[] = [];
+		if (mods.has("ctrl")) symbols.push("⌃");
+		if (mods.has("alt")) symbols.push("⌥");
+		if (mods.has("shift")) symbols.push("⇧");
+		if (mods.has("mod") || mods.has("meta")) symbols.push("⌘");
+		symbols.push(displayKey);
+		return symbols.join(" ");
+	}
+
+	const labels: string[] = [];
+	if (mods.has("mod") || mods.has("ctrl")) labels.push("Ctrl");
+	if (mods.has("meta")) labels.push("Win");
+	if (mods.has("alt")) labels.push("Alt");
+	if (mods.has("shift")) labels.push("Shift");
+	labels.push(displayKey);
+	return labels.join(" + ");
+}
+
+export async function readStoredSettings<T extends object>(
+	defaults: T,
+): Promise<T> {
+	try {
+		const raw = await Storage.getItem(SETTINGS_STORAGE_KEY);
+		return parseStoredSettings(raw, defaults);
+	} catch {
+		return { ...defaults };
+	}
+}
+
+export async function writeStoredSettings<T extends object>(
+	values: T,
+): Promise<void> {
+	try {
+		await Storage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(values));
+	} catch {
+		// Ignore storage quota/availability errors in non-persistent environments.
+	}
+}

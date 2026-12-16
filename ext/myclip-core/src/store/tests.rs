@@ -812,3 +812,267 @@ async fn deliver_changes_exits_when_stopped_before_first_poll() {
     let _ = stop_tx.send(());
     super::deliver_changes(Rc::downgrade(&changes), rx, stop_rx).await;
 }
+
+#[tokio::test]
+async fn startup_runs_orphan_gc_and_retention_age_cleanup() {
+    let dir = TempDir::new().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let old = now - 45 * 86_400_000i64;
+
+    let (pinned_old_id, recent_id, active_blob_rel);
+    {
+        let engine = StoreEngine::open(dir.path()).unwrap();
+        let UpsertOutcome::Inserted(p_id) = engine
+            .upsert_clip(text_clip("pinned old startup", old))
+            .await
+            .unwrap()
+        else {
+            panic!("expected Inserted");
+        };
+        engine.set_pinned(p_id, true).await.unwrap();
+        pinned_old_id = p_id;
+
+        // upsert_clip does not check age, so this expired unpinned clip persists until reopen.
+        engine
+            .upsert_clip(text_clip("expired unpinned startup", old))
+            .await
+            .unwrap();
+
+        let big_text = "Z".repeat(INLINE_BLOB_THRESHOLD + 256);
+        let UpsertOutcome::Inserted(r_id) = engine
+            .upsert_clip(text_clip(&big_text, now - 1_000))
+            .await
+            .unwrap()
+        else {
+            panic!("expected Inserted");
+        };
+        recent_id = r_id;
+        let formats = engine.get_formats(recent_id).await.unwrap();
+        active_blob_rel = formats[0].blob_path.clone().expect("expected blob_path");
+    }
+
+    // Plant crash-leftover orphan files before reopening.
+    fs::create_dir_all(dir.path().join("blobs/ee")).unwrap();
+    fs::write(dir.path().join("blobs/ee/orphan_blob"), b"stale").unwrap();
+    fs::write(dir.path().join("blobs/ee/orphan.tmp.123"), b"partial").unwrap();
+    fs::write(dir.path().join("blobs/stray_file"), b"stray").unwrap();
+    fs::write(dir.path().join("thumbs/orphan_thumb.png"), b"thumb").unwrap();
+
+    // Reopening must run startup orphan GC and age pruning automatically.
+    let engine = StoreEngine::open(dir.path()).unwrap();
+    let res = engine
+        .list(ClipListQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let ids: Vec<i64> = res.items.iter().map(|c| c.id).collect();
+    assert_eq!(ids, vec![recent_id, pinned_old_id]);
+
+    assert!(dir.path().join(&active_blob_rel).exists());
+    assert!(!dir.path().join("blobs/ee/orphan_blob").exists());
+    assert!(!dir.path().join("blobs/ee/orphan.tmp.123").exists());
+    assert!(!dir.path().join("blobs/ee").exists());
+    assert!(!dir.path().join("blobs/stray_file").exists());
+    assert!(!dir.path().join("thumbs/orphan_thumb.png").exists());
+}
+
+#[tokio::test]
+async fn cleanup_deferred_while_picker_open_and_flushes_on_close() {
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    engine
+        .set_limits(StoreLimits {
+            max_age_days: None,
+            max_count: 2,
+            max_bytes: 0,
+            max_image_bytes: 0,
+        })
+        .await
+        .unwrap();
+
+    // Defer automatic cleanup while picker window is open.
+    engine.set_cleanup_deferred(true);
+    assert!(engine.is_cleanup_deferred());
+
+    for i in 0..4 {
+        engine
+            .upsert_clip(text_clip(&format!("deferred item {i}"), now + i))
+            .await
+            .unwrap();
+    }
+
+    // All 4 items remain visible while deferred.
+    assert_eq!(engine.usage().await.unwrap().count, 4);
+
+    // Resume cleanup and flush deferred prune.
+    engine.set_cleanup_deferred(false);
+    assert!(!engine.is_cleanup_deferred());
+    let _ = engine.flush_deferred_cleanup().await.unwrap();
+
+    let res = engine
+        .list(ClipListQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.total, 2);
+    assert_eq!(res.items[0].preview, "deferred item 3");
+    assert_eq!(res.items[1].preview, "deferred item 2");
+}
+
+#[tokio::test]
+async fn periodic_age_cleanup_runs_on_interval_and_exempts_pinned() {
+    use std::time::Duration;
+
+    let dir = TempDir::new().unwrap();
+    let engine =
+        StoreEngine::open_with_cleanup_interval(dir.path(), Duration::from_millis(50)).unwrap();
+    let mut rx = engine.subscribe_changes();
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let old = now - 40 * 86_400_000i64;
+
+    let UpsertOutcome::Inserted(pinned_id) = engine
+        .upsert_clip(text_clip("pinned survives periodic", old))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    engine.set_pinned(pinned_id, true).await.unwrap();
+
+    engine
+        .upsert_clip(text_clip("expired pruned periodically", old))
+        .await
+        .unwrap();
+
+    // Wait for the periodic age cleanup to emit a Prune event.
+    let pruned_event = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let ev = rx.recv().await.unwrap();
+            if ev.reason == StoreChangeReason::Prune {
+                return ev;
+            }
+        }
+    })
+    .await
+    .expect("periodic age cleanup should emit Prune event");
+    assert_eq!(pruned_event.reason, StoreChangeReason::Prune);
+
+    let res = engine
+        .list(ClipListQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.total, 1);
+    assert_eq!(res.items[0].id, pinned_id);
+}
+
+#[tokio::test]
+async fn max_bytes_limit_exempts_pinned_even_when_pinned_exceeds_budget() {
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    let UpsertOutcome::Inserted(pinned_id) = engine
+        .upsert_clip(text_clip(&"P".repeat(200), now - 3_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    engine.set_pinned(pinned_id, true).await.unwrap();
+
+    engine
+        .upsert_clip(text_clip(&"U".repeat(60), now - 2_000))
+        .await
+        .unwrap();
+    engine
+        .upsert_clip(text_clip(&"V".repeat(60), now - 1_000))
+        .await
+        .unwrap();
+
+    engine
+        .set_limits(StoreLimits {
+            max_age_days: None,
+            max_count: 100,
+            max_bytes: 150,
+            max_image_bytes: 0,
+        })
+        .await
+        .unwrap();
+
+    let res = engine
+        .list(ClipListQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.total, 1);
+    assert_eq!(res.items[0].id, pinned_id);
+}
+
+#[tokio::test]
+async fn bulk_cleanup_reclaims_freelist_and_truncates_wal() {
+    let dir = TempDir::new().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    {
+        let engine = StoreEngine::open(dir.path()).unwrap();
+        for i in 0..30 {
+            let payload = format!("item-{i:02}-{}", "X".repeat(4096));
+            engine
+                .upsert_clip(text_clip(&payload, now + i))
+                .await
+                .unwrap();
+        }
+
+        engine
+            .clear(ClearOptions {
+                since: None,
+                keep_pinned: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(engine.usage().await.unwrap().count, 0);
+    }
+
+    let conn = Connection::open(dir.path().join("myclip.db")).unwrap();
+    let auto_vacuum: i64 = conn
+        .query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(auto_vacuum, 2); // INCREMENTAL
+
+    let freelist: i64 = conn
+        .query_row("PRAGMA freelist_count;", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(freelist, 0);
+
+    let wal_path = dir.path().join("myclip.db-wal");
+    if wal_path.exists() {
+        assert_eq!(fs::metadata(&wal_path).unwrap().len(), 0);
+    }
+}

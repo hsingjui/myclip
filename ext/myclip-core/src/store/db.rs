@@ -1,16 +1,15 @@
 //! SQLite storage engine with dedicated serialized writer and read-only reader threads.
 
 use std::{
-    collections::HashSet,
     fmt, fs, io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc,
+        mpsc::{self, RecvTimeoutError},
     },
     thread::{self, JoinHandle},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use nsh_core::prelude::JsError;
@@ -18,6 +17,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::Value};
 use tokio::sync::{broadcast, oneshot};
 
 use super::{
+    cleanup::{DEFAULT_AGE_CLEANUP_INTERVAL, delete_clip_ids, exec_cleanup_orphans, exec_prune},
     schema::{
         INLINE_BLOB_THRESHOLD, configure_read_connection, configure_write_connection, migrate,
     },
@@ -29,7 +29,6 @@ use super::{
 };
 
 const MAX_LIST_LIMIT: u32 = 1000;
-const MS_PER_DAY: i64 = 86_400_000;
 const CHANGE_CHANNEL_CAPACITY: usize = 64;
 
 /// Errors returned by [`StoreEngine`].
@@ -87,13 +86,23 @@ pub struct StoreEngine {
     writer_thread: Option<JoinHandle<()>>,
     reader_thread: Option<JoinHandle<()>>,
     paused: Arc<AtomicBool>,
+    cleanup_deferred: Arc<AtomicBool>,
     limits: Arc<Mutex<StoreLimits>>,
     changes: broadcast::Sender<StoreChangeEvent>,
 }
 
 impl StoreEngine {
-    /// Opens (or creates) `myclip.db` under `data_dir`, runs migrations, and starts worker threads.
+    /// Opens (or creates) `myclip.db` under `data_dir`, runs migrations and startup cleanup,
+    /// and starts worker threads with the default hourly retention check interval.
     pub fn open(data_dir: impl Into<PathBuf>) -> Result<Self, StoreError> {
+        Self::open_with_cleanup_interval(data_dir, DEFAULT_AGE_CLEANUP_INTERVAL)
+    }
+
+    /// Opens `myclip.db` with a custom periodic retention-age cleanup interval.
+    pub fn open_with_cleanup_interval(
+        data_dir: impl Into<PathBuf>,
+        age_cleanup_interval: Duration,
+    ) -> Result<Self, StoreError> {
         let data_dir = data_dir.into();
         fs::create_dir_all(&data_dir)?;
         fs::create_dir_all(data_dir.join("blobs"))?;
@@ -105,6 +114,17 @@ impl StoreEngine {
         configure_write_connection(&write_conn)?;
         migrate(&mut write_conn)?;
 
+        let initial_limits = StoreLimits::default();
+        // Run startup orphan GC and retention age pruning before serving requests (§2.5).
+        exec_cleanup_orphans(&write_conn, &data_dir)?;
+        exec_prune(
+            &mut write_conn,
+            &data_dir,
+            &initial_limits,
+            now_epoch_ms(),
+            true,
+        )?;
+
         let read_conn = Connection::open_with_flags(
             &db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -112,7 +132,8 @@ impl StoreEngine {
         configure_read_connection(&read_conn)?;
 
         let paused = Arc::new(AtomicBool::new(false));
-        let limits = Arc::new(Mutex::new(StoreLimits::default()));
+        let cleanup_deferred = Arc::new(AtomicBool::new(false));
+        let limits = Arc::new(Mutex::new(initial_limits));
         let (changes, _) = broadcast::channel(CHANGE_CHANNEL_CAPACITY);
 
         let (write_tx, write_rx) = mpsc::channel::<WriteCmd>();
@@ -120,6 +141,7 @@ impl StoreEngine {
 
         let writer_data_dir = data_dir.clone();
         let writer_paused = Arc::clone(&paused);
+        let writer_cleanup_deferred = Arc::clone(&cleanup_deferred);
         let writer_limits = Arc::clone(&limits);
         let writer_changes = changes.clone();
         let writer_thread = thread::Builder::new()
@@ -129,8 +151,10 @@ impl StoreEngine {
                     write_conn,
                     writer_data_dir,
                     writer_paused,
+                    writer_cleanup_deferred,
                     writer_limits,
                     writer_changes,
+                    age_cleanup_interval,
                     write_rx,
                 );
             })?;
@@ -149,6 +173,7 @@ impl StoreEngine {
             writer_thread: Some(writer_thread),
             reader_thread: Some(reader_thread),
             paused,
+            cleanup_deferred,
             limits,
             changes,
         })
@@ -167,6 +192,30 @@ impl StoreEngine {
     /// Returns whether clipboard recording is currently paused.
     pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
+    }
+
+    /// Defers automatic retention cleanup while the picker window is open.
+    ///
+    /// When resumed (`deferred == false`), any cleanup skipped while deferred is flushed asynchronously.
+    pub fn set_cleanup_deferred(&self, deferred: bool) {
+        let was_deferred = self.cleanup_deferred.swap(deferred, Ordering::SeqCst);
+        if was_deferred
+            && !deferred
+            && let Some(tx) = &self.write_tx
+        {
+            let _ = tx.send(WriteCmd::FlushDeferredCleanup { reply: None });
+        }
+    }
+
+    /// Returns whether automatic retention cleanup is currently deferred.
+    pub fn is_cleanup_deferred(&self) -> bool {
+        self.cleanup_deferred.load(Ordering::SeqCst)
+    }
+
+    /// Runs any automatic cleanup that was deferred while the picker window was open.
+    pub async fn flush_deferred_cleanup(&self) -> Result<usize, StoreError> {
+        self.send_write(|reply| WriteCmd::FlushDeferredCleanup { reply: Some(reply) })
+            .await
     }
 
     /// Returns a snapshot of the currently configured storage limits.
@@ -363,6 +412,9 @@ enum WriteCmd {
     CleanupOrphans {
         reply: oneshot::Sender<Result<usize, StoreError>>,
     },
+    FlushDeferredCleanup {
+        reply: Option<oneshot::Sender<Result<usize, StoreError>>>,
+    },
 }
 
 fn run_reader(conn: Connection, data_dir: PathBuf, rx: mpsc::Receiver<ReadCmd>) {
@@ -387,26 +439,65 @@ fn run_reader(conn: Connection, data_dir: PathBuf, rx: mpsc::Receiver<ReadCmd>) 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_writer(
     mut conn: Connection,
     data_dir: PathBuf,
     paused: Arc<AtomicBool>,
+    cleanup_deferred: Arc<AtomicBool>,
     limits: Arc<Mutex<StoreLimits>>,
     changes: broadcast::Sender<StoreChangeEvent>,
+    age_cleanup_interval: Duration,
     rx: mpsc::Receiver<WriteCmd>,
 ) {
-    while let Ok(cmd) = rx.recv() {
+    let mut last_age_prune = Instant::now();
+    let mut pending_quota_prune = false;
+    let mut pending_age_prune = false;
+
+    loop {
+        let wait = age_cleanup_interval.saturating_sub(last_age_prune.elapsed());
+        let cmd = match rx.recv_timeout(wait) {
+            Ok(cmd) => cmd,
+            Err(RecvTimeoutError::Timeout) => {
+                last_age_prune = Instant::now();
+                if cleanup_deferred.load(Ordering::SeqCst) {
+                    pending_age_prune = true;
+                    continue;
+                }
+                let current_limits = limits.lock().map(|guard| guard.clone()).unwrap_or_default();
+                if let Ok(deleted) =
+                    exec_prune(&mut conn, &data_dir, &current_limits, now_epoch_ms(), true)
+                {
+                    pending_age_prune = false;
+                    pending_quota_prune = false;
+                    if deleted > 0 {
+                        let _ = changes.send(StoreChangeEvent {
+                            reason: StoreChangeReason::Prune,
+                            clip_id: None,
+                        });
+                    }
+                }
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+
         match cmd {
             WriteCmd::Upsert { clip, reply } => {
                 let current_limits = limits.lock().map(|guard| guard.clone()).unwrap_or_default();
+                let defer = cleanup_deferred.load(Ordering::SeqCst);
                 let res = exec_upsert(
                     &mut conn,
                     &data_dir,
                     paused.load(Ordering::SeqCst),
                     &current_limits,
+                    defer,
                     clip,
                 );
                 if let Ok(UpsertOutcome::Inserted(id) | UpsertOutcome::Deduplicated(id)) = &res {
+                    if defer && matches!(res, Ok(UpsertOutcome::Inserted(_))) {
+                        pending_quota_prune = true;
+                    }
                     let _ = changes.send(StoreChangeEvent {
                         reason: StoreChangeReason::Upsert,
                         clip_id: Some(*id),
@@ -474,16 +565,24 @@ fn run_writer(
                 if let Ok(mut guard) = limits.lock() {
                     *guard = new_limits.clone();
                 }
-                let res = exec_prune(&mut conn, &data_dir, &new_limits, now_epoch_ms(), true);
-                if let Ok(deleted) = &res
-                    && *deleted > 0
-                {
-                    let _ = changes.send(StoreChangeEvent {
-                        reason: StoreChangeReason::Prune,
-                        clip_id: None,
-                    });
+                if cleanup_deferred.load(Ordering::SeqCst) {
+                    pending_age_prune = true;
+                    let _ = reply.send(Ok(()));
+                } else {
+                    let res = exec_prune(&mut conn, &data_dir, &new_limits, now_epoch_ms(), true);
+                    last_age_prune = Instant::now();
+                    pending_age_prune = false;
+                    pending_quota_prune = false;
+                    if let Ok(deleted) = &res
+                        && *deleted > 0
+                    {
+                        let _ = changes.send(StoreChangeEvent {
+                            reason: StoreChangeReason::Prune,
+                            clip_id: None,
+                        });
+                    }
+                    let _ = reply.send(res.map(|_| ()));
                 }
-                let _ = reply.send(res.map(|_| ()));
             }
             WriteCmd::TouchUsed { id, now_ms, reply } => {
                 let res = exec_touch_used(&conn, id, now_ms.unwrap_or_else(now_epoch_ms));
@@ -506,6 +605,9 @@ fn run_writer(
                     now_ms.unwrap_or_else(now_epoch_ms),
                     true,
                 );
+                last_age_prune = Instant::now();
+                pending_age_prune = false;
+                pending_quota_prune = false;
                 if let Ok(deleted) = &res
                     && *deleted > 0
                 {
@@ -518,6 +620,41 @@ fn run_writer(
             }
             WriteCmd::CleanupOrphans { reply } => {
                 let _ = reply.send(exec_cleanup_orphans(&conn, &data_dir));
+            }
+            WriteCmd::FlushDeferredCleanup { reply } => {
+                let res = if !cleanup_deferred.load(Ordering::SeqCst)
+                    && (pending_age_prune || pending_quota_prune)
+                {
+                    let include_age = pending_age_prune;
+                    let current_limits =
+                        limits.lock().map(|guard| guard.clone()).unwrap_or_default();
+                    let pruned = exec_prune(
+                        &mut conn,
+                        &data_dir,
+                        &current_limits,
+                        now_epoch_ms(),
+                        include_age,
+                    );
+                    if include_age {
+                        last_age_prune = Instant::now();
+                    }
+                    pending_age_prune = false;
+                    pending_quota_prune = false;
+                    if let Ok(deleted) = &pruned
+                        && *deleted > 0
+                    {
+                        let _ = changes.send(StoreChangeEvent {
+                            reason: StoreChangeReason::Prune,
+                            clip_id: None,
+                        });
+                    }
+                    pruned
+                } else {
+                    Ok(0)
+                };
+                if let Some(reply) = reply {
+                    let _ = reply.send(res);
+                }
             }
         }
     }
@@ -779,6 +916,7 @@ fn exec_upsert(
     data_dir: &Path,
     paused: bool,
     limits: &StoreLimits,
+    defer_prune: bool,
     clip: NewClip,
 ) -> Result<UpsertOutcome, StoreError> {
     if paused {
@@ -879,144 +1017,13 @@ fn exec_upsert(
         UpsertOutcome::Inserted(id)
     };
 
-    // After each insert, enforce count and byte limits (skip age check per design doc).
-    let _ = exec_prune(conn, data_dir, limits, now_ms, false)?;
+    // After each insert, enforce count and byte limits (skip age check per design doc §2.5),
+    // unless automatic cleanup is deferred while the picker window is open.
+    if !defer_prune {
+        let _ = exec_prune(conn, data_dir, limits, now_ms, false)?;
+    }
 
     Ok(outcome)
-}
-
-fn extract_thumb_path(meta: Option<&str>) -> Option<String> {
-    let raw = meta?;
-    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let path = val
-        .get("thumbPath")
-        .or_else(|| val.get("thumb_path"))
-        .and_then(|v| v.as_str())?;
-    if path.starts_with("thumbs/") && !path.contains("..") {
-        Some(path.to_owned())
-    } else {
-        None
-    }
-}
-
-fn collect_clip_assets(
-    conn: &Connection,
-    ids: &[i64],
-) -> Result<(HashSet<String>, HashSet<String>), StoreError> {
-    let mut blobs = HashSet::new();
-    let mut thumbs = HashSet::new();
-    if ids.is_empty() {
-        return Ok((blobs, thumbs));
-    }
-
-    let mut blob_stmt = conn.prepare(
-        "SELECT blob_path FROM clip_formats WHERE clip_id = ?1 AND blob_path IS NOT NULL",
-    )?;
-    let mut meta_stmt = conn.prepare("SELECT meta FROM clips WHERE id = ?1")?;
-
-    for &id in ids {
-        let rows = blob_stmt.query_map(params![id], |row| row.get::<_, String>(0))?;
-        for path in rows {
-            blobs.insert(path?);
-        }
-        let meta: Option<String> = meta_stmt
-            .query_row(params![id], |row| row.get(0))
-            .optional()?
-            .flatten();
-        if let Some(thumb) = extract_thumb_path(meta.as_deref()) {
-            thumbs.insert(thumb);
-        }
-    }
-
-    Ok((blobs, thumbs))
-}
-
-fn remove_unreferenced_assets(
-    conn: &Connection,
-    data_dir: &Path,
-    candidate_blobs: &HashSet<String>,
-    candidate_thumbs: &HashSet<String>,
-) -> Result<(), StoreError> {
-    if !candidate_blobs.is_empty() {
-        let mut stmt =
-            conn.prepare("SELECT EXISTS(SELECT 1 FROM clip_formats WHERE blob_path = ?1)")?;
-        for rel_path in candidate_blobs {
-            let still_used: i64 = stmt.query_row(params![rel_path], |row| row.get(0))?;
-            if still_used == 0 {
-                let full_path = data_dir.join(rel_path);
-                if let Err(err) = fs::remove_file(&full_path)
-                    && err.kind() != io::ErrorKind::NotFound
-                {
-                    return Err(StoreError::Io(err));
-                }
-            }
-        }
-    }
-
-    if !candidate_thumbs.is_empty() {
-        let active_thumbs = collect_all_referenced_thumbs(conn)?;
-        for rel_path in candidate_thumbs {
-            if !active_thumbs.contains(rel_path) {
-                let full_path = data_dir.join(rel_path);
-                if let Err(err) = fs::remove_file(&full_path)
-                    && err.kind() != io::ErrorKind::NotFound
-                {
-                    return Err(StoreError::Io(err));
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
-fn collect_all_referenced_thumbs(conn: &Connection) -> Result<HashSet<String>, StoreError> {
-    let mut active = HashSet::new();
-    let mut stmt = conn.prepare("SELECT meta FROM clips WHERE meta IS NOT NULL")?;
-    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-    for row in rows {
-        if let Some(thumb) = extract_thumb_path(Some(&row?)) {
-            active.insert(thumb);
-        }
-    }
-    Ok(active)
-}
-
-fn delete_clip_ids(
-    conn: &mut Connection,
-    data_dir: &Path,
-    ids: &[i64],
-    reclaim_space: bool,
-) -> Result<usize, StoreError> {
-    if ids.is_empty() {
-        return Ok(0);
-    }
-
-    let (candidate_blobs, candidate_thumbs);
-    let deleted = {
-        let tx = conn.transaction()?;
-        (candidate_blobs, candidate_thumbs) = collect_clip_assets(&tx, ids)?;
-        let mut stmt = tx.prepare("DELETE FROM clips WHERE id = ?1")?;
-        let mut count = 0usize;
-        for &id in ids {
-            count += stmt.execute(params![id])?;
-        }
-        drop(stmt);
-        tx.commit()?;
-        count
-    };
-
-    if deleted > 0 {
-        remove_unreferenced_assets(conn, data_dir, &candidate_blobs, &candidate_thumbs)?;
-        if reclaim_space {
-            let _ = conn.execute_batch(
-                "PRAGMA incremental_vacuum;
-                 PRAGMA wal_checkpoint(TRUNCATE);",
-            );
-        }
-    }
-
-    Ok(deleted)
 }
 
 fn exec_remove(conn: &mut Connection, data_dir: &Path, id: i64) -> Result<bool, StoreError> {
@@ -1069,154 +1076,4 @@ fn exec_clear(
     drop(stmt);
 
     delete_clip_ids(conn, data_dir, &ids, true)
-}
-
-fn exec_prune(
-    conn: &mut Connection,
-    data_dir: &Path,
-    limits: &StoreLimits,
-    now_ms: i64,
-    include_age: bool,
-) -> Result<usize, StoreError> {
-    let mut to_delete = Vec::new();
-    let mut seen = HashSet::new();
-
-    // 1. Retention age rule (unpinned only).
-    if include_age && let Some(days) = limits.max_age_days {
-        let cutoff = now_ms.saturating_sub((days as i64).saturating_mul(MS_PER_DAY));
-        let mut stmt =
-            conn.prepare("SELECT id FROM clips WHERE pinned_at IS NULL AND last_used_at < ?1")?;
-        let rows = stmt.query_map(params![cutoff], |row| row.get::<_, i64>(0))?;
-        for id in rows {
-            let id = id?;
-            if seen.insert(id) {
-                to_delete.push(id);
-            }
-        }
-    }
-
-    // 2. Count limit rule (unpinned only).
-    if limits.max_count > 0 {
-        let mut stmt = conn.prepare(
-            "SELECT id FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at DESC, id DESC",
-        )?;
-        let remaining_unpinned: Vec<i64> = stmt
-            .query_map([], |row| row.get::<_, i64>(0))?
-            .filter_map(|r| match r {
-                Ok(id) if !seen.contains(&id) => Some(Ok(id)),
-                Ok(_) => None,
-                Err(err) => Some(Err(err)),
-            })
-            .collect::<Result<_, _>>()?;
-
-        if remaining_unpinned.len() > limits.max_count as usize {
-            for &id in &remaining_unpinned[limits.max_count as usize..] {
-                if seen.insert(id) {
-                    to_delete.push(id);
-                }
-            }
-        }
-    }
-
-    // 3. Total byte size rule (sum of all clips' byte_size; evicts oldest unpinned clips).
-    if limits.max_bytes > 0 {
-        let total_bytes: i64 =
-            conn.query_row("SELECT COALESCE(SUM(byte_size), 0) FROM clips", [], |row| {
-                row.get(0)
-            })?;
-        let mut already_freed: i64 = 0;
-        if !to_delete.is_empty() {
-            let mut stmt = conn.prepare("SELECT byte_size FROM clips WHERE id = ?1")?;
-            for &id in &to_delete {
-                if let Some(sz) = stmt
-                    .query_row(params![id], |row| row.get::<_, i64>(0))
-                    .optional()?
-                {
-                    already_freed = already_freed.saturating_add(sz);
-                }
-            }
-        }
-
-        let mut projected = (total_bytes - already_freed).max(0) as u64;
-        if projected > limits.max_bytes {
-            let mut stmt = conn.prepare(
-                "SELECT id, byte_size FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at ASC, id ASC",
-            )?;
-            let rows =
-                stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
-            for row in rows {
-                if projected <= limits.max_bytes {
-                    break;
-                }
-                let (id, size) = row?;
-                if seen.insert(id) {
-                    to_delete.push(id);
-                    projected = projected.saturating_sub(size.max(0) as u64);
-                }
-            }
-        }
-    }
-
-    delete_clip_ids(conn, data_dir, &to_delete, true)
-}
-
-fn exec_cleanup_orphans(conn: &Connection, data_dir: &Path) -> Result<usize, StoreError> {
-    let mut referenced_blobs = HashSet::new();
-    {
-        let mut stmt = conn
-            .prepare("SELECT DISTINCT blob_path FROM clip_formats WHERE blob_path IS NOT NULL")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        for path in rows {
-            referenced_blobs.insert(path?);
-        }
-    }
-
-    let referenced_thumbs = collect_all_referenced_thumbs(conn)?;
-    let mut removed = 0usize;
-
-    // Walk blobs/<prefix>/<sha256>
-    let blobs_root = data_dir.join("blobs");
-    if blobs_root.is_dir() {
-        for entry in fs::read_dir(&blobs_root)? {
-            let entry = entry?;
-            let prefix_path = entry.path();
-            if !prefix_path.is_dir() {
-                continue;
-            }
-            let prefix = entry.file_name();
-            for file in fs::read_dir(&prefix_path)? {
-                let file = file?;
-                let file_path = file.path();
-                if !file_path.is_file() {
-                    continue;
-                }
-                let rel = format!(
-                    "blobs/{}/{}",
-                    prefix.to_string_lossy(),
-                    file.file_name().to_string_lossy()
-                );
-                if !referenced_blobs.contains(&rel) && fs::remove_file(&file_path).is_ok() {
-                    removed += 1;
-                }
-            }
-        }
-    }
-
-    // Walk thumbs/<sha256>.png
-    let thumbs_root = data_dir.join("thumbs");
-    if thumbs_root.is_dir() {
-        for file in fs::read_dir(&thumbs_root)? {
-            let file = file?;
-            let file_path = file.path();
-            if !file_path.is_file() {
-                continue;
-            }
-            let rel = format!("thumbs/{}", file.file_name().to_string_lossy());
-            if !referenced_thumbs.contains(&rel) && fs::remove_file(&file_path).is_ok() {
-                removed += 1;
-            }
-        }
-    }
-
-    Ok(removed)
 }

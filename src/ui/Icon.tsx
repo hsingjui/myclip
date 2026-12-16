@@ -1,6 +1,5 @@
 import { Image, View } from "nsh";
 import type { ColorValue, ImageAsset } from "nsh";
-import backupIcon from "../../assets/icons/backup.svg";
 import checkIcon from "../../assets/icons/check.svg";
 import chevronDownIcon from "../../assets/icons/chevron-down.svg";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
@@ -10,9 +9,6 @@ import chevronsUpDownIcon from "../../assets/icons/chevrons-up-down.svg";
 import formatIcon from "../../assets/icons/format.svg";
 import keyboardIcon from "../../assets/icons/keyboard.svg";
 import listIcon from "../../assets/icons/list.svg";
-import mainWindowIcon from "../../assets/icons/main-window.svg";
-import ocrIcon from "../../assets/icons/ocr.svg";
-import queueIcon from "../../assets/icons/queue.svg";
 import quickMenuIcon from "../../assets/icons/quick-menu.svg";
 import resetIcon from "../../assets/icons/reset.svg";
 import rulesIcon from "../../assets/icons/rules.svg";
@@ -27,14 +23,10 @@ const ICONS: Record<SettingsIconName, ImageAsset> = {
 	shield: shieldIcon,
 	keyboard: keyboardIcon,
 	"quick-menu": quickMenuIcon,
-	"main-window": mainWindowIcon,
-	queue: queueIcon,
 	format: formatIcon,
 	list: listIcon,
-	ocr: ocrIcon,
 	rules: rulesIcon,
 	storage: storageIcon,
-	backup: backupIcon,
 	"chevron-left": chevronLeftIcon,
 	"chevron-right": chevronRightIcon,
 	"chevrons-up-down": chevronsUpDownIcon,

@@ -1,12 +1,29 @@
 import { Text, token, View } from "nsh";
 import { Button, NumberInput, Select, Slider, Switch } from "nsh/base";
-import type { SelectOption, SettingRowDef } from "../core/settings";
+import type {
+	SelectOption,
+	SettingRowDef,
+	ShortcutSettingKey,
+} from "../core/settings";
 import {
+	CLEAR_HISTORY_RANGE_OPTIONS,
+	cancelShortcutRecording,
+	clearHistoryIncludePinned,
+	clearHistoryNow,
+	clearHistoryPending,
+	clearHistoryRange,
+	displayShortcut,
 	isSettingModified,
+	recordingShortcutKey,
 	resetSetting,
+	runSettingsAction,
 	settingsValues,
+	shortcutConflict,
+	startShortcutRecording,
+	storeUsageLabel,
 	updateSetting,
 } from "../core/settings";
+import type { ClearHistoryRange } from "../core/settingsStorage";
 import { Reicon } from "./Icon";
 
 function SettingSwitch(props: {
@@ -163,10 +180,114 @@ function SettingSlider(props: {
 	);
 }
 
+function SettingShortcut(props: {
+	settingKey: ShortcutSettingKey;
+	label: string;
+}) {
+	const isRecording = () => recordingShortcutKey() === props.settingKey;
+	const currentLabel = () =>
+		isRecording()
+			? "按下快捷键… (Esc 取消)"
+			: displayShortcut(settingsValues()[props.settingKey]);
+
+	return (
+		<View class="flex-row items-center gap-2">
+			<If when={shortcutConflict() !== null}>
+				<Text class="text-[12px] leading-4 font-normal text-destructive">
+					{shortcutConflict()}
+				</Text>
+			</If>
+			<Button
+				accessibilityLabel={`录制快捷键：${props.label}`}
+				onPress={() => {
+					if (isRecording()) {
+						cancelShortcutRecording();
+					} else {
+						startShortcutRecording(props.settingKey);
+					}
+				}}
+				class="h-8 min-w-[104px] items-center justify-center rounded-[8px] border bg-card px-3 transition-colors duration-150 hover:bg-secondary/60"
+				classList={{
+					"border-primary": isRecording(),
+					"border-border": !isRecording(),
+				}}
+			>
+				<Text
+					class="-translate-y-[0.5px] text-[14px] leading-5 font-medium"
+					classList={{
+						"text-primary": isRecording(),
+						"text-muted-foreground": !isRecording(),
+					}}
+				>
+					{currentLabel()}
+				</Text>
+			</Button>
+		</View>
+	);
+}
+
+function SettingClearHistory() {
+	return (
+		<View class="flex-row items-center gap-2">
+			<SettingSelect
+				value={clearHistoryRange()}
+				label="清空范围"
+				options={CLEAR_HISTORY_RANGE_OPTIONS}
+				onChange={(value) => clearHistoryRange.set(value as ClearHistoryRange)}
+			/>
+			<Button
+				accessibilityLabel="连收藏一起清空"
+				onPress={() => clearHistoryIncludePinned.update((prev) => !prev)}
+				class="h-8 flex-row items-center gap-1.5 rounded-[8px] border px-2.5 transition-colors duration-150"
+				classList={{
+					"border-primary bg-primary/10": clearHistoryIncludePinned(),
+					"border-border bg-card hover:bg-secondary/60":
+						!clearHistoryIncludePinned(),
+				}}
+			>
+				<Text
+					class="-translate-y-[0.5px] text-[13px] leading-5"
+					classList={{
+						"font-medium text-primary": clearHistoryIncludePinned(),
+						"font-normal text-muted-foreground": !clearHistoryIncludePinned(),
+					}}
+				>
+					含收藏
+				</Text>
+			</Button>
+			<Button
+				disabled={clearHistoryPending()}
+				accessibilityLabel="清空历史"
+				onPress={() => {
+					void clearHistoryNow();
+				}}
+				class="h-8 items-center justify-center rounded-[8px] border border-border bg-card px-3 transition-colors duration-150 hover:bg-secondary/60 active:opacity-80 disabled:opacity-40"
+			>
+				<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-medium text-foreground">
+					{clearHistoryPending() ? "清空中…" : "清空历史"}
+				</Text>
+			</Button>
+		</View>
+	);
+}
+
+function hasSettingKey(
+	row: SettingRowDef,
+): row is Exclude<
+	SettingRowDef,
+	{ kind: "action" } | { kind: "usage" } | { kind: "clear-history" }
+> {
+	return (
+		row.kind !== "action" &&
+		row.kind !== "usage" &&
+		row.kind !== "clear-history"
+	);
+}
+
 export function SettingRow(props: { row: SettingRowDef }) {
 	const row = props.row;
 	const modified = () =>
-		row.kind === "action" ? false : isSettingModified(row.key);
+		hasSettingKey(row) ? isSettingModified(row.key) : false;
 
 	return (
 		<View class="group min-h-11 flex-row items-center justify-between gap-4 rounded-[8px] px-3 py-1 transition-colors duration-150 hover:bg-secondary/70">
@@ -174,11 +295,11 @@ export function SettingRow(props: { row: SettingRowDef }) {
 				<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-normal text-foreground">
 					{row.label}
 				</Text>
-				<If when={modified() && row.kind !== "action"}>
+				<If when={modified() && hasSettingKey(row)}>
 					<Button
 						accessibilityLabel={`恢复默认：${row.label}`}
 						onPress={() => {
-							if (row.kind !== "action") {
+							if (hasSettingKey(row)) {
 								resetSetting(row.key);
 							}
 						}}
@@ -230,16 +351,21 @@ export function SettingRow(props: { row: SettingRowDef }) {
 			)}
 
 			{row.kind === "shortcut" && (
-				<View class="h-8 items-center justify-center rounded-[8px] border border-border bg-card px-3">
-					<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-medium text-muted-foreground">
-						{settingsValues()[row.key]}
-					</Text>
-				</View>
+				<SettingShortcut settingKey={row.key} label={row.label} />
 			)}
+
+			{row.kind === "usage" && (
+				<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-normal tabular-nums text-muted-foreground">
+					{storeUsageLabel()}
+				</Text>
+			)}
+
+			{row.kind === "clear-history" && <SettingClearHistory />}
 
 			{row.kind === "action" && (
 				<Button
 					accessibilityLabel={row.buttonLabel}
+					onPress={() => runSettingsAction(row.id)}
 					class="h-8 items-center justify-center rounded-[8px] px-3 transition-colors duration-150 active:opacity-80"
 					classList={{
 						"bg-primary hover:opacity-90": row.emphasis === "primary",

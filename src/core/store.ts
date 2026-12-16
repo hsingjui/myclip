@@ -43,6 +43,10 @@ export function setStorePaused(paused: boolean): void {
 	Store.setPaused(paused);
 }
 
+export function setStoreCleanupDeferred(deferred: boolean): void {
+	Store.setCleanupDeferred(deferred);
+}
+
 export function getStoreUsage(): Promise<StoreUsage> {
 	return Store.usage();
 }

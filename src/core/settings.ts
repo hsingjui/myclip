@@ -1,32 +1,49 @@
-import { computed, signal } from "nsh";
+import {
+	Clipboard,
+	computed,
+	openUrl,
+	platform,
+	setColorScheme,
+	signal,
+} from "nsh";
+import { Application, GlobalShortcut } from "nsh/desktop";
+import type { StoreUsage } from "../types";
+import type { ClearHistoryRange } from "./settingsStorage";
+import {
+	computeClearSince,
+	formatShortcutLabel,
+	formatUsageSummary,
+	readStoredSettings,
+	settingsToStoreLimits,
+	writeStoredSettings,
+} from "./settingsStorage";
+import {
+	clearClips,
+	getStoreUsage,
+	listClips,
+	onStoreChange,
+	setStoreLimits,
+} from "./store";
 
 export type SettingsPageId =
 	| "general"
 	| "permissions"
 	| "shortcuts"
 	| "quick-menu"
-	| "main-window"
-	| "paste-queue"
 	| "paste-format"
 	| "lists"
-	| "ocr"
 	| "rules"
-	| "storage"
-	| "backup";
+	| "storage";
 
 export type SettingsIconName =
 	| "settings"
 	| "shield"
 	| "keyboard"
 	| "quick-menu"
-	| "main-window"
-	| "queue"
 	| "format"
 	| "list"
-	| "ocr"
 	| "rules"
 	| "storage"
-	| "backup"
 	| "chevron-left"
 	| "chevron-right"
 	| "chevrons-up-down"
@@ -50,18 +67,12 @@ export const SETTINGS_NAV_GROUPS: readonly (readonly SettingsNavItem[])[] = [
 	],
 	[
 		{ id: "quick-menu", label: "快捷菜单", icon: "quick-menu" },
-		{ id: "main-window", label: "主窗口", icon: "main-window" },
-		{ id: "paste-queue", label: "粘贴队列", icon: "queue" },
-	],
-	[
 		{ id: "paste-format", label: "粘贴格式", icon: "format" },
 		{ id: "lists", label: "列表", icon: "list" },
-		{ id: "ocr", label: "OCR", icon: "ocr" },
 	],
 	[
 		{ id: "rules", label: "规则", icon: "rules" },
 		{ id: "storage", label: "存储", icon: "storage" },
-		{ id: "backup", label: "备份与恢复", icon: "backup" },
 	],
 ];
 
@@ -69,13 +80,10 @@ export interface SettingsValues {
 	// 快捷菜单
 	quickMenuPopupPosition: string;
 	quickMenuFallbackPosition: string;
-	quickMenuLongPressPopup: boolean;
-	quickMenuLongPressDuration: number;
 	quickMenuDefaultAction: string;
 	quickMenuHoverPreview: boolean;
 	quickMenuHoverPreviewDelay: number;
 	quickMenuMoveToTopAfterUse: boolean;
-	quickMenuDefaultItemCount: string;
 	quickMenuRowSpacing: number;
 
 	// 常规
@@ -85,27 +93,8 @@ export interface SettingsValues {
 	language: string;
 	appearance: string;
 
-	// 权限
-	accessibilityGranted: boolean;
-	screenRecordingGranted: boolean;
-
 	// 快捷键
 	shortcutQuickMenu: string;
-	shortcutMainWindow: string;
-	shortcutPasteQueue: string;
-	shortcutPlainTextPaste: string;
-
-	// 主窗口
-	mainWindowPosition: string;
-	mainWindowFollowActiveScreen: boolean;
-	mainWindowAlwaysOnTop: boolean;
-	mainWindowCloseOnBlur: boolean;
-	mainWindowPreviewPanel: boolean;
-
-	// 粘贴队列
-	pasteQueueOrder: string;
-	pasteQueueAutoClear: boolean;
-	pasteQueueShowIndicator: boolean;
 
 	// 粘贴格式
 	pasteAsPlainTextDefault: boolean;
@@ -113,14 +102,8 @@ export interface SettingsValues {
 	stripTrackingParams: boolean;
 
 	// 列表
-	listPinFavoritesTop: boolean;
 	listAutoDeduplicate: boolean;
 	listShowItemIndex: boolean;
-
-	// OCR
-	ocrEnabled: boolean;
-	ocrLanguage: string;
-	ocrAutoRecognizeImages: boolean;
 
 	// 规则
 	rulesIgnorePasswords: boolean;
@@ -130,55 +113,34 @@ export interface SettingsValues {
 	// 存储
 	storageRetentionDays: string;
 	storageMaxItems: string;
+	storageMaxBytes: string;
+	storageMaxImageBytes: string;
 	storageSaveImages: boolean;
 	storageSaveFiles: boolean;
-
-	// 备份与恢复
-	backupAutoEnabled: boolean;
-	backupFrequency: string;
 }
 
+const MB = 1024 * 1024;
+const GB = 1024 * MB;
+
 export const DEFAULT_SETTINGS: SettingsValues = {
-	// 快捷菜单（默认值对齐参考图）
+	// 快捷菜单
 	quickMenuPopupPosition: "caret",
 	quickMenuFallbackPosition: "mouse",
-	quickMenuLongPressPopup: false,
-	quickMenuLongPressDuration: 500,
 	quickMenuDefaultAction: "auto-paste",
 	quickMenuHoverPreview: true,
 	quickMenuHoverPreviewDelay: 1000,
 	quickMenuMoveToTopAfterUse: true,
-	quickMenuDefaultItemCount: "10",
 	quickMenuRowSpacing: 4,
 
-	// 常规
-	launchAtLogin: true,
+	// 常规（默认值对齐 docs/technical-design.md §5）
+	launchAtLogin: false,
 	showMenuBarIcon: true,
 	playCopySound: false,
 	language: "zh-CN",
 	appearance: "system",
 
-	// 权限
-	accessibilityGranted: true,
-	screenRecordingGranted: false,
-
-	// 快捷键
-	shortcutQuickMenu: "⌘ ;",
-	shortcutMainWindow: "⇧ ⌘ V",
-	shortcutPasteQueue: "⌥ ⌘ V",
-	shortcutPlainTextPaste: "⇧ ⌥ ⌘ V",
-
-	// 主窗口
-	mainWindowPosition: "bottom",
-	mainWindowFollowActiveScreen: true,
-	mainWindowAlwaysOnTop: false,
-	mainWindowCloseOnBlur: true,
-	mainWindowPreviewPanel: true,
-
-	// 粘贴队列
-	pasteQueueOrder: "fifo",
-	pasteQueueAutoClear: true,
-	pasteQueueShowIndicator: true,
+	// 快捷键（默认值对齐 docs/technical-design.md §3.2 / §5）
+	shortcutQuickMenu: "mod+shift+v",
 
 	// 粘贴格式
 	pasteAsPlainTextDefault: false,
@@ -186,29 +148,21 @@ export const DEFAULT_SETTINGS: SettingsValues = {
 	stripTrackingParams: true,
 
 	// 列表
-	listPinFavoritesTop: true,
 	listAutoDeduplicate: true,
 	listShowItemIndex: true,
-
-	// OCR
-	ocrEnabled: true,
-	ocrLanguage: "auto",
-	ocrAutoRecognizeImages: false,
 
 	// 规则
 	rulesIgnorePasswords: true,
 	rulesIgnoreConcealed: true,
 	rulesIgnoreTransient: true,
 
-	// 存储
+	// 存储（默认值对齐 docs/technical-design.md §2.5 / §5）
 	storageRetentionDays: "30",
 	storageMaxItems: "1000",
+	storageMaxBytes: String(GB),
+	storageMaxImageBytes: String(20 * MB),
 	storageSaveImages: true,
 	storageSaveFiles: true,
-
-	// 备份与恢复
-	backupAutoEnabled: false,
-	backupFrequency: "weekly",
 };
 
 export interface SelectOption {
@@ -217,6 +171,14 @@ export interface SelectOption {
 }
 
 export type SettingKey = keyof SettingsValues;
+
+export type ShortcutSettingKey = "shortcutQuickMenu";
+
+export const CLEAR_HISTORY_RANGE_OPTIONS: readonly SelectOption[] = [
+	{ value: "1h", title: "最近 1 小时" },
+	{ value: "today", title: "今天" },
+	{ value: "all", title: "全部" },
+];
 
 export type SettingRowDef =
 	| {
@@ -258,14 +220,20 @@ export type SettingRowDef =
 	  }
 	| {
 			kind: "shortcut";
-			key: {
-				[K in SettingKey]: SettingsValues[K] extends string ? K : never;
-			}[SettingKey];
+			key: ShortcutSettingKey;
+			label: string;
+	  }
+	| {
+			kind: "usage";
+			label: string;
+	  }
+	| {
+			kind: "clear-history";
 			label: string;
 	  }
 	| {
 			kind: "action";
-			id: string;
+			id: "open-accessibility-settings";
 			label: string;
 			buttonLabel: string;
 			emphasis?: "primary" | "neutral";
@@ -293,7 +261,6 @@ export const SETTINGS_PAGES: Record<
 							{ value: "caret", title: "文字光标" },
 							{ value: "mouse", title: "鼠标光标" },
 							{ value: "center", title: "屏幕中央" },
-							{ value: "last", title: "上次位置" },
 						],
 					},
 					{
@@ -303,23 +270,7 @@ export const SETTINGS_PAGES: Record<
 						options: [
 							{ value: "mouse", title: "鼠标光标" },
 							{ value: "center", title: "屏幕中央" },
-							{ value: "last", title: "上次位置" },
 						],
-					},
-				],
-				[
-					{
-						kind: "switch",
-						key: "quickMenuLongPressPopup",
-						label: "长按弹出",
-					},
-					{
-						kind: "number",
-						key: "quickMenuLongPressDuration",
-						label: "长按持续时间",
-						min: 100,
-						max: 3000,
-						step: 50,
 					},
 				],
 				[
@@ -359,17 +310,6 @@ export const SETTINGS_PAGES: Record<
 			title: "外观",
 			groups: [
 				[
-					{
-						kind: "select",
-						key: "quickMenuDefaultItemCount",
-						label: "默认条数",
-						options: [
-							{ value: "5", title: "5 条" },
-							{ value: "10", title: "10 条" },
-							{ value: "15", title: "15 条" },
-							{ value: "20", title: "20 条" },
-						],
-					},
 					{
 						kind: "slider",
 						key: "quickMenuRowSpacing",
@@ -423,18 +363,15 @@ export const SETTINGS_PAGES: Record<
 	],
 	permissions: [
 		{
-			title: "系统权限",
+			title: "辅助功能",
 			groups: [
 				[
 					{
-						kind: "switch",
-						key: "accessibilityGranted",
-						label: "辅助功能",
-					},
-					{
-						kind: "switch",
-						key: "screenRecordingGranted",
-						label: "屏幕录制",
+						kind: "action",
+						id: "open-accessibility-settings",
+						label: "辅助功能授权",
+						buttonLabel: "打开系统设置",
+						emphasis: "primary",
 					},
 				],
 			],
@@ -449,89 +386,6 @@ export const SETTINGS_PAGES: Record<
 						kind: "shortcut",
 						key: "shortcutQuickMenu",
 						label: "唤起快捷菜单",
-					},
-					{
-						kind: "shortcut",
-						key: "shortcutMainWindow",
-						label: "打开主窗口",
-					},
-					{
-						kind: "shortcut",
-						key: "shortcutPasteQueue",
-						label: "开启粘贴队列",
-					},
-					{
-						kind: "shortcut",
-						key: "shortcutPlainTextPaste",
-						label: "纯文本粘贴",
-					},
-				],
-			],
-		},
-	],
-	"main-window": [
-		{
-			title: "窗口行为",
-			groups: [
-				[
-					{
-						kind: "select",
-						key: "mainWindowPosition",
-						label: "停靠位置",
-						options: [
-							{ value: "bottom", title: "屏幕底部" },
-							{ value: "left", title: "屏幕左侧" },
-							{ value: "right", title: "屏幕右侧" },
-							{ value: "center", title: "屏幕中央" },
-						],
-					},
-					{
-						kind: "switch",
-						key: "mainWindowFollowActiveScreen",
-						label: "跟随当前活动屏幕",
-					},
-					{
-						kind: "switch",
-						key: "mainWindowAlwaysOnTop",
-						label: "置顶显示",
-					},
-					{
-						kind: "switch",
-						key: "mainWindowCloseOnBlur",
-						label: "失去焦点时自动隐藏",
-					},
-					{
-						kind: "switch",
-						key: "mainWindowPreviewPanel",
-						label: "显示详情预览栏",
-					},
-				],
-			],
-		},
-	],
-	"paste-queue": [
-		{
-			title: "队列行为",
-			groups: [
-				[
-					{
-						kind: "select",
-						key: "pasteQueueOrder",
-						label: "粘贴顺序",
-						options: [
-							{ value: "fifo", title: "先进先出" },
-							{ value: "lifo", title: "后进先出" },
-						],
-					},
-					{
-						kind: "switch",
-						key: "pasteQueueAutoClear",
-						label: "完成后自动清空",
-					},
-					{
-						kind: "switch",
-						key: "pasteQueueShowIndicator",
-						label: "显示队列悬浮提示",
 					},
 				],
 			],
@@ -568,11 +422,6 @@ export const SETTINGS_PAGES: Record<
 				[
 					{
 						kind: "switch",
-						key: "listPinFavoritesTop",
-						label: "收藏置顶显示",
-					},
-					{
-						kind: "switch",
 						key: "listAutoDeduplicate",
 						label: "自动合并重复记录",
 					},
@@ -580,31 +429,6 @@ export const SETTINGS_PAGES: Record<
 						kind: "switch",
 						key: "listShowItemIndex",
 						label: "显示快速选择序号",
-					},
-				],
-			],
-		},
-	],
-	ocr: [
-		{
-			title: "文字识别",
-			groups: [
-				[
-					{ kind: "switch", key: "ocrEnabled", label: "启用图片 OCR" },
-					{
-						kind: "select",
-						key: "ocrLanguage",
-						label: "识别语言",
-						options: [
-							{ value: "auto", title: "自动检测" },
-							{ value: "zh-Hans", title: "简体中文" },
-							{ value: "en-US", title: "English" },
-						],
-					},
-					{
-						kind: "switch",
-						key: "ocrAutoRecognizeImages",
-						label: "保存图片时自动识别",
 					},
 				],
 			],
@@ -636,7 +460,7 @@ export const SETTINGS_PAGES: Record<
 	],
 	storage: [
 		{
-			title: "本地历史",
+			title: "自动清理",
 			groups: [
 				[
 					{
@@ -644,6 +468,7 @@ export const SETTINGS_PAGES: Record<
 						key: "storageRetentionDays",
 						label: "保留时长",
 						options: [
+							{ value: "1", title: "1 天" },
 							{ value: "7", title: "7 天" },
 							{ value: "30", title: "30 天" },
 							{ value: "90", title: "90 天" },
@@ -653,11 +478,36 @@ export const SETTINGS_PAGES: Record<
 					{
 						kind: "select",
 						key: "storageMaxItems",
-						label: "最大条数",
+						label: "条数上限",
 						options: [
 							{ value: "200", title: "200 条" },
 							{ value: "1000", title: "1000 条" },
 							{ value: "5000", title: "5000 条" },
+							{ value: "unlimited", title: "不限制" },
+						],
+					},
+					{
+						kind: "select",
+						key: "storageMaxBytes",
+						label: "占用上限",
+						options: [
+							{ value: String(256 * MB), title: "256 MB" },
+							{ value: String(512 * MB), title: "512 MB" },
+							{ value: String(GB), title: "1 GB" },
+							{ value: String(2 * GB), title: "2 GB" },
+							{ value: String(5 * GB), title: "5 GB" },
+							{ value: "unlimited", title: "不限制" },
+						],
+					},
+					{
+						kind: "select",
+						key: "storageMaxImageBytes",
+						label: "单张图片上限",
+						options: [
+							{ value: String(5 * MB), title: "5 MB" },
+							{ value: String(10 * MB), title: "10 MB" },
+							{ value: String(20 * MB), title: "20 MB" },
+							{ value: String(50 * MB), title: "50 MB" },
 							{ value: "unlimited", title: "不限制" },
 						],
 					},
@@ -666,53 +516,19 @@ export const SETTINGS_PAGES: Record<
 					{ kind: "switch", key: "storageSaveImages", label: "记录图片" },
 					{ kind: "switch", key: "storageSaveFiles", label: "记录文件" },
 				],
-				[
-					{
-						kind: "action",
-						id: "clear-history",
-						label: "本地缓存",
-						buttonLabel: "清空历史",
-						emphasis: "neutral",
-					},
-				],
 			],
 		},
-	],
-	backup: [
 		{
-			title: "自动备份",
+			title: "存储占用与清理",
 			groups: [
 				[
 					{
-						kind: "switch",
-						key: "backupAutoEnabled",
-						label: "启用定时备份",
+						kind: "usage",
+						label: "当前占用",
 					},
 					{
-						kind: "select",
-						key: "backupFrequency",
-						label: "备份频率",
-						options: [
-							{ value: "daily", title: "每天" },
-							{ value: "weekly", title: "每周" },
-							{ value: "monthly", title: "每月" },
-						],
-					},
-				],
-				[
-					{
-						kind: "action",
-						id: "export-backup",
-						label: "导出数据",
-						buttonLabel: "导出备份",
-						emphasis: "primary",
-					},
-					{
-						kind: "action",
-						id: "import-backup",
-						label: "恢复数据",
-						buttonLabel: "导入备份",
-						emphasis: "neutral",
+						kind: "clear-history",
+						label: "清空历史",
 					},
 				],
 			],
@@ -720,17 +536,35 @@ export const SETTINGS_PAGES: Record<
 	],
 };
 
+const STORAGE_LIMIT_KEYS = new Set<SettingKey>([
+	"storageRetentionDays",
+	"storageMaxItems",
+	"storageMaxBytes",
+	"storageMaxImageBytes",
+]);
+
+const ACCESSIBILITY_SETTINGS_URL =
+	"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
 // shortcut: open on launch for direct UI preview; set to false once launched only from tray/button
 export const settingsWindowOpen = signal(true);
 
 export const sidebarOpen = signal(true);
 export const settingsValues = signal<SettingsValues>({ ...DEFAULT_SETTINGS });
+export const storeUsage = signal<StoreUsage>({ count: 0, bytes: 0 });
+export const clearHistoryRange = signal<ClearHistoryRange>("all");
+export const clearHistoryIncludePinned = signal(false);
+export const clearHistoryPending = signal(false);
+export const recordingShortcutKey = signal<ShortcutSettingKey | null>(null);
+export const shortcutConflict = signal<string | null>(null);
 
-const navHistory = signal<SettingsPageId[]>(["quick-menu"]);
+export const storeUsageLabel = computed(() => formatUsageSummary(storeUsage()));
+
+const navHistory = signal<SettingsPageId[]>(["storage"]);
 const navHistoryIndex = signal(0);
 
 export const activeSettingsPage = computed<SettingsPageId>(
-	() => navHistory()[navHistoryIndex()] ?? "quick-menu",
+	() => navHistory()[navHistoryIndex()] ?? "storage",
 );
 
 export const activeSettingsNavItem = computed<SettingsNavItem>(() => {
@@ -742,7 +576,7 @@ export const activeSettingsNavItem = computed<SettingsNavItem>(() => {
 			}
 		}
 	}
-	return SETTINGS_NAV_GROUPS[1][0];
+	return SETTINGS_NAV_GROUPS[0][0];
 });
 
 export const canGoBack = computed(() => navHistoryIndex() > 0);
@@ -750,20 +584,146 @@ export const canGoForward = computed(
 	() => navHistoryIndex() < navHistory().length - 1,
 );
 
+let initialized = false;
+let registeredShortcut: string | null = null;
+let quickMenuShortcutHandler: (() => void) | null = null;
+
+function applyAppearance(value: string) {
+	if (value === "light" || value === "dark" || value === "system") {
+		setColorScheme(value);
+	}
+}
+
+export function isMacOS(): boolean {
+	return platform.os === "macos";
+}
+
+export function displayShortcut(shortcut: string): string {
+	return formatShortcutLabel(shortcut, isMacOS());
+}
+
+export async function refreshStoreUsage(): Promise<void> {
+	try {
+		const usage = await getStoreUsage();
+		storeUsage.set(usage);
+	} catch {
+		// Ignore store errors when running in environments without native store.
+	}
+}
+
+export async function syncStoreLimits(
+	values: SettingsValues = settingsValues(),
+): Promise<void> {
+	try {
+		await setStoreLimits(settingsToStoreLimits(values));
+		await refreshStoreUsage();
+	} catch {
+		// Ignore store errors in non-native environments.
+	}
+}
+
+/**
+ * Registers the handler invoked when the global quick-menu shortcut fires.
+ */
+export async function bindQuickMenuShortcutHandler(
+	handler: () => void,
+): Promise<boolean> {
+	quickMenuShortcutHandler = handler;
+	return applyQuickMenuShortcut(settingsValues().shortcutQuickMenu);
+}
+
+async function applyQuickMenuShortcut(shortcut: string): Promise<boolean> {
+	if (registeredShortcut && registeredShortcut !== shortcut) {
+		try {
+			GlobalShortcut.unregister(registeredShortcut);
+		} catch {
+			// Ignore unregister errors.
+		}
+		registeredShortcut = null;
+	}
+
+	const handler = quickMenuShortcutHandler;
+	if (!handler) {
+		// Probe availability when no picker handler is attached yet, then release.
+		try {
+			const ok = await GlobalShortcut.register(shortcut, () => {});
+			if (ok) {
+				GlobalShortcut.unregister(shortcut);
+				shortcutConflict.set(null);
+			} else {
+				shortcutConflict.set("快捷键已被占用");
+			}
+			return ok;
+		} catch {
+			shortcutConflict.set(null);
+			return true;
+		}
+	}
+
+	try {
+		const ok = await GlobalShortcut.register(shortcut, handler);
+		if (ok) {
+			registeredShortcut = shortcut;
+			shortcutConflict.set(null);
+		} else {
+			shortcutConflict.set("快捷键已被占用");
+		}
+		return ok;
+	} catch {
+		shortcutConflict.set("快捷键注册失败");
+		return false;
+	}
+}
+
+/**
+ * Loads persisted settings from NSH `Storage`, reconciles system launch-at-login state,
+ * syncs retention limits to Rust `Store.setLimits`, and subscribes to store usage updates.
+ */
+export async function initSettings(): Promise<void> {
+	if (initialized) {
+		return;
+	}
+	initialized = true;
+
+	try {
+		onStoreChange(() => {
+			void refreshStoreUsage();
+		});
+	} catch {
+		// Ignore if native store event loop is unavailable.
+	}
+
+	const loaded = await readStoredSettings(DEFAULT_SETTINGS);
+	try {
+		loaded.launchAtLogin = await Application.launchAtLogin();
+	} catch {
+		// Keep stored value when platform does not expose launchAtLogin.
+	}
+
+	settingsValues.set(loaded);
+	applyAppearance(loaded.appearance);
+	await syncStoreLimits(loaded);
+}
+
 export function selectSettingsPage(pageId: SettingsPageId) {
 	if (pageId === activeSettingsPage()) {
 		return;
 	}
+	recordingShortcutKey.set(null);
 	const next = navHistory().slice(0, navHistoryIndex() + 1);
 	next.push(pageId);
 	navHistory.set(next);
 	navHistoryIndex.set(next.length - 1);
+	if (pageId === "storage") {
+		void refreshStoreUsage();
+	}
 }
 
 export function goBackSettingsPage() {
 	if (!canGoBack()) {
 		return;
 	}
+	recordingShortcutKey.set(null);
 	navHistoryIndex.update((index) => index - 1);
 }
 
@@ -771,6 +731,7 @@ export function goForwardSettingsPage() {
 	if (!canGoForward()) {
 		return;
 	}
+	recordingShortcutKey.set(null);
 	navHistoryIndex.update((index) => index + 1);
 }
 
@@ -778,13 +739,59 @@ export function toggleSidebar() {
 	sidebarOpen.update((open) => !open);
 }
 
+export function startShortcutRecording(key: ShortcutSettingKey) {
+	shortcutConflict.set(null);
+	recordingShortcutKey.set(key);
+}
+
+export function cancelShortcutRecording() {
+	recordingShortcutKey.set(null);
+}
+
+export function commitRecordedShortcut(
+	key: ShortcutSettingKey,
+	shortcut: string,
+) {
+	recordingShortcutKey.set(null);
+	updateSetting(key, shortcut);
+}
+
 export function updateSetting<K extends SettingKey>(
 	key: K,
 	value: SettingsValues[K],
 ) {
-	settingsValues.update((prev) =>
-		prev[key] === value ? prev : { ...prev, [key]: value },
-	);
+	const prev = settingsValues();
+	if (prev[key] === value) {
+		return;
+	}
+	const next: SettingsValues = { ...prev, [key]: value };
+	settingsValues.set(next);
+	void writeStoredSettings(next);
+
+	if (STORAGE_LIMIT_KEYS.has(key)) {
+		void syncStoreLimits(next);
+	}
+	if (key === "appearance" && typeof value === "string") {
+		applyAppearance(value);
+	}
+	if (key === "launchAtLogin" && typeof value === "boolean") {
+		void Application.setLaunchAtLogin(value).catch(async () => {
+			try {
+				const actual = await Application.launchAtLogin();
+				settingsValues.update((curr) =>
+					curr.launchAtLogin === actual
+						? curr
+						: { ...curr, launchAtLogin: actual },
+				);
+				void writeStoredSettings(settingsValues());
+			} catch {
+				// Ignore fallback read errors.
+			}
+		});
+	}
+	if (key === "shortcutQuickMenu" && typeof value === "string") {
+		void applyQuickMenuShortcut(value);
+	}
 }
 
 export function resetSetting<K extends SettingKey>(key: K) {
@@ -793,4 +800,57 @@ export function resetSetting<K extends SettingKey>(key: K) {
 
 export function isSettingModified(key: SettingKey): boolean {
 	return settingsValues()[key] !== DEFAULT_SETTINGS[key];
+}
+
+export async function clearHistoryNow(): Promise<void> {
+	if (clearHistoryPending()) {
+		return;
+	}
+	clearHistoryPending.set(true);
+	try {
+		const range = clearHistoryRange();
+		const keepPinned = !clearHistoryIncludePinned();
+		const since = computeClearSince(range);
+
+		// Per docs/technical-design.md §2.5: when clearing all history, also clear
+		// the system clipboard if its current text belongs to a deleted clip.
+		let shouldClearSystemClipboard = false;
+		if (since === undefined) {
+			try {
+				if (await Clipboard.hasText()) {
+					const currentText = (await Clipboard.readText()).trim();
+					if (currentText.length > 0) {
+						const { items } = await listClips({ limit: 50 });
+						shouldClearSystemClipboard = items.some(
+							(item) =>
+								(!keepPinned || !item.pinned) &&
+								(item.kind === "text" || item.kind === "rich") &&
+								item.preview.length > 0 &&
+								currentText.startsWith(item.preview),
+						);
+					}
+				}
+			} catch {
+				// Ignore clipboard read failures.
+			}
+		}
+
+		await clearClips({ since, keepPinned });
+		if (shouldClearSystemClipboard) {
+			try {
+				await Clipboard.writeText("");
+			} catch {
+				// Ignore clipboard write failures.
+			}
+		}
+		await refreshStoreUsage();
+	} finally {
+		clearHistoryPending.set(false);
+	}
+}
+
+export function runSettingsAction(id: "open-accessibility-settings") {
+	if (id === "open-accessibility-settings" && isMacOS()) {
+		void openUrl(ACCESSIBILITY_SETTINGS_URL).catch(() => {});
+	}
 }

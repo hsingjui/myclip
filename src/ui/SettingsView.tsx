@@ -1,19 +1,26 @@
 import { colorScheme, Scroll, Text, token, View } from "nsh";
+import type { KeyEvent } from "nsh";
 import { Button, TitleBar } from "nsh/base";
 import type { SettingsIconName, SettingsPageId } from "../core/settings";
 import {
 	activeSettingsNavItem,
 	activeSettingsPage,
+	cancelShortcutRecording,
 	canGoBack,
 	canGoForward,
+	commitRecordedShortcut,
 	goBackSettingsPage,
 	goForwardSettingsPage,
+	initSettings,
+	isMacOS,
+	recordingShortcutKey,
 	SETTINGS_NAV_GROUPS,
 	SETTINGS_PAGES,
 	selectSettingsPage,
 	sidebarOpen,
 	toggleSidebar,
 } from "../core/settings";
+import { keyEventToShortcut } from "../core/settingsStorage";
 import { Reicon } from "./Icon";
 import { SettingRow } from "./SettingsControls";
 
@@ -23,14 +30,10 @@ const NAV_ICON_COLORS: Record<SettingsPageId, { light: string; dark: string }> =
 		permissions: { light: "#148a78", dark: "#42c2ae" },
 		shortcuts: { light: "#6258cc", dark: "#938aeb" },
 		"quick-menu": { light: "#1f6fe0", dark: "#5a9eff" },
-		"main-window": { light: "#1982b8", dark: "#53b3e3" },
-		"paste-queue": { light: "#c97a1d", dark: "#e6a34c" },
 		"paste-format": { light: "#8456c4", dark: "#b089e8" },
 		lists: { light: "#2f8f5b", dark: "#5bc289" },
-		ocr: { light: "#148a78", dark: "#42c2ae" },
 		rules: { light: "#c75060", dark: "#e87c8a" },
 		storage: { light: "#5c667a", dark: "#94a0b8" },
-		backup: { light: "#1f6fe0", dark: "#5a9eff" },
 	};
 
 function ToolbarIconButton(props: {
@@ -55,9 +58,29 @@ function currentSections() {
 	return SETTINGS_PAGES[activeSettingsPage()];
 }
 
+function handleShortcutKeyDown(event: KeyEvent) {
+	const key = recordingShortcutKey();
+	if (!key) {
+		return;
+	}
+	if (event.key === "Escape") {
+		cancelShortcutRecording();
+		return;
+	}
+	const shortcut = keyEventToShortcut(event, isMacOS());
+	if (shortcut) {
+		commitRecordedShortcut(key, shortcut);
+	}
+}
+
 export function SettingsView() {
+	void initSettings();
+
 	return (
-		<View class="flex-1 flex-row bg-background">
+		<View
+			class="flex-1 flex-row bg-background"
+			onKeyDown={handleShortcutKeyDown}
+		>
 			<If when={sidebarOpen()}>
 				<View class="w-[208px] border-r border-sidebar-border bg-sidebar">
 					<TitleBar class="h-12 flex-row items-center bg-sidebar">

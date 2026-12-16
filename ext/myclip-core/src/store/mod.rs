@@ -1,5 +1,6 @@
 //! SQLite clipboard history storage and `Store` native module for TypeScript.
 
+pub mod cleanup;
 pub mod db;
 pub mod schema;
 pub mod types;
@@ -93,6 +94,13 @@ impl Store {
     pub fn set_paused(paused: bool) -> Result<(), JsError> {
         let store = global_store()?;
         store.set_paused(paused);
+        Ok(())
+    }
+
+    /// Defers automatic retention cleanup while the picker window is open, flushing any pending cleanup when resumed.
+    pub fn set_cleanup_deferred(deferred: bool) -> Result<(), JsError> {
+        let store = global_store()?;
+        store.set_cleanup_deferred(deferred);
         Ok(())
     }
 

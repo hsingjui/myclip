@@ -1,0 +1,335 @@
+//! Automatic retention cleanup, orphan blob/thumbnail GC, and SQLite space reclamation.
+
+use std::{collections::HashSet, fs, io, path::Path, time::Duration};
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::{db::StoreError, types::StoreLimits};
+
+/// Milliseconds per 24-hour day for retention age calculations.
+pub const MS_PER_DAY: i64 = 86_400_000;
+
+/// Interval between periodic retention-age cleanup runs (1 hour per design doc §2.5).
+pub const DEFAULT_AGE_CLEANUP_INTERVAL: Duration = Duration::from_secs(3600);
+
+/// Extracts a validated relative thumbnail path (`thumbs/...`) from a clip's JSON metadata.
+pub(crate) fn extract_thumb_path(meta: Option<&str>) -> Option<String> {
+    let raw = meta?;
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let path = val
+        .get("thumbPath")
+        .or_else(|| val.get("thumb_path"))
+        .and_then(|v| v.as_str())?;
+    if path.starts_with("thumbs/") && !path.contains("..") {
+        Some(path.to_owned())
+    } else {
+        None
+    }
+}
+
+/// Collects candidate blob and thumbnail relative paths owned by the given clip ids.
+pub(crate) fn collect_clip_assets(
+    conn: &Connection,
+    ids: &[i64],
+) -> Result<(HashSet<String>, HashSet<String>), StoreError> {
+    let mut blobs = HashSet::new();
+    let mut thumbs = HashSet::new();
+    if ids.is_empty() {
+        return Ok((blobs, thumbs));
+    }
+
+    let mut blob_stmt = conn.prepare(
+        "SELECT blob_path FROM clip_formats WHERE clip_id = ?1 AND blob_path IS NOT NULL",
+    )?;
+    let mut meta_stmt = conn.prepare("SELECT meta FROM clips WHERE id = ?1")?;
+
+    for &id in ids {
+        let rows = blob_stmt.query_map(params![id], |row| row.get::<_, String>(0))?;
+        for path in rows {
+            blobs.insert(path?);
+        }
+        let meta: Option<String> = meta_stmt
+            .query_row(params![id], |row| row.get(0))
+            .optional()?
+            .flatten();
+        if let Some(thumb) = extract_thumb_path(meta.as_deref()) {
+            thumbs.insert(thumb);
+        }
+    }
+
+    Ok((blobs, thumbs))
+}
+
+/// Collects every thumbnail path currently referenced in `clips.meta`.
+pub(crate) fn collect_all_referenced_thumbs(
+    conn: &Connection,
+) -> Result<HashSet<String>, StoreError> {
+    let mut active = HashSet::new();
+    let mut stmt = conn.prepare("SELECT meta FROM clips WHERE meta IS NOT NULL")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    for row in rows {
+        if let Some(thumb) = extract_thumb_path(Some(&row?)) {
+            active.insert(thumb);
+        }
+    }
+    Ok(active)
+}
+
+/// Deletes candidate blob and thumbnail files that are no longer referenced in SQLite.
+pub(crate) fn remove_unreferenced_assets(
+    conn: &Connection,
+    data_dir: &Path,
+    candidate_blobs: &HashSet<String>,
+    candidate_thumbs: &HashSet<String>,
+) -> Result<(), StoreError> {
+    if !candidate_blobs.is_empty() {
+        let mut stmt =
+            conn.prepare("SELECT EXISTS(SELECT 1 FROM clip_formats WHERE blob_path = ?1)")?;
+        for rel_path in candidate_blobs {
+            let still_used: i64 = stmt.query_row(params![rel_path], |row| row.get(0))?;
+            if still_used == 0 {
+                let full_path = data_dir.join(rel_path);
+                if let Err(err) = fs::remove_file(&full_path)
+                    && err.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(StoreError::Io(err));
+                }
+                if let Some(parent) = full_path.parent() {
+                    let _ = fs::remove_dir(parent);
+                }
+            }
+        }
+    }
+
+    if !candidate_thumbs.is_empty() {
+        let active_thumbs = collect_all_referenced_thumbs(conn)?;
+        for rel_path in candidate_thumbs {
+            if !active_thumbs.contains(rel_path) {
+                let full_path = data_dir.join(rel_path);
+                if let Err(err) = fs::remove_file(&full_path)
+                    && err.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(StoreError::Io(err));
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Reclaims freed SQLite pages and truncates the WAL file so deleted content does not linger on disk.
+pub(crate) fn reclaim_space(conn: &Connection) -> Result<(), StoreError> {
+    // SQLite's `PRAGMA incremental_vacuum` frees one page per step, so drain all rows to completion.
+    {
+        let mut stmt = conn.prepare("PRAGMA incremental_vacuum")?;
+        let mut rows = stmt.query([])?;
+        while rows.next()?.is_some() {}
+    }
+    {
+        let mut stmt = conn.prepare("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        let mut rows = stmt.query([])?;
+        while rows.next()?.is_some() {}
+    }
+    Ok(())
+}
+
+/// Deletes the given clip ids in a single transaction (DB first, then unreferenced files on disk),
+/// optionally reclaiming SQLite free pages and truncating the WAL.
+pub(crate) fn delete_clip_ids(
+    conn: &mut Connection,
+    data_dir: &Path,
+    ids: &[i64],
+    reclaim: bool,
+) -> Result<usize, StoreError> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+
+    let (candidate_blobs, candidate_thumbs);
+    let deleted = {
+        let tx = conn.transaction()?;
+        (candidate_blobs, candidate_thumbs) = collect_clip_assets(&tx, ids)?;
+        let mut stmt = tx.prepare("DELETE FROM clips WHERE id = ?1")?;
+        let mut count = 0usize;
+        for &id in ids {
+            count += stmt.execute(params![id])?;
+        }
+        drop(stmt);
+        tx.commit()?;
+        count
+    };
+
+    if deleted > 0 {
+        remove_unreferenced_assets(conn, data_dir, &candidate_blobs, &candidate_thumbs)?;
+        if reclaim {
+            let _ = reclaim_space(conn);
+        }
+    }
+
+    Ok(deleted)
+}
+
+/// Applies retention age (when `include_age` is true), max count, and max byte size limits.
+///
+/// Pinned clips (`pinned_at IS NOT NULL`) are always exempted from eviction.
+pub(crate) fn exec_prune(
+    conn: &mut Connection,
+    data_dir: &Path,
+    limits: &StoreLimits,
+    now_ms: i64,
+    include_age: bool,
+) -> Result<usize, StoreError> {
+    let mut to_delete = Vec::new();
+    let mut seen = HashSet::new();
+
+    // 1. Retention age rule (unpinned only, based on last_used_at).
+    if include_age && let Some(days) = limits.max_age_days {
+        let cutoff = now_ms.saturating_sub((days as i64).saturating_mul(MS_PER_DAY));
+        let mut stmt =
+            conn.prepare("SELECT id FROM clips WHERE pinned_at IS NULL AND last_used_at < ?1")?;
+        let rows = stmt.query_map(params![cutoff], |row| row.get::<_, i64>(0))?;
+        for id in rows {
+            let id = id?;
+            if seen.insert(id) {
+                to_delete.push(id);
+            }
+        }
+    }
+
+    // 2. Count limit rule (unpinned only, evicts oldest last_used_at first).
+    if limits.max_count > 0 {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at DESC, id DESC",
+        )?;
+        let remaining_unpinned: Vec<i64> = stmt
+            .query_map([], |row| row.get::<_, i64>(0))?
+            .filter_map(|r| match r {
+                Ok(id) if !seen.contains(&id) => Some(Ok(id)),
+                Ok(_) => None,
+                Err(err) => Some(Err(err)),
+            })
+            .collect::<Result<_, _>>()?;
+
+        if remaining_unpinned.len() > limits.max_count as usize {
+            for &id in &remaining_unpinned[limits.max_count as usize..] {
+                if seen.insert(id) {
+                    to_delete.push(id);
+                }
+            }
+        }
+    }
+
+    // 3. Disk size rule (sum of all clips' byte_size; evicts oldest unpinned clips).
+    if limits.max_bytes > 0 {
+        let total_bytes: i64 =
+            conn.query_row("SELECT COALESCE(SUM(byte_size), 0) FROM clips", [], |row| {
+                row.get(0)
+            })?;
+        let mut already_freed: i64 = 0;
+        if !to_delete.is_empty() {
+            let mut stmt = conn.prepare("SELECT byte_size FROM clips WHERE id = ?1")?;
+            for &id in &to_delete {
+                if let Some(sz) = stmt
+                    .query_row(params![id], |row| row.get::<_, i64>(0))
+                    .optional()?
+                {
+                    already_freed = already_freed.saturating_add(sz);
+                }
+            }
+        }
+
+        let mut projected = (total_bytes - already_freed).max(0) as u64;
+        if projected > limits.max_bytes {
+            let mut stmt = conn.prepare(
+                "SELECT id, byte_size FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at ASC, id ASC",
+            )?;
+            let rows =
+                stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+            for row in rows {
+                if projected <= limits.max_bytes {
+                    break;
+                }
+                let (id, size) = row?;
+                if seen.insert(id) {
+                    to_delete.push(id);
+                    projected = projected.saturating_sub(size.max(0) as u64);
+                }
+            }
+        }
+    }
+
+    delete_clip_ids(conn, data_dir, &to_delete, true)
+}
+
+/// Scans `blobs/` and `thumbs/` and deletes files not referenced by any row in SQLite.
+pub(crate) fn exec_cleanup_orphans(
+    conn: &Connection,
+    data_dir: &Path,
+) -> Result<usize, StoreError> {
+    let mut referenced_blobs = HashSet::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT blob_path FROM clip_formats WHERE blob_path IS NOT NULL")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for path in rows {
+            referenced_blobs.insert(path?);
+        }
+    }
+
+    let referenced_thumbs = collect_all_referenced_thumbs(conn)?;
+    let mut removed = 0usize;
+
+    // Walk blobs/<prefix>/<sha256> (and any stray files directly inside blobs/).
+    let blobs_root = data_dir.join("blobs");
+    if blobs_root.is_dir() {
+        for entry in fs::read_dir(&blobs_root)? {
+            let entry = entry?;
+            let entry_path = entry.path();
+            if entry_path.is_file() {
+                if fs::remove_file(&entry_path).is_ok() {
+                    removed += 1;
+                }
+                continue;
+            }
+            if !entry_path.is_dir() {
+                continue;
+            }
+            let prefix = entry.file_name();
+            for file in fs::read_dir(&entry_path)? {
+                let file = file?;
+                let file_path = file.path();
+                if !file_path.is_file() {
+                    continue;
+                }
+                let rel = format!(
+                    "blobs/{}/{}",
+                    prefix.to_string_lossy(),
+                    file.file_name().to_string_lossy()
+                );
+                if !referenced_blobs.contains(&rel) && fs::remove_file(&file_path).is_ok() {
+                    removed += 1;
+                }
+            }
+            let _ = fs::remove_dir(&entry_path);
+        }
+    }
+
+    // Walk thumbs/<sha256>.png
+    let thumbs_root = data_dir.join("thumbs");
+    if thumbs_root.is_dir() {
+        for file in fs::read_dir(&thumbs_root)? {
+            let file = file?;
+            let file_path = file.path();
+            if !file_path.is_file() {
+                continue;
+            }
+            let rel = format!("thumbs/{}", file.file_name().to_string_lossy());
+            if !referenced_thumbs.contains(&rel) && fs::remove_file(&file_path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+
+    Ok(removed)
+}
