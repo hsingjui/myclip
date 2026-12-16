@@ -760,3 +760,55 @@ async fn change_events_emitted_on_mutations() {
     assert_eq!(ev.reason, StoreChangeReason::Remove);
     assert_eq!(ev.clip_id, Some(id));
 }
+
+#[tokio::test]
+async fn dedup_upsert_does_not_write_orphan_blobs() {
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+
+    let first = rich_clip("hello rich", "<b>hello rich</b>", 1_000);
+    let hash = first.hash.clone();
+    let UpsertOutcome::Inserted(id) = engine.upsert_clip(first).await.unwrap() else {
+        panic!("expected Inserted");
+    };
+
+    // Duplicate hash carrying a large auxiliary format (> 64 KB) must deduplicate
+    // without writing any unreferenced blob files to disk.
+    let dup = NewClip {
+        kind: ClipKind::Rich,
+        hash,
+        preview: "hello rich".to_owned(),
+        search_text: "hello rich".to_owned(),
+        meta: None,
+        source_app: Some("com.apple.TextEdit".to_owned()),
+        timestamp_ms: Some(2_000),
+        formats: vec![
+            NewClipFormat {
+                format: "text/plain".to_owned(),
+                data: b"hello rich".to_vec(),
+            },
+            NewClipFormat {
+                format: "text/rtf".to_owned(),
+                data: vec![b'R'; INLINE_BLOB_THRESHOLD + 512],
+            },
+        ],
+        files: Vec::new(),
+    };
+    let outcome = engine.upsert_clip(dup).await.unwrap();
+    assert_eq!(outcome, UpsertOutcome::Deduplicated(id));
+    assert_eq!(engine.cleanup_orphan_files().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn deliver_changes_exits_when_stopped_before_first_poll() {
+    use std::rc::Rc;
+    use tokio::sync::{broadcast, oneshot};
+
+    let changes = Rc::new(super::StoreChanges::default());
+    let (_tx, rx) = broadcast::channel(4);
+    let (stop_tx, stop_rx) = oneshot::channel();
+
+    // Signal stop synchronously before the delivery future is ever polled.
+    let _ = stop_tx.send(());
+    super::deliver_changes(Rc::downgrade(&changes), rx, stop_rx).await;
+}

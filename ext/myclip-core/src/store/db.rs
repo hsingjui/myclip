@@ -767,6 +767,24 @@ fn exec_upsert(
     }
 
     let now_ms = clip.timestamp_ms.unwrap_or_else(now_epoch_ms);
+
+    // Since writes are serialized on a single writer thread, check for an existing
+    // duplicate before hashing or writing any blob files to disk.
+    let existing_id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM clips WHERE hash = ?1",
+            params![clip.hash],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing_id {
+        conn.execute(
+            "UPDATE clips SET last_used_at = ?1, source_app = COALESCE(?2, source_app) WHERE id = ?3",
+            params![now_ms, clip.source_app, id],
+        )?;
+        return Ok(UpsertOutcome::Deduplicated(id));
+    }
+
     let search_text = normalize_search_text(&clip.search_text);
 
     // Write large/image blobs before starting the DB transaction so disk I/O stays off the lock.
@@ -784,71 +802,52 @@ fn exec_upsert(
 
     let outcome = {
         let tx = conn.transaction()?;
-        let existing_id: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM clips WHERE hash = ?1",
-                params![clip.hash],
-                |row| row.get(0),
-            )
-            .optional()?;
+        tx.execute(
+            "INSERT INTO clips (kind, hash, preview, search_text, byte_size, meta, source_app, created_at, last_used_at, use_count, pinned_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 0, NULL)",
+            params![
+                clip.kind.as_str(),
+                clip.hash,
+                clip.preview,
+                search_text,
+                byte_size,
+                clip.meta,
+                clip.source_app,
+                now_ms,
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
 
-        let outcome = if let Some(id) = existing_id {
+        for (format, data, blob_path, size) in prepared_formats {
             tx.execute(
-                "UPDATE clips SET last_used_at = ?1, source_app = COALESCE(?2, source_app) WHERE id = ?3",
-                params![now_ms, clip.source_app, id],
+                "INSERT INTO clip_formats (clip_id, format, data, blob_path, size)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, format, data, blob_path, size],
             )?;
-            UpsertOutcome::Deduplicated(id)
-        } else {
+        }
+
+        for (idx, file) in clip.files.into_iter().enumerate() {
             tx.execute(
-                "INSERT INTO clips (kind, hash, preview, search_text, byte_size, meta, source_app, created_at, last_used_at, use_count, pinned_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 0, NULL)",
+                "INSERT INTO clip_files (clip_id, idx, path, name, is_dir, size, mtime)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
-                    clip.kind.as_str(),
-                    clip.hash,
-                    clip.preview,
-                    search_text,
-                    byte_size,
-                    clip.meta,
-                    clip.source_app,
-                    now_ms,
+                    id,
+                    idx as i64,
+                    file.path,
+                    file.name,
+                    i64::from(file.is_dir),
+                    file.size,
+                    file.mtime,
                 ],
             )?;
-            let id = tx.last_insert_rowid();
+        }
 
-            for (format, data, blob_path, size) in prepared_formats {
-                tx.execute(
-                    "INSERT INTO clip_formats (clip_id, format, data, blob_path, size)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![id, format, data, blob_path, size],
-                )?;
-            }
-
-            for (idx, file) in clip.files.into_iter().enumerate() {
-                tx.execute(
-                    "INSERT INTO clip_files (clip_id, idx, path, name, is_dir, size, mtime)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        id,
-                        idx as i64,
-                        file.path,
-                        file.name,
-                        i64::from(file.is_dir),
-                        file.size,
-                        file.mtime,
-                    ],
-                )?;
-            }
-
-            UpsertOutcome::Inserted(id)
-        };
         tx.commit()?;
-        outcome
+        UpsertOutcome::Inserted(id)
     };
 
-    if matches!(outcome, UpsertOutcome::Inserted(_)) {
-        // After each insert, enforce count and byte limits (skip age check per design doc).
-        let _ = exec_prune(conn, data_dir, limits, now_ms, false)?;
-    }
+    // After each insert, enforce count and byte limits (skip age check per design doc).
+    let _ = exec_prune(conn, data_dir, limits, now_ms, false)?;
 
     Ok(outcome)
 }

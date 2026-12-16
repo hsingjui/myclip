@@ -15,7 +15,7 @@ use std::{
 };
 
 use nsh_core::{element::Local, prelude::*};
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{broadcast, oneshot};
 
 use self::db::{StoreEngine, StoreError};
 pub use self::types::{
@@ -113,9 +113,9 @@ impl Store {
         changes.listeners.borrow_mut().push((id, listener));
         if !changes.started.replace(true) {
             let rx = store.subscribe_changes();
-            let stop_notify = Arc::new(Notify::new());
-            *changes.stop_notify.borrow_mut() = Some(Arc::clone(&stop_notify));
-            cx.start(deliver_changes(Rc::downgrade(&changes), rx, stop_notify));
+            let (stop_tx, stop_rx) = oneshot::channel();
+            *changes.stop_tx.borrow_mut() = Some(stop_tx);
+            cx.start(deliver_changes(Rc::downgrade(&changes), rx, stop_rx));
         }
         let changes = Rc::downgrade(&changes);
         Ok(Stop::new(move || {
@@ -123,8 +123,8 @@ impl Store {
                 changes.listeners.borrow_mut().retain(|(i, _)| *i != id);
                 if changes.listeners.borrow().is_empty() {
                     changes.started.set(false);
-                    if let Some(notify) = changes.stop_notify.borrow_mut().take() {
-                        notify.notify_waiters();
+                    if let Some(stop_tx) = changes.stop_tx.borrow_mut().take() {
+                        let _ = stop_tx.send(());
                     }
                 }
             }
@@ -137,15 +137,15 @@ struct StoreChanges {
     listeners: RefCell<Vec<(u32, Callback<StoreChangeEvent>)>>,
     next: Cell<u32>,
     started: Cell<bool>,
-    stop_notify: RefCell<Option<Arc<Notify>>>,
+    stop_tx: RefCell<Option<oneshot::Sender<()>>>,
 }
 
 impl Local for StoreChanges {
     fn close(&self) {
         self.listeners.borrow_mut().clear();
         self.started.set(false);
-        if let Some(notify) = self.stop_notify.borrow_mut().take() {
-            notify.notify_waiters();
+        if let Some(stop_tx) = self.stop_tx.borrow_mut().take() {
+            let _ = stop_tx.send(());
         }
     }
 }
@@ -153,12 +153,11 @@ impl Local for StoreChanges {
 async fn deliver_changes(
     changes: Weak<StoreChanges>,
     mut rx: broadcast::Receiver<StoreChangeEvent>,
-    stop_notify: Arc<Notify>,
+    mut stop_rx: oneshot::Receiver<()>,
 ) {
     loop {
-        let notified = stop_notify.notified();
         tokio::select! {
-            _ = notified => return,
+            _ = &mut stop_rx => return,
             received = rx.recv() => match received {
                 Ok(event) => {
                     let Some(changes) = changes.upgrade() else {
