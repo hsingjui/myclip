@@ -1,4 +1,4 @@
-import { cleanup, mount } from "nsh";
+import { cleanup, effect, mount } from "nsh";
 import { Application, GlobalShortcut, isAvailable, Window } from "nsh/desktop";
 import {
 	fetchPickerPage,
@@ -17,8 +17,10 @@ import {
 	ONBOARDING_FULL_SIZE,
 	onboardingCompact,
 	onboardingOpen,
+	setPermissionsSettingsVisible,
 } from "./src/core/permissions";
 import {
+	activeSettingsPage,
 	bindQuickMenuShortcutHandler,
 	initSettings,
 	settingsValues,
@@ -54,6 +56,11 @@ function App() {
 
 	const stopStoreListener = subscribePickerStoreChanges();
 	void initPermissions();
+	effect(() => {
+		setPermissionsSettingsVisible(
+			settingsWindowOpen() && activeSettingsPage() === "permissions",
+		);
+	});
 	cleanup(() => {
 		stopStoreListener();
 		cleanupPermissions();

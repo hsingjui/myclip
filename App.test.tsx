@@ -601,4 +601,87 @@ describe("macOS Accessibility onboarding & permissions", () => {
 		await app.clock?.runFor(1100);
 		expect(app.texts()).toContain("已授权");
 	});
+
+	test("stops AXIsProcessTrusted polling when onboarding and Settings > 权限 are inactive", async () => {
+		let pollCalls = 0;
+		const stub = createStoreStub(makeSampleClips());
+		const modules = {
+			"myclip-core": {
+				...stub.modules["myclip-core"],
+				"Paste.accessibility": () => {
+					pollCalls += 1;
+					return "denied";
+				},
+				"Paste.openAccessibilitySettings": () => {},
+				"Paste.beginAppIconDrag": () => {},
+			},
+		};
+
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			modules,
+			clock: {},
+		});
+
+		await app.waitFor("id:onboarding-accessibility-view");
+		await app.press("id:onboarding-skip");
+		const afterSkip = pollCalls;
+
+		// No polling should fire while onboarding and Settings > 权限 are both closed.
+		await app.clock?.runFor(3500);
+		expect(pollCalls).toBe(afterSkip);
+
+		// Opening Settings > 权限 resumes 1s polling.
+		await app.reopen();
+		await app.press("id:footer-settings");
+		await app.press("label:权限");
+		const afterOpenSettings = pollCalls;
+		await app.clock?.runFor(2200);
+		expect(pollCalls).toBeGreaterThanOrEqual(afterOpenSettings + 2);
+
+		// Navigating away from 权限 stops polling again.
+		await app.press("label:常规");
+		const afterLeavePermissions = pollCalls;
+		await app.clock?.runFor(2500);
+		expect(pollCalls).toBe(afterLeavePermissions);
+	});
+
+	test("shows Ctrl+V copiedOnly guidance on Windows without opening macOS onboarding", async () => {
+		const stub = createStoreStub(makeSampleClips());
+		const modules = {
+			"myclip-core": {
+				...stub.modules["myclip-core"],
+				"Paste.accessibility": () => "notNeeded",
+				"Paste.openAccessibilitySettings": () => {},
+				"Paste.beginAppIconDrag": () => {},
+				"Paste.paste": () => "copiedOnly",
+			},
+		};
+
+		const app = await open("./App.tsx", {
+			platform: "windows",
+			modules,
+			clock: {},
+		});
+
+		expect(app.window("onboarding").state()).toBeNull();
+		await app.reopen();
+		// Enter search mode so the Windows picker becomes focusable and Enter submits pasteClip.
+		await app.press("id:footer-search");
+		await app.keyboard.press("enter");
+
+		// Must not open macOS Accessibility onboarding on Windows.
+		expect(app.window("onboarding").state()).toBeNull();
+
+		await app.reopen();
+		await app.waitFor("id:picker-accessibility-notice");
+		expect(app.shows("id:picker-accessibility-notice")).toBe(true);
+		expect(app.texts()).toContain("已复制，按 Ctrl+V");
+		expect(app.texts()).not.toContain("已复制，按 ⌘V");
+
+		// Clicking the notice on Windows dismisses it rather than opening macOS onboarding.
+		await app.press("id:picker-accessibility-notice");
+		expect(app.window("onboarding").state()).toBeNull();
+		expect(app.shows("id:picker-accessibility-notice")).toBe(false);
+	});
 });

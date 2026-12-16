@@ -7,7 +7,12 @@ import {
 	copyClip as nativeCopyClip,
 	pasteClip as nativePasteClip,
 } from "./paste";
-import { clearPasteFallbackNotice, handleCopiedOnlyPaste } from "./permissions";
+import {
+	clearPasteFallbackNotice,
+	handleCopiedOnlyPaste,
+	isAccessibilityDenied,
+	refreshAccessibilityStatus,
+} from "./permissions";
 import {
 	computePickerPosition,
 	computePickerPositionFromTray,
@@ -346,6 +351,9 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 	});
 
 	void fetchPickerPage("first");
+	if (isAccessibilityDenied()) {
+		void refreshAccessibilityStatus();
+	}
 
 	if (isAvailable) {
 		const win = Window.get("picker");
@@ -389,7 +397,7 @@ export async function pasteClip(
 	try {
 		const outcome = await nativePasteClip(item.id, { plain, restoreFocus });
 		if (outcome === "copiedOnly") {
-			handleCopiedOnlyPaste();
+			void handleCopiedOnlyPaste();
 		} else {
 			clearPasteFallbackNotice();
 		}

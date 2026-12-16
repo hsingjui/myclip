@@ -31,6 +31,7 @@ import {
 	totalPages,
 } from "../core/clipboard";
 import {
+	clearPasteFallbackNotice,
 	isAccessibilityDenied,
 	openOnboarding,
 	pasteFallbackNotice,
@@ -374,15 +375,25 @@ export function ClipboardView() {
 						accessibilityLabel={
 							pasteFallbackNotice() ?? "未授权辅助功能，点击授权"
 						}
-						onPress={() => openOnboarding("settings", false)}
-						class="max-w-[180px] flex-row items-center gap-1.5 rounded-[8px] bg-muted px-2 py-1 transition-colors duration-150 hover:bg-secondary"
+						onPress={() => {
+							if (platform.os === "macos" && isAccessibilityDenied()) {
+								openOnboarding("settings", false);
+							} else {
+								clearPasteFallbackNotice();
+							}
+						}}
+						class="max-w-[180px] flex-row items-center gap-2 rounded-[8px] bg-muted px-2 py-1 transition-colors duration-150 hover:bg-secondary"
 					>
-						<View class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+						<View class="h-2 w-2 shrink-0 rounded-full bg-primary" />
 						<Text
 							class="text-[12px] leading-4 font-medium text-foreground"
 							style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
 						>
-							{pasteFallbackNotice() ? "已复制，按 ⌘V" : "未授权辅助功能"}
+							{pasteFallbackNotice()
+								? platform.os === "macos"
+									? "已复制，按 ⌘V"
+									: "已复制，按 Ctrl+V"
+								: "未授权辅助功能"}
 						</Text>
 					</View>
 				</If>

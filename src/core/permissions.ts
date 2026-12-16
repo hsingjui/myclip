@@ -61,6 +61,8 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 let storedState: OnboardingStoredState = { ...DEFAULT_ONBOARDING_STATE };
 let promptedOnPaste = false;
 let initialized = false;
+let permissionsSettingsVisible = false;
+let permissionsSessionId = 0;
 
 export function parseOnboardingState(
 	raw: string | null,
@@ -175,6 +177,40 @@ export function stopAccessibilityPolling(): void {
 	}
 }
 
+function shouldPollAccessibility(): boolean {
+	if (
+		!initialized ||
+		platform.os !== "macos" ||
+		accessibilityStatus() !== "denied"
+	) {
+		return false;
+	}
+	return (
+		(onboardingOpen() && onboardingStep() === "accessibility") ||
+		permissionsSettingsVisible
+	);
+}
+
+export function syncAccessibilityPolling(): void {
+	if (shouldPollAccessibility()) {
+		startAccessibilityPolling();
+	} else {
+		stopAccessibilityPolling();
+	}
+}
+
+export function setPermissionsSettingsVisible(visible: boolean): void {
+	if (permissionsSettingsVisible === visible) {
+		return;
+	}
+	permissionsSettingsVisible = visible;
+	if (visible && platform.os === "macos") {
+		void refreshAccessibilityStatus();
+	} else {
+		syncAccessibilityPolling();
+	}
+}
+
 export function startAccessibilityPolling(): void {
 	if (platform.os !== "macos" || pollTimer !== null) {
 		return;
@@ -185,8 +221,12 @@ export function startAccessibilityPolling(): void {
 }
 
 export async function refreshAccessibilityStatus(): Promise<AccessibilityStatus> {
+	const sessionId = permissionsSessionId;
 	const status =
 		platform.os === "macos" ? await getAccessibilityStatus() : "notNeeded";
+	if (sessionId !== permissionsSessionId) {
+		return status;
+	}
 	accessibilityStatus.set(status);
 
 	if (status === "granted") {
@@ -210,10 +250,8 @@ export async function refreshAccessibilityStatus(): Promise<AccessibilityStatus>
 				});
 			}
 		}
-	} else if (status === "denied") {
-		startAccessibilityPolling();
 	} else {
-		stopAccessibilityPolling();
+		syncAccessibilityPolling();
 	}
 
 	return status;
@@ -225,11 +263,18 @@ export async function initPermissions(): Promise<void> {
 		return;
 	}
 	initialized = true;
+	const sessionId = permissionsSessionId;
 	const loaded = await readOnboardingState();
+	if (sessionId !== permissionsSessionId) {
+		return;
+	}
 	storedState = loaded;
 	everGrantedAccessibility.set(loaded.everGranted);
 
 	const status = await refreshAccessibilityStatus();
+	if (sessionId !== permissionsSessionId) {
+		return;
+	}
 	if (platform.os === "macos" && status === "denied" && !loaded.completed) {
 		openOnboarding("first-launch", false);
 	}
@@ -239,6 +284,9 @@ export function openOnboarding(
 	trigger: OnboardingTrigger = "settings",
 	compact = false,
 ): void {
+	if (platform.os !== "macos") {
+		return;
+	}
 	batch(() => {
 		onboardingTrigger.set(trigger);
 		onboardingStep.set("accessibility");
@@ -246,11 +294,7 @@ export function openOnboarding(
 		onboardingOpen.set(true);
 		tccCommandCopied.set(false);
 	});
-	void refreshAccessibilityStatus().then((status) => {
-		if (status === "denied") {
-			startAccessibilityPolling();
-		}
-	});
+	void refreshAccessibilityStatus();
 	applyOnboardingWindowLayout(compact);
 	if (isAvailable) {
 		Window.get("onboarding")?.focus();
@@ -262,6 +306,7 @@ export function closeOnboarding(): void {
 		onboardingOpen.set(false);
 		onboardingCompact.set(false);
 	});
+	syncAccessibilityPolling();
 }
 
 export function skipOnboarding(): void {
@@ -322,7 +367,14 @@ export async function copyTccResetCommand(): Promise<void> {
 }
 
 export function cleanupPermissions(): void {
+	permissionsSessionId += 1;
 	stopAccessibilityPolling();
 	initialized = false;
+	permissionsSettingsVisible = false;
 	promptedOnPaste = false;
+	batch(() => {
+		onboardingOpen.set(false);
+		onboardingCompact.set(false);
+		pasteFallbackNotice.set(null);
+	});
 }
