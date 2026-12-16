@@ -29,7 +29,7 @@ static GLOBAL_STORE: OnceLock<Result<Arc<StoreEngine>, String>> = OnceLock::new(
 
 /// Resolves the default directory for `myclip.db`, `blobs/`, and `thumbs/`.
 fn resolve_data_dir() -> PathBuf {
-    if let Some(dir) = data_dir() {
+    if let Some(dir) = nsh_core::data_dir() {
         return dir;
     }
     if let Some(dir) = std::env::var_os("MYCLIP_DATA_DIR") {

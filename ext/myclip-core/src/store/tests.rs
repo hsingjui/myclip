@@ -1076,3 +1076,9 @@ async fn bulk_cleanup_reclaims_freelist_and_truncates_wal() {
         assert_eq!(fs::metadata(&wal_path).unwrap().len(), 0);
     }
 }
+
+#[test]
+fn resolve_data_dir_works_outside_reactive_runtime() {
+    let dir = super::resolve_data_dir();
+    assert!(!dir.as_os_str().is_empty());
+}
