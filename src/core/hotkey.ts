@@ -1,4 +1,5 @@
 import { Hotkey } from "myclip-core";
+import { platform } from "nsh";
 
 export type CapturedKeyKind = "navigation" | "printable";
 
@@ -51,4 +52,28 @@ export function onOutsidePickerPress(
  */
 export function isPickerFocusable(isSearchMode: boolean, os: string): boolean {
 	return os === "windows" ? isSearchMode : true;
+}
+
+/**
+ * Returns `true` on Windows when a shortcut contains a Win/Meta/Super modifier
+ * (e.g. `meta+v`, `win+v`) that Windows reserves and must be intercepted via
+ * `Hotkey.setSystemShortcut` (`WH_KEYBOARD_LL`) instead of `GlobalShortcut`.
+ */
+export function isWindowsSystemShortcut(
+	shortcut: string,
+	os: string = platform.os,
+): boolean {
+	if (os !== "windows") {
+		return false;
+	}
+	const tokens = shortcut
+		.split("+")
+		.map((part) => part.trim().toLowerCase())
+		.filter(Boolean);
+	return (
+		tokens.length >= 2 &&
+		tokens
+			.slice(0, -1)
+			.some((mod) => mod === "win" || mod === "meta" || mod === "super")
+	);
 }

@@ -13,6 +13,7 @@ import {
 	contextMenuOpen,
 	copyClip,
 	deleteClip,
+	flushPendingWindowsSearchKeys,
 	handlePickerKeyDown,
 	openSearch,
 	PICKER_CATEGORIES,
@@ -175,6 +176,17 @@ export function ClipboardView() {
 		}
 		if (searching) {
 			searchInputRef?.focus();
+			if (platform.os === "windows") {
+				setTimeout(() => {
+					if (pickerVisible() && searchActive()) {
+						if (isAvailable) {
+							Window.get("picker")?.focus();
+						}
+						searchInputRef?.focus();
+						flushPendingWindowsSearchKeys();
+					}
+				}, 20);
+			}
 		} else {
 			rootRef?.focus();
 		}

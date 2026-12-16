@@ -3,7 +3,7 @@
 	"id": "com.example.myclip",
 	"version": "1.0.0",
 	"build": 1,
-	"icon": "assets/icon.svg",
+	"icon": "assets/icon.png",
 	"singleInstance": true,
 	"application": {
 		"quitMode": "explicit"

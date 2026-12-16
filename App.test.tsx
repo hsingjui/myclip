@@ -8,6 +8,7 @@ import {
 	searchQuery,
 	setSearchInputFocused,
 } from "./src/core/clipboard";
+import { isWindowsSystemShortcut } from "./src/core/hotkey";
 import {
 	computeCompactOnboardingBounds,
 	parseOnboardingState,
@@ -768,5 +769,183 @@ describe("macOS Accessibility onboarding & permissions", () => {
 		await app.press("id:picker-accessibility-notice");
 		expect(app.window("onboarding").state()).toBeNull();
 		expect(app.shows("id:picker-accessibility-notice")).toBe(false);
+	});
+});
+
+describe("Windows hotkey wiring, focus order, and permissions view", () => {
+	test("identifies Win/Meta shortcuts as Windows system shortcuts", () => {
+		expect(isWindowsSystemShortcut("win+v", "windows")).toBe(true);
+		expect(isWindowsSystemShortcut("meta+v", "windows")).toBe(true);
+		expect(isWindowsSystemShortcut("win+shift+v", "windows")).toBe(true);
+		expect(isWindowsSystemShortcut("mod+shift+v", "windows")).toBe(false);
+		expect(isWindowsSystemShortcut("meta+v", "macos")).toBe(false);
+	});
+
+	test("wires captureBrowseKeys and onOutsidePickerPress lifecycle on Windows", async () => {
+		let captureKeysCalls = 0;
+		let outsidePressCalls = 0;
+
+		const stub = createStoreStub(makeSampleClips());
+		const modules = {
+			"myclip-core": {
+				...stub.modules["myclip-core"],
+				"Paste.accessibility": () => "notNeeded",
+				"Paste.restoreTargetFocus": () => true,
+				"Hotkey.captureKeys": () => {
+					captureKeysCalls += 1;
+				},
+				"Hotkey.replayPendingKeys": () => {},
+				"Hotkey.onOutsidePress": () => {
+					outsidePressCalls += 1;
+					return () => {};
+				},
+				"Hotkey.setSystemShortcut": () => true,
+			},
+		};
+
+		const app = await open("./App.tsx", {
+			platform: "windows",
+			modules,
+			clock: {},
+		});
+
+		await app.reopen();
+		expect(app.window("picker").state()?.visible).toBe(true);
+		expect(captureKeysCalls).toBe(1);
+		expect(outsidePressCalls).toBe(1);
+
+		// Entering search mode focuses the Windows picker and turns off browse capture.
+		await app.press("id:footer-search");
+		await app.clock?.runFor(20);
+		expect(app.shows("id:picker-search-input")).toBe(true);
+		expect(app.window("picker").state()?.focused).toBe(true);
+		expect(captureKeysCalls).toBe(2);
+	});
+
+	test("restores target focus BEFORE hiding picker on Windows when pasting", async () => {
+		const events: string[] = [];
+
+		const stub = createStoreStub(makeSampleClips());
+		const modules = {
+			"myclip-core": {
+				...stub.modules["myclip-core"],
+				"Paste.accessibility": () => "notNeeded",
+				"Paste.restoreTargetFocus": () => {
+					events.push("restoreTargetFocus");
+					return true;
+				},
+				"Store.setCleanupDeferred": (deferred: boolean) => {
+					if (!deferred) {
+						events.push("hidePicker");
+					}
+					stub.modules["myclip-core"]["Store.setCleanupDeferred"](deferred);
+				},
+				"Paste.paste": (
+					id: number,
+					opts?: { plain?: boolean; restoreFocus?: boolean },
+				) => {
+					events.push(`paste:${id}`);
+					return stub.modules["myclip-core"]["Paste.paste"](id, opts);
+				},
+				"Hotkey.captureKeys": () => {},
+				"Hotkey.replayPendingKeys": () => {},
+				"Hotkey.onOutsidePress": () => () => {},
+				"Hotkey.setSystemShortcut": () => true,
+			},
+		};
+
+		const app = await open("./App.tsx", {
+			platform: "windows",
+			modules,
+			clock: {},
+		});
+
+		// 1. Browse mode paste (footer plain-text button triggers pasteClip while picker is non-focusable)
+		await app.reopen();
+		await app.press("id:footer-plain-text");
+		await app.clock?.runFor(20);
+		expect(events).toEqual(["restoreTargetFocus", "hidePicker", "paste:1"]);
+		expect(stub.pasteCalls[0]).toEqual({
+			id: 1,
+			opts: { plain: true, restoreFocus: false },
+		});
+
+		// 2. Search mode Enter
+		events.length = 0;
+		await app.reopen();
+		await app.press("id:footer-search");
+		await app.clock?.runFor(10);
+		expect(app.window("picker").state()?.focused).toBe(true);
+		await app.keyboard.press("enter");
+		await app.clock?.runFor(20);
+		expect(events).toEqual(["restoreTargetFocus", "hidePicker", "paste:1"]);
+		expect(stub.pasteCalls[1]).toEqual({
+			id: 1,
+			opts: { plain: false, restoreFocus: false },
+		});
+	});
+
+	test("wires Hotkey.setSystemShortcut for Win+V on Windows", async () => {
+		const systemShortcutCalls: Array<string | null> = [];
+
+		const stub = createStoreStub(makeSampleClips());
+		const modules = {
+			"myclip-core": {
+				...stub.modules["myclip-core"],
+				"Paste.accessibility": () => "notNeeded",
+				"Paste.restoreTargetFocus": () => true,
+				"Hotkey.captureKeys": () => {},
+				"Hotkey.replayPendingKeys": () => {},
+				"Hotkey.onOutsidePress": () => () => {},
+				"Hotkey.setSystemShortcut": (shortcut: string | null) => {
+					systemShortcutCalls.push(shortcut);
+					return true;
+				},
+			},
+		};
+
+		const app = await open("./App.tsx", {
+			platform: "windows",
+			modules,
+			clock: {},
+			storage: {
+				"myclip:settings:v1": JSON.stringify({ shortcutQuickMenu: "meta+v" }),
+			},
+		});
+
+		await app.clock?.runFor(20);
+		expect(systemShortcutCalls).toContain("meta+v");
+	});
+
+	test("hides macOS-only Accessibility controls in Settings > 权限 on Windows", async () => {
+		const stub = createStoreStub(makeSampleClips());
+		const modules = {
+			"myclip-core": {
+				...stub.modules["myclip-core"],
+				"Paste.accessibility": () => "notNeeded",
+				"Hotkey.captureKeys": () => {},
+				"Hotkey.replayPendingKeys": () => {},
+				"Hotkey.onOutsidePress": () => () => {},
+				"Hotkey.setSystemShortcut": () => true,
+			},
+		};
+
+		const app = await open("./App.tsx", {
+			platform: "windows",
+			modules,
+			clock: {},
+		});
+
+		await app.reopen();
+		await app.press("id:footer-settings");
+		await app.press("label:权限");
+
+		const texts = app.texts();
+		expect(app.shows("id:settings-accessibility-status")).toBe(true);
+		expect(texts).toContain("无需授权");
+		expect(app.shows("id:settings-drag-icon")).toBe(false);
+		expect(texts).not.toContain("拖动图标授权");
+		expect(texts).not.toContain("打开系统设置");
+		expect(texts).not.toContain("打开引导小窗");
 	});
 });

@@ -1,5 +1,5 @@
 import { cleanup, effect, mount } from "nsh";
-import { Application, GlobalShortcut, isAvailable, Window } from "nsh/desktop";
+import { Application, isAvailable, Window } from "nsh/desktop";
 import {
 	fetchPickerPage,
 	handlePickerFocusChange,
@@ -8,6 +8,8 @@ import {
 	pickerVisible,
 	showPicker,
 	subscribePickerStoreChanges,
+	syncWindowsPickerHooks,
+	teardownWindowsPickerHooks,
 	togglePicker,
 } from "./src/core/clipboard";
 import {
@@ -23,8 +25,8 @@ import {
 	activeSettingsPage,
 	bindQuickMenuShortcutHandler,
 	initSettings,
-	settingsValues,
 	settingsWindowOpen,
+	unregisterQuickMenuShortcut,
 } from "./src/core/settings";
 import { setupTray } from "./src/core/tray";
 import { ClipboardView } from "./src/ui/ClipboardView";
@@ -48,9 +50,14 @@ function App() {
 			showPicker();
 		});
 
+		effect(() => {
+			syncWindowsPickerHooks();
+		});
+
 		cleanup(() => {
 			stopReopen();
-			GlobalShortcut.unregister(settingsValues().shortcutQuickMenu);
+			teardownWindowsPickerHooks();
+			unregisterQuickMenuShortcut();
 		});
 	}
 

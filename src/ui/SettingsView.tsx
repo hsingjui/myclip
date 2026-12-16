@@ -1,7 +1,12 @@
 import { colorScheme, Scroll, Text, token, View } from "nsh";
 import type { KeyEvent } from "nsh";
 import { Button, TitleBar } from "nsh/base";
-import type { SettingsIconName, SettingsPageId } from "../core/settings";
+import type {
+	SettingRowDef,
+	SettingsIconName,
+	SettingsPageId,
+	SettingsSectionDef,
+} from "../core/settings";
 import {
 	activeSettingsNavItem,
 	activeSettingsPage,
@@ -54,8 +59,37 @@ function ToolbarIconButton(props: {
 	);
 }
 
-function currentSections() {
-	return SETTINGS_PAGES[activeSettingsPage()];
+function isMacOnlyRow(row: SettingRowDef): boolean {
+	return (
+		row.kind === "accessibility-drag" ||
+		(row.kind === "action" &&
+			(row.id === "open-accessibility-settings" ||
+				row.id === "open-accessibility-guide"))
+	);
+}
+
+function currentSections(): readonly SettingsSectionDef[] {
+	const sections = SETTINGS_PAGES[activeSettingsPage()];
+	if (isMacOS()) {
+		return sections;
+	}
+	const filtered: SettingsSectionDef[] = [];
+	for (const section of sections) {
+		const groups: SettingsSectionDef["groups"][number][] = [];
+		for (const group of section.groups) {
+			const rows = group.filter((row) => !isMacOnlyRow(row));
+			if (rows.length > 0) {
+				groups.push(rows);
+			}
+		}
+		if (groups.length > 0) {
+			filtered.push({
+				title: section.title,
+				groups,
+			});
+		}
+	}
+	return filtered;
 }
 
 function handleShortcutKeyDown(event: KeyEvent) {

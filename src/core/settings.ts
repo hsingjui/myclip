@@ -1,6 +1,7 @@
 import { Clipboard, computed, platform, setColorScheme, signal } from "nsh";
 import { Application, GlobalShortcut } from "nsh/desktop";
 import type { StoreUsage } from "../types";
+import { isWindowsSystemShortcut, setSystemShortcut } from "./hotkey";
 import { openAccessibilitySettings } from "./paste";
 import {
 	openSystemAccessibilityAndCompact,
@@ -607,6 +608,7 @@ export const canGoForward = computed(
 
 let initialized = false;
 let registeredShortcut: string | null = null;
+let registeredViaSystemHook = false;
 let quickMenuShortcutHandler: (() => void) | null = null;
 
 function applyAppearance(value: string) {
@@ -653,19 +655,43 @@ export async function bindQuickMenuShortcutHandler(
 	return applyQuickMenuShortcut(settingsValues().shortcutQuickMenu);
 }
 
+export function unregisterQuickMenuShortcut(): void {
+	const prev = registeredShortcut;
+	const viaHook = registeredViaSystemHook;
+	registeredShortcut = null;
+	registeredViaSystemHook = false;
+	if (!prev) {
+		return;
+	}
+	try {
+		if (viaHook) {
+			setSystemShortcut(null);
+		} else {
+			GlobalShortcut.unregister(prev);
+		}
+	} catch {
+		// Ignore unregister errors.
+	}
+}
+
 async function applyQuickMenuShortcut(shortcut: string): Promise<boolean> {
 	const handler = quickMenuShortcutHandler;
+	const useSystemHook = isWindowsSystemShortcut(shortcut);
+
 	if (!handler) {
-		if (registeredShortcut) {
-			try {
-				GlobalShortcut.unregister(registeredShortcut);
-			} catch {
-				// Ignore unregister errors.
-			}
-			registeredShortcut = null;
-		}
+		unregisterQuickMenuShortcut();
 		// Probe availability when no picker handler is attached yet, then release.
 		try {
+			if (useSystemHook) {
+				const ok = setSystemShortcut(shortcut);
+				if (ok) {
+					setSystemShortcut(null);
+					shortcutConflict.set(null);
+				} else {
+					shortcutConflict.set("快捷键已被占用");
+				}
+				return ok;
+			}
 			const ok = await GlobalShortcut.register(shortcut, () => {});
 			if (ok) {
 				GlobalShortcut.unregister(shortcut);
@@ -681,23 +707,20 @@ async function applyQuickMenuShortcut(shortcut: string): Promise<boolean> {
 	}
 
 	const prevRegistered = registeredShortcut;
-	if (prevRegistered === shortcut) {
+	const prevViaSystemHook = registeredViaSystemHook;
+	if (prevRegistered === shortcut && prevViaSystemHook === useSystemHook) {
 		shortcutConflict.set(null);
 		return true;
 	}
-	if (prevRegistered) {
-		try {
-			GlobalShortcut.unregister(prevRegistered);
-		} catch {
-			// Ignore unregister errors.
-		}
-		registeredShortcut = null;
-	}
+	unregisterQuickMenuShortcut();
 
 	try {
-		const ok = await GlobalShortcut.register(shortcut, handler);
+		const ok = useSystemHook
+			? setSystemShortcut(shortcut, () => handler())
+			: await GlobalShortcut.register(shortcut, handler);
 		if (ok) {
 			registeredShortcut = shortcut;
+			registeredViaSystemHook = useSystemHook;
 			shortcutConflict.set(null);
 			return true;
 		}
@@ -708,8 +731,12 @@ async function applyQuickMenuShortcut(shortcut: string): Promise<boolean> {
 
 	if (prevRegistered) {
 		try {
-			if (await GlobalShortcut.register(prevRegistered, handler)) {
+			const restored = prevViaSystemHook
+				? setSystemShortcut(prevRegistered, () => handler())
+				: await GlobalShortcut.register(prevRegistered, handler);
+			if (restored) {
 				registeredShortcut = prevRegistered;
+				registeredViaSystemHook = prevViaSystemHook;
 			}
 		} catch {
 			// Ignore rollback errors.

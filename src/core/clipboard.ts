@@ -4,8 +4,15 @@ import { displays, isAvailable, Window } from "nsh/desktop";
 import type { Bounds, KeyEvent } from "nsh/types";
 import type { ClipFilter, ClipItem } from "../types";
 import {
+	type CapturedKeyEvent,
+	captureBrowseKeys,
+	onOutsidePickerPress,
+	replayPendingSearchKeys,
+} from "./hotkey";
+import {
 	copyClip as nativeCopyClip,
 	pasteClip as nativePasteClip,
+	restoreTargetFocus as nativeRestoreTargetFocus,
 } from "./paste";
 import {
 	clearPasteFallbackNotice,
@@ -86,6 +93,9 @@ export const pickerFocusable = computed(() =>
 let requestSeq = 0;
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let lastCapturedApp: string | null = null;
+let stopOutsidePress: (() => void) | null = null;
+let browseKeysCaptured = false;
+let pendingWindowsSearchReplay = false;
 
 export function getLastCapturedApp(): string | null {
 	return lastCapturedApp;
@@ -175,6 +185,14 @@ export function openSearch(initialText?: string): void {
 	previewItem.set(null);
 	if (initialText !== undefined && initialText.length > 0) {
 		setSearchInput(initialText);
+	}
+	if (isAvailable && platform.os === "windows") {
+		Window.get("picker")?.focus();
+		setTimeout(() => {
+			if (pickerVisible() && isSearchMode()) {
+				Window.get("picker")?.focus();
+			}
+		}, 0);
 	}
 }
 
@@ -399,11 +417,20 @@ export async function pasteClip(
 		return;
 	}
 	const plain = Boolean(opts?.plain);
-	const restoreFocus = platform.os === "windows" && isSearchMode();
 	lastPickerAction.set({ type: "paste", id: item.id, plain });
+	if (platform.os === "windows") {
+		try {
+			nativeRestoreTargetFocus();
+		} catch {
+			// Ignore focus restore failures when native Paste module is unavailable.
+		}
+	}
 	hidePicker();
 	try {
-		const outcome = await nativePasteClip(item.id, { plain, restoreFocus });
+		const outcome = await nativePasteClip(item.id, {
+			plain,
+			restoreFocus: false,
+		});
 		if (outcome === "copiedOnly") {
 			void handleCopiedOnlyPaste();
 		} else {
@@ -482,6 +509,209 @@ function isPrintableTriggerKey(e: KeyEvent): boolean {
 		return false;
 	}
 	return true;
+}
+
+export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
+	if (!pickerVisible()) {
+		return;
+	}
+	if (event.kind === "printable") {
+		pendingWindowsSearchReplay = true;
+		openSearch();
+		return;
+	}
+
+	const key = event.key;
+	if (event.ctrl && !event.alt) {
+		const lower = key.toLowerCase();
+		if (lower === "c") {
+			const item = selectedClip();
+			if (item) {
+				void copyClip(item);
+			}
+			return;
+		}
+		if (!event.shift && lower === "p") {
+			const item = selectedClip();
+			if (item) {
+				void togglePinClip(item);
+			}
+			return;
+		}
+		if (!event.shift && key.length === 1 && key >= "0" && key <= "9") {
+			const item = clipItems()[Number(key)];
+			if (item) {
+				void pasteClip(item, { plain: false });
+			}
+			return;
+		}
+		return;
+	}
+
+	if (event.alt && !event.ctrl) {
+		if (key.length === 1 && key >= "0" && key <= "9") {
+			selectIndex(Number(key));
+		}
+		return;
+	}
+
+	switch (key) {
+		case "ArrowUp":
+			moveSelection(-1);
+			break;
+		case "ArrowDown":
+			moveSelection(1);
+			break;
+		case "ArrowLeft":
+			if (searchQuery().length === 0) {
+				shiftCategory(-1);
+			}
+			break;
+		case "ArrowRight":
+			if (searchQuery().length === 0) {
+				shiftCategory(1);
+			}
+			break;
+		case "Tab":
+			if (event.shift) {
+				prevPage();
+			} else {
+				nextPage();
+			}
+			break;
+		case "Enter": {
+			const item = selectedClip();
+			if (item) {
+				void pasteClip(item, { plain: event.shift });
+			}
+			break;
+		}
+		case "Escape":
+			if (previewItem() !== null) {
+				previewItem.set(null);
+			} else if (searchActive()) {
+				clearSearch();
+			} else {
+				hidePicker();
+			}
+			break;
+		case " ":
+			if (searchQuery().length === 0) {
+				togglePreview();
+			}
+			break;
+		case "Delete": {
+			const item = selectedClip();
+			if (item) {
+				void deleteClip(item);
+			}
+			break;
+		}
+		default:
+			if (!event.shift && key.length === 1 && key >= "0" && key <= "9") {
+				const item = clipItems()[Number(key)];
+				if (item) {
+					void pasteClip(item, { plain: false });
+				}
+			}
+			break;
+	}
+}
+
+export function syncWindowsPickerHooks(os: string = platform.os): void {
+	if (os !== "windows") {
+		return;
+	}
+	const visible = pickerVisible();
+	const searching = isSearchMode();
+	const menuOpen = contextMenuOpen();
+
+	if (visible) {
+		if (!stopOutsidePress) {
+			try {
+				stopOutsidePress = onOutsidePickerPress(() => {
+					if (pickerVisible() && !contextMenuOpen()) {
+						hidePicker();
+					}
+				});
+			} catch {
+				stopOutsidePress = null;
+			}
+		}
+	} else if (stopOutsidePress) {
+		const stop = stopOutsidePress;
+		stopOutsidePress = null;
+		try {
+			stop();
+		} catch {
+			// Ignore hook teardown errors.
+		}
+	}
+
+	const shouldCaptureBrowse = visible && !searching && !menuOpen;
+	if (shouldCaptureBrowse) {
+		if (!browseKeysCaptured) {
+			try {
+				captureBrowseKeys(handleCapturedBrowseKey);
+				browseKeysCaptured = true;
+			} catch {
+				browseKeysCaptured = false;
+			}
+		}
+	} else if (browseKeysCaptured) {
+		// Keep the Rust pending_replay buffer alive during browse->search transition
+		// until flushPendingWindowsSearchKeys() replays the queued scan codes.
+		if (!(visible && searching && pendingWindowsSearchReplay)) {
+			pendingWindowsSearchReplay = false;
+			browseKeysCaptured = false;
+			try {
+				captureBrowseKeys(null);
+			} catch {
+				// Ignore hook teardown errors.
+			}
+		}
+	}
+}
+
+export function flushPendingWindowsSearchKeys(os: string = platform.os): void {
+	if (os !== "windows" || !pendingWindowsSearchReplay) {
+		return;
+	}
+	pendingWindowsSearchReplay = false;
+	try {
+		replayPendingSearchKeys();
+	} catch {
+		// Ignore replay errors when native hook module is unavailable.
+	}
+	if (browseKeysCaptured) {
+		browseKeysCaptured = false;
+		try {
+			captureBrowseKeys(null);
+		} catch {
+			// Ignore hook teardown errors.
+		}
+	}
+}
+
+export function teardownWindowsPickerHooks(): void {
+	pendingWindowsSearchReplay = false;
+	if (browseKeysCaptured) {
+		browseKeysCaptured = false;
+		try {
+			captureBrowseKeys(null);
+		} catch {
+			// Ignore hook teardown errors.
+		}
+	}
+	if (stopOutsidePress) {
+		const stop = stopOutsidePress;
+		stopOutsidePress = null;
+		try {
+			stop();
+		} catch {
+			// Ignore hook teardown errors.
+		}
+	}
 }
 
 /**
@@ -603,6 +833,20 @@ export function bindPickerKeymap(): void {
 			const item = selectedClip();
 			if (item) {
 				void copyClip(item);
+			}
+		},
+		"mod+p": () => {
+			if (!pickerVisible()) return;
+			const item = selectedClip();
+			if (item) {
+				void togglePinClip(item);
+			}
+		},
+		delete: () => {
+			if (!pickerVisible()) return;
+			const item = selectedClip();
+			if (item) {
+				void deleteClip(item);
 			}
 		},
 		space: () => {

@@ -20,27 +20,33 @@ use std::{
 
 use tokio::sync::broadcast;
 use windows::Win32::{
-    Foundation::{HINSTANCE, LPARAM, LRESULT, POINT, WPARAM},
+    Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint},
-    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        Threading::{AttachThreadInput, GetCurrentThreadId},
+    },
     UI::{
         HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI},
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
             KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_CAPITAL,
-            VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN,
-            VK_MENU, VK_NUMLOCK, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN,
-            VK_SCROLL, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+            VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT,
+            VK_LWIN, VK_MENU, VK_NUMLOCK, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT,
+            VK_RWIN, VK_SCROLL, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, DispatchMessageW, GA_ROOT, GetAncestor, GetForegroundWindow,
-            GetMessageW, GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
-            PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-            WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
-            WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WindowFromPoint,
+            CallNextHookEx, DispatchMessageW, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor,
+            GetForegroundWindow, GetMessageW, GetWindowLongW, GetWindowRect,
+            GetWindowThreadProcessId, HHOOK, IsIconic, IsWindowVisible, KBDLLHOOKSTRUCT, MSG,
+            MSLLHOOKSTRUCT, PostThreadMessageW, SetForegroundWindow, SetWindowsHookExW,
+            TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
+            WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
+            WM_SYSKEYUP, WM_XBUTTONDOWN, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WindowFromPoint,
         },
     },
 };
+use windows::core::BOOL;
 
 use crate::{
     paste::windows::MYCLIP_SYNTHETIC_EXTRA_INFO,
@@ -233,9 +239,18 @@ pub fn set_outside_press_enabled(
 pub fn replay_pending_keys() -> Result<(), String> {
     let st = state();
     // Wait briefly for our own window to become foreground after TS calls `focus()`.
-    wait_for_own_foreground(Duration::from_millis(60));
+    let mut own_fg = wait_for_own_foreground(Duration::from_millis(80));
+    if !own_fg {
+        // Windows foreground lock can block a background process's plain `SetForegroundWindow`
+        // when transitioning from a non-activating popup (`WS_EX_NOACTIVATE`) to search mode.
+        // Attach to the current foreground thread to grant activation to our focusable window.
+        activate_own_focusable_window();
+        own_fg = wait_for_own_foreground(Duration::from_millis(120));
+    }
     // Give the focused <Input> and IME context a short settling window (Stage 0 V3).
-    thread::sleep(Duration::from_millis(20));
+    if own_fg {
+        thread::sleep(Duration::from_millis(20));
+    }
 
     let queued: Vec<PendingReplayKey> = {
         let mut buf = st.pending_replay.lock().unwrap();
@@ -244,8 +259,10 @@ pub fn replay_pending_keys() -> Result<(), String> {
     st.capture_keys_enabled.store(false, Ordering::SeqCst);
     st.transitioning_to_search.store(false, Ordering::SeqCst);
 
-    for key in queued {
-        send_replayed_key(key)?;
+    if own_fg {
+        for key in queued {
+            send_replayed_key(key)?;
+        }
     }
     maybe_shutdown_hooks_if_idle();
     Ok(())
@@ -304,7 +321,22 @@ pub fn classify_browse_key(vk_code: u32, mods: ModifierState) -> BrowseKeyAction
         };
     }
 
-    // Other Ctrl/Alt chords pass through except Alt+0..9 (selection move).
+    // Ctrl+P -> toggle pin on selected clip.
+    if mods.ctrl && !mods.alt && !mods.shift && vk_code == u32::from(b'P') {
+        return BrowseKeyAction::Navigation {
+            key: "p".to_owned(),
+        };
+    }
+
+    // Ctrl+0..9 -> paste item N.
+    if mods.ctrl && !mods.alt && !mods.shift {
+        if let Some(digit) = digit_key_label(vk_code) {
+            return BrowseKeyAction::Navigation { key: digit };
+        }
+        return BrowseKeyAction::PassThrough;
+    }
+
+    // Other Ctrl chords pass through.
     if mods.ctrl {
         return BrowseKeyAction::PassThrough;
     }
@@ -339,6 +371,9 @@ pub fn classify_browse_key(vk_code: u32, mods: ModifierState) -> BrowseKeyAction
         },
         x if x == u32::from(VK_SPACE.0) => BrowseKeyAction::Navigation {
             key: " ".to_owned(),
+        },
+        x if x == u32::from(VK_DELETE.0) && !mods.shift => BrowseKeyAction::Navigation {
+            key: "Delete".to_owned(),
         },
         _ => {
             if !mods.shift
@@ -523,7 +558,7 @@ fn replay_input(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
-fn wait_for_own_foreground(timeout: Duration) {
+fn wait_for_own_foreground(timeout: Duration) -> bool {
     let own_pid = std::process::id();
     let deadline = Instant::now() + timeout;
     loop {
@@ -532,15 +567,65 @@ fn wait_for_own_foreground(timeout: Duration) {
             let mut fg_pid = 0u32;
             unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
             if fg_pid == own_pid {
-                return;
+                return true;
             }
         }
         let now = Instant::now();
         if now >= deadline {
-            return;
+            return false;
         }
         let remaining = deadline.saturating_duration_since(now);
         thread::sleep(Duration::from_millis(5).min(remaining));
+    }
+}
+
+fn activate_own_focusable_window() {
+    struct FindState {
+        own_pid: u32,
+        found: HWND,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = unsafe { &mut *(lparam.0 as *mut FindState) };
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool() {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != state.own_pid {
+            return BOOL(1);
+        }
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        if (ex_style & (WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0)) != 0 {
+            return BOOL(1);
+        }
+        state.found = hwnd;
+        BOOL(0)
+    }
+
+    let mut find = FindState {
+        own_pid: std::process::id(),
+        found: HWND::default(),
+    };
+    let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM(&mut find as *mut FindState as isize)) };
+    if find.found.is_invalid() {
+        return;
+    }
+
+    let fg = unsafe { GetForegroundWindow() };
+    let fg_tid = if !fg.is_invalid() {
+        unsafe { GetWindowThreadProcessId(fg, None) }
+    } else {
+        0
+    };
+    let target_tid = unsafe { GetWindowThreadProcessId(find.found, None) };
+    let attached = fg_tid != 0
+        && target_tid != 0
+        && fg_tid != target_tid
+        && unsafe { AttachThreadInput(fg_tid, target_tid, true) }.as_bool();
+    let _ = unsafe { SetForegroundWindow(find.found) };
+    if attached {
+        let _ = unsafe { AttachThreadInput(fg_tid, target_tid, false) };
     }
 }
 
@@ -727,15 +812,60 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
 }
 
 fn is_point_outside_own_process(pt: POINT) -> bool {
+    let own_pid = std::process::id();
     let hwnd = unsafe { WindowFromPoint(pt) };
-    if hwnd.is_invalid() {
-        return true;
+    if !hwnd.is_invalid() {
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        let target = if root.is_invalid() { hwnd } else { root };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(target, Some(&mut pid)) };
+        if pid == own_pid {
+            return false;
+        }
     }
-    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-    let target = if root.is_invalid() { hwnd } else { root };
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(target, Some(&mut pid)) };
-    pid != std::process::id()
+
+    // Also check visible non-click-through window rects belonging to our process:
+    // `WindowFromPoint` can miss transparent/layered DirectComposition popup windows.
+    struct HitState {
+        own_pid: u32,
+        pt: POINT,
+        inside: bool,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = unsafe { &mut *(lparam.0 as *mut HitState) };
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool() {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != state.own_pid {
+            return BOOL(1);
+        }
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        if (ex_style & WS_EX_TRANSPARENT.0) != 0 {
+            return BOOL(1);
+        }
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok()
+            && state.pt.x >= rect.left
+            && state.pt.x < rect.right
+            && state.pt.y >= rect.top
+            && state.pt.y < rect.bottom
+        {
+            state.inside = true;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut hit = HitState {
+        own_pid,
+        pt,
+        inside: false,
+    };
+    let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM(&mut hit as *mut HitState as isize)) };
+    !hit.inside
 }
 
 fn dpi_for_point(pt: POINT) -> u32 {
@@ -795,6 +925,24 @@ mod tests {
             classify_browse_key(u32::from(b'C'), ModifierState { ctrl: true, ..none }),
             BrowseKeyAction::Navigation {
                 key: "c".to_owned()
+            }
+        );
+        assert_eq!(
+            classify_browse_key(u32::from(b'P'), ModifierState { ctrl: true, ..none }),
+            BrowseKeyAction::Navigation {
+                key: "p".to_owned()
+            }
+        );
+        assert_eq!(
+            classify_browse_key(u32::from(b'2'), ModifierState { ctrl: true, ..none }),
+            BrowseKeyAction::Navigation {
+                key: "2".to_owned()
+            }
+        );
+        assert_eq!(
+            classify_browse_key(u32::from(VK_DELETE.0), none),
+            BrowseKeyAction::Navigation {
+                key: "Delete".to_owned()
             }
         );
         assert_eq!(
