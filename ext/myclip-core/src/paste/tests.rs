@@ -173,6 +173,31 @@ fn prepare_payload_handles_text_rich_image_and_plain_modes() {
         }
     );
 
+    // Rich clip with tag-only HTML falls back to preview in plain mode instead of empty string.
+    let tag_only_html = vec![crate::store::StoredClipFormat {
+        format: "text/html".into(),
+        data: b"<div>  <br/> </div>".to_vec(),
+        blob_path: None,
+        size: 19,
+    }];
+    let tag_only_fallback = prepare_payload(
+        ClipKind::Rich,
+        "preview fallback",
+        &tag_only_html,
+        &[],
+        true,
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(
+        tag_only_fallback,
+        ClipboardWritePayload::RichOrText {
+            plain: Some("preview fallback".into()),
+            html: None,
+            rtf: None,
+        }
+    );
+
     // Image clip writes PNG bytes.
     let png_formats = vec![crate::store::StoredClipFormat {
         format: "image/png".into(),
@@ -577,6 +602,42 @@ fn macos_nspasteboard_roundtrip_all_formats_with_self_write_marker() {
         .filter_map(|url| url.path().map(|p| p.to_string()))
         .collect();
     assert_eq!(read_paths, vec![p1, p2]);
+
+    // Sanity check: invalid payloads do not clear existing pasteboard contents.
+    write_payload_to_pasteboard(
+        &pb,
+        &ClipboardWritePayload::RichOrText {
+            plain: Some("keep-me".into()),
+            html: None,
+            rtf: None,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        write_payload_to_pasteboard(
+            &pb,
+            &ClipboardWritePayload::RichOrText {
+                plain: None,
+                html: None,
+                rtf: None,
+            },
+        ),
+        Err(PasteError::EmptyPayload)
+    ));
+    assert!(matches!(
+        write_payload_to_pasteboard(&pb, &ClipboardWritePayload::ImagePng(Vec::new())),
+        Err(PasteError::EmptyPayload)
+    ));
+    assert!(matches!(
+        write_payload_to_pasteboard(&pb, &ClipboardWritePayload::Files(Vec::new())),
+        Err(PasteError::AllFilesMissing)
+    ));
+    assert_eq!(
+        pb.stringForType(unsafe { NSPasteboardTypeString })
+            .map(|s| s.to_string())
+            .as_deref(),
+        Some("keep-me")
+    );
 
     // Sanity check macOS helper calls do not panic and non-target restore returns immediately.
     let _ = is_accessibility_trusted();

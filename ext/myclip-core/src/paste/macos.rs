@@ -120,7 +120,7 @@ pub fn restore_focus_to_pid(
         // `activateWithOptions` with empty options is the modern non-deprecated AppKit call.
         let _ = app.activateWithOptions(NSApplicationActivationOptions::empty());
 
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + timeout.min(super::FOCUS_RESTORE_TIMEOUT);
         loop {
             if is_pid_frontmost(&workspace, pid) {
                 return Ok(true);
@@ -168,11 +168,10 @@ pub(crate) fn write_payload_to_pasteboard(
     payload: &ClipboardWritePayload,
 ) -> Result<(), PasteError> {
     autoreleasepool(|_| {
-        pasteboard.clearContents();
         let marker_type = NSString::from_str(SELF_WRITE_FORMAT);
         let marker_data = bytes_to_nsdata(b"1");
 
-        match payload {
+        let (objects, kind_label) = match payload {
             ClipboardWritePayload::RichOrText { plain, html, rtf } => {
                 let item = NSPasteboardItem::new();
                 let mut wrote_any = false;
@@ -203,13 +202,10 @@ pub(crate) fn write_payload_to_pasteboard(
                 }
 
                 item.setData_forType(&marker_data, &marker_type);
-                let objects = NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)]);
-                if !pasteboard.writeObjects(&objects) {
-                    return Err(PasteError::Platform(
-                        "NSPasteboard::writeObjects failed for text/rich payload".into(),
-                    ));
-                }
-                Ok(())
+                (
+                    NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)]),
+                    "text/rich",
+                )
             }
             ClipboardWritePayload::ImagePng(png_bytes) => {
                 if png_bytes.is_empty() {
@@ -221,13 +217,10 @@ pub(crate) fn write_payload_to_pasteboard(
                 item.setData_forType(&png_data, unsafe { NSPasteboardTypePNG });
                 item.setData_forType(&marker_data, &marker_type);
 
-                let objects = NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)]);
-                if !pasteboard.writeObjects(&objects) {
-                    return Err(PasteError::Platform(
-                        "NSPasteboard::writeObjects failed for image payload".into(),
-                    ));
-                }
-                Ok(())
+                (
+                    NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)]),
+                    "image",
+                )
             }
             ClipboardWritePayload::Files(paths) => {
                 if paths.is_empty() {
@@ -235,7 +228,7 @@ pub(crate) fn write_payload_to_pasteboard(
                 }
 
                 let mut items = Vec::with_capacity(paths.len());
-                for (index, path) in paths.iter().enumerate() {
+                for path in paths {
                     let url = NSURL::fileURLWithPath(&NSString::from_str(path));
                     let Some(url_str) = url.absoluteString() else {
                         continue;
@@ -243,7 +236,7 @@ pub(crate) fn write_payload_to_pasteboard(
                     let item = NSPasteboardItem::new();
                     // SAFETY: `NSPasteboardTypeFileURL` is a constant AppKit pasteboard type.
                     item.setString_forType(&url_str, unsafe { NSPasteboardTypeFileURL });
-                    if index == 0 {
+                    if items.is_empty() {
                         item.setData_forType(&marker_data, &marker_type);
                     }
                     items.push(ProtocolObject::from_retained(item));
@@ -253,15 +246,17 @@ pub(crate) fn write_payload_to_pasteboard(
                     return Err(PasteError::AllFilesMissing);
                 }
 
-                let objects = NSArray::from_retained_slice(&items);
-                if !pasteboard.writeObjects(&objects) {
-                    return Err(PasteError::Platform(
-                        "NSPasteboard::writeObjects failed for files payload".into(),
-                    ));
-                }
-                Ok(())
+                (NSArray::from_retained_slice(&items), "files")
             }
+        };
+
+        pasteboard.clearContents();
+        if !pasteboard.writeObjects(&objects) {
+            return Err(PasteError::Platform(format!(
+                "NSPasteboard::writeObjects failed for {kind_label} payload"
+            )));
         }
+        Ok(())
     })
 }
 

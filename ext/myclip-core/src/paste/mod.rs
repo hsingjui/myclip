@@ -301,7 +301,11 @@ where
 
             if plain {
                 let text = plain_text
-                    .or_else(|| html.as_deref().map(strip_html_tags))
+                    .or_else(|| {
+                        html.as_deref()
+                            .map(strip_html_tags)
+                            .filter(|s| !s.is_empty())
+                    })
                     .unwrap_or_else(|| preview.to_owned());
                 return Ok(ClipboardWritePayload::RichOrText {
                     plain: Some(text),
