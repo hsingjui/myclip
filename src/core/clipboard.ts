@@ -60,6 +60,7 @@ export const selectedIndex = signal(0);
 export const activeCategory = signal<PickerCategory>("all");
 export const searchQuery = signal("");
 export const searchActive = signal(false);
+export const searchInputFocused = signal(false);
 export const previewItem = signal<ClipItem | null>(null);
 export const recordingPaused = signal(false);
 export const shortcutConflict = signal<string | null>(null);
@@ -177,11 +178,16 @@ export function openSearch(initialText?: string): void {
 	}
 }
 
+export function setSearchInputFocused(focused: boolean): void {
+	searchInputFocused.set(focused);
+}
+
 export function clearSearch(): void {
 	clearSearchTimer();
 	batch(() => {
 		searchQuery.set("");
 		searchActive.set(false);
+		searchInputFocused.set(false);
 		previewItem.set(null);
 		pageIndex.set(0);
 		selectedIndex.set(0);
@@ -292,6 +298,7 @@ export function hidePicker(): void {
 	clearSearchTimer();
 	batch(() => {
 		pickerVisible.set(false);
+		searchInputFocused.set(false);
 		previewItem.set(null);
 	});
 	try {
@@ -344,6 +351,7 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 	batch(() => {
 		searchQuery.set("");
 		searchActive.set(false);
+		searchInputFocused.set(false);
 		previewItem.set(null);
 		pageIndex.set(0);
 		selectedIndex.set(0);
@@ -459,11 +467,15 @@ export function subscribePickerStoreChanges(): () => void {
 	});
 }
 
-function isPrintableTriggerKey(e: KeyEvent): boolean {
+function isPrintableSearchKey(e: KeyEvent): boolean {
 	if (e.modifiers.control || e.modifiers.alt || e.modifiers.platform) {
 		return false;
 	}
-	if (e.key.length !== 1) {
+	return e.key.length === 1;
+}
+
+function isPrintableTriggerKey(e: KeyEvent): boolean {
+	if (!isPrintableSearchKey(e)) {
 		return false;
 	}
 	if (e.key === " " || (e.key >= "0" && e.key <= "9")) {
@@ -474,15 +486,38 @@ function isPrintableTriggerKey(e: KeyEvent): boolean {
 
 /**
  * Activates search mode immediately when a printable non-digit key is pressed
- * while browsing the picker (structured shortcuts are bound via `bindPickerKeymap`).
+ * while browsing the picker, and buffers subsequent keystrokes until the search
+ * `<Input>` actually receives focus (structured shortcuts are bound via `bindPickerKeymap`).
  */
 export function handlePickerKeyDown(e: KeyEvent): boolean {
-	if (!pickerVisible() || searchActive() || e.isComposing) {
+	if (!pickerVisible() || e.isComposing) {
 		return false;
 	}
-	if (isPrintableTriggerKey(e)) {
-		openSearch(e.key);
+	if (!searchActive()) {
+		if (isPrintableTriggerKey(e)) {
+			openSearch(e.key);
+			return true;
+		}
+		return false;
+	}
+	if (searchInputFocused()) {
+		return false;
+	}
+	if (isPrintableSearchKey(e)) {
+		setSearchInput(searchQuery() + e.key);
 		return true;
+	}
+	if (
+		e.key === "Backspace" &&
+		!e.modifiers.control &&
+		!e.modifiers.alt &&
+		!e.modifiers.platform
+	) {
+		const current = searchQuery();
+		if (current.length > 0) {
+			setSearchInput(Array.from(current).slice(0, -1).join(""));
+			return true;
+		}
 	}
 	return false;
 }
@@ -592,7 +627,7 @@ export function bindPickerKeymap(): void {
 
 	for (let digit = 0; digit <= 9; digit += 1) {
 		browseBindings[String(digit)] = () => {
-			if (!pickerVisible()) return;
+			if (!pickerVisible() || searchActive()) return;
 			const item = clipItems()[digit];
 			if (item) {
 				void pasteClip(item, { plain: false });

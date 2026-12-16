@@ -349,6 +349,32 @@ async fn filtering_and_pagination() {
     assert_eq!(pinned.total, 1);
     assert_eq!(pinned.items[0].id, ids[0]);
 
+    let text = engine
+        .list(ClipListQuery {
+            filter: Some(ClipFilter::Text),
+            limit: 50,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    // 15 plain text clips + 1 rich clip = 16; excludes image/files clips.
+    assert_eq!(text.total, 16);
+    assert!(
+        text.items
+            .iter()
+            .any(|item| item.id == rich_id && item.kind == ClipKind::Rich)
+    );
+    assert!(
+        text.items
+            .iter()
+            .any(|item| item.id == ids[0] && item.kind == ClipKind::Text)
+    );
+    assert!(
+        text.items
+            .iter()
+            .all(|item| matches!(item.kind, ClipKind::Text | ClipKind::Rich))
+    );
+
     let rich = engine
         .list(ClipListQuery {
             filter: Some(ClipFilter::Rich),

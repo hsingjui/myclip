@@ -27,6 +27,7 @@ import {
 	selectedIndex,
 	selectIndex,
 	setSearchInput,
+	setSearchInputFocused,
 	togglePinClip,
 	totalPages,
 } from "../core/clipboard";
@@ -187,7 +188,9 @@ export function ClipboardView() {
 				rootRef = node;
 			}}
 			onKeyDown={(e) => {
-				handlePickerKeyDown(e);
+				if (handlePickerKeyDown(e) && searchActive()) {
+					searchInputRef?.focus();
+				}
 			}}
 			class="flex-1 gap-3 overflow-hidden rounded-[20px] border border-border bg-background p-4"
 		>
@@ -205,11 +208,24 @@ export function ClipboardView() {
 						testID="picker-search-input"
 						ref={(node) => {
 							searchInputRef = node;
+							if (searchActive() && pickerVisible()) {
+								node.focus();
+							}
 						}}
 						value={searchQuery()}
 						placeholder="搜索"
 						autoFocus
 						submitBehavior="submit"
+						onFocus={() => {
+							setSearchInputFocused(true);
+							const len = searchQuery().length;
+							if (len > 0) {
+								searchInputRef?.setSelection(len);
+							}
+						}}
+						onBlur={() => {
+							setSearchInputFocused(false);
+						}}
 						onChange={(e) => setSearchInput(e.value)}
 						onSubmit={() => {
 							const item = selectedClip();

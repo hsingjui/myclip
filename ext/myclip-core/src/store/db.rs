@@ -702,8 +702,9 @@ fn build_where_clause(query: &ClipListQuery) -> (String, Vec<Value>) {
         match filter {
             ClipFilter::Pinned => clauses.push("clips.pinned_at IS NOT NULL".to_owned()),
             ClipFilter::Text => {
-                clauses.push("clips.kind = ?".to_owned());
+                clauses.push("clips.kind IN (?, ?)".to_owned());
                 values.push(Value::Text(ClipKind::Text.as_str().to_owned()));
+                values.push(Value::Text(ClipKind::Rich.as_str().to_owned()));
             }
             ClipFilter::Rich => {
                 clauses.push("clips.kind = ?".to_owned());

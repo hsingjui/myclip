@@ -1,4 +1,13 @@
 import { describe, expect, open, test } from "nsh/test";
+import type { KeyEvent } from "nsh/types";
+import {
+	clearSearch,
+	handlePickerKeyDown,
+	pickerVisible,
+	searchActive,
+	searchQuery,
+	setSearchInputFocused,
+} from "./src/core/clipboard";
 import {
 	computeCompactOnboardingBounds,
 	parseOnboardingState,
@@ -33,6 +42,25 @@ const LEFT_DISPLAY: DisplayLike = {
 };
 
 const PICKER_SIZE = { width: 384, height: 528 };
+
+function makeKeyEvent(key: string): KeyEvent {
+	return {
+		key,
+		code: "",
+		modifiers: {
+			control: false,
+			alt: false,
+			shift: false,
+			platform: false,
+			altGraph: false,
+		},
+		repeat: false,
+		defaultPrevented: false,
+		timestamp: 0,
+		cancelled: false,
+		isComposing: false,
+	};
+}
 
 function makeSampleClips(): ClipItem[] {
 	const items: ClipItem[] = [];
@@ -348,6 +376,63 @@ describe("picker window & interactions", () => {
 		// Second Escape hides picker.
 		await app.keyboard.press("escape");
 		expect(app.window("picker").state()?.visible).toBe(false);
+	});
+
+	test("buffers fast typing in browse mode before search input receives focus", () => {
+		// Unit-level verification of pre-focus buffering in handlePickerKeyDown.
+		pickerVisible.set(true);
+		clearSearch();
+		expect(handlePickerKeyDown(makeKeyEvent("R"))).toBe(true);
+		expect(searchActive()).toBe(true);
+		expect(handlePickerKeyDown(makeKeyEvent("i"))).toBe(true);
+		expect(handlePickerKeyDown(makeKeyEvent("c"))).toBe(true);
+		expect(handlePickerKeyDown(makeKeyEvent("h"))).toBe(true);
+		expect(searchQuery()).toBe("Rich");
+
+		// Digits, spaces, and Backspace also buffer cleanly before focus arrives.
+		expect(handlePickerKeyDown(makeKeyEvent(" "))).toBe(true);
+		expect(handlePickerKeyDown(makeKeyEvent("2"))).toBe(true);
+		expect(searchQuery()).toBe("Rich 2");
+		expect(handlePickerKeyDown(makeKeyEvent("Backspace"))).toBe(true);
+		expect(handlePickerKeyDown(makeKeyEvent("Backspace"))).toBe(true);
+		expect(searchQuery()).toBe("Rich");
+
+		// Once <Input> gains focus, handlePickerKeyDown stops intercepting keys.
+		setSearchInputFocused(true);
+		expect(handlePickerKeyDown(makeKeyEvent("x"))).toBe(false);
+		expect(searchQuery()).toBe("Rich");
+
+		// Clearing search resets focus state so a new browse-mode burst buffers again.
+		clearSearch();
+		expect(searchActive()).toBe(false);
+		expect(handlePickerKeyDown(makeKeyEvent("A"))).toBe(true);
+		expect(handlePickerKeyDown(makeKeyEvent("b"))).toBe(true);
+		expect(searchQuery()).toBe("Ab");
+
+		clearSearch();
+		pickerVisible.set(false);
+	});
+
+	test("文本 category displays both plain text and rich clips", async () => {
+		const items = makeSampleClips();
+		items[6] = {
+			...items[6],
+			kind: "rich",
+			preview: "Rich text sample",
+		};
+		const stub = createStoreStub(items);
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			modules: stub.modules,
+		});
+		await app.reopen();
+
+		await app.press("id:category-text");
+		expect(stub.listCalls.at(-1)?.filter).toBe("text");
+		expect(app.texts()).toContain("剪贴板条目 0");
+		expect(app.texts()).toContain("Rich text sample");
+		expect(app.texts()).not.toContain("剪贴板条目 2");
+		expect(app.texts()).not.toContain("剪贴板条目 4");
 	});
 
 	test("supports right-click context menu for pin and delete", async () => {
