@@ -1,4 +1,7 @@
-//! Cross-platform target window, caret, and cursor capture utilities.
+//! Platform-specific target window, caret, and cursor capture utilities.
+
+#[cfg(target_os = "macos")]
+mod macos_target;
 
 #[cfg(target_os = "windows")]
 pub mod windows_target;
@@ -8,49 +11,47 @@ mod windows_tests;
 
 use nsh_core::prelude::*;
 
-/// Logical screen point (origin at primary display top-left, units in logical points).
+/// Maximum plausible text caret height in logical points (Stage 0 V4 validation rule).
+pub const MAX_CARET_HEIGHT: f64 = 200.0;
+
+/// A 2D point in NSH screen coordinates (top-left of primary display is `(0, 0)`, `y` down, points).
 #[derive(Debug, Clone, Copy, PartialEq, JsObject)]
-pub struct TargetPoint {
-    /// Horizontal coordinate in logical screen points.
+pub struct ScreenPoint {
+    /// Horizontal coordinate in points.
     pub x: f64,
-    /// Vertical coordinate in logical screen points.
+    /// Vertical coordinate in points.
     pub y: f64,
 }
 
-/// Logical screen rectangle (origin at primary display top-left, units in logical points).
+/// A rectangle in NSH screen coordinates (top-left of primary display is `(0, 0)`, `y` down, points).
 #[derive(Debug, Clone, Copy, PartialEq, JsObject)]
-pub struct TargetRect {
-    /// Left coordinate in logical screen points.
+pub struct ScreenRect {
+    /// Left edge in points.
     pub x: f64,
-    /// Top coordinate in logical screen points.
+    /// Top edge in points.
     pub y: f64,
-    /// Width in logical screen points.
+    /// Width in points.
     pub width: f64,
-    /// Height in logical screen points.
+    /// Height in points.
     pub height: f64,
 }
 
-/// Snapshot of the active target application, text caret, and mouse cursor captured
-/// immediately before showing the picker window.
+/// Target context captured right before showing the picker window.
 #[derive(Debug, Clone, PartialEq, JsObject)]
-pub struct CapturedTarget {
-    /// Active text caret bounding rectangle in logical screen points, or `None` when unavailable.
-    pub caret: Option<TargetRect>,
-    /// Current mouse cursor position in logical screen points.
-    pub cursor: TargetPoint,
-    /// Foreground application identifier (executable name on Windows, bundle/app name on macOS).
+pub struct CaptureTarget {
+    /// Focused text caret rectangle in screen coordinates, or `null` when unavailable.
+    pub caret: Option<ScreenRect>,
+    /// Current mouse cursor position in screen coordinates.
+    pub cursor: ScreenPoint,
+    /// Frontmost application identifier (macOS bundle ID / Windows exe name), or `null`.
     pub app: Option<String>,
 }
-
-/// Maximum reasonable single-line caret height in logical points; larger rects are treated as
-/// container bounds rather than a caret and rejected.
-pub const MAX_CARET_HEIGHT_PT: f64 = 200.0;
 
 /// Returns `true` when `rect` represents a plausible, non-degenerate text caret rectangle.
 ///
 /// Rejects zero/negative height, non-finite values, Chrome `<textarea>` degenerate `(0, 0, 1, 0)`
-/// rects, and oversized container rects (`height > 200`).
-pub fn is_valid_caret_rect(rect: &TargetRect) -> bool {
+/// rects, origin-pinned `1x1` rects, and oversized container rects (`height >= 200`).
+pub fn is_valid_caret_rect(rect: &ScreenRect) -> bool {
     if !rect.x.is_finite()
         || !rect.y.is_finite()
         || !rect.width.is_finite()
@@ -58,7 +59,7 @@ pub fn is_valid_caret_rect(rect: &TargetRect) -> bool {
     {
         return false;
     }
-    if rect.height <= 0.0 || rect.height > MAX_CARET_HEIGHT_PT || rect.width < 0.0 {
+    if rect.width < 0.0 || rect.height <= 0.0 || rect.height >= MAX_CARET_HEIGHT {
         return false;
     }
     // Reject degenerate origin-pinned 0/1px rects reported by some webviews/controls.
@@ -66,6 +67,25 @@ pub fn is_valid_caret_rect(rect: &TargetRect) -> bool {
         return false;
     }
     true
+}
+
+/// Validates a raw caret rectangle against Stage 0 V4 filtering rules:
+/// - All coordinates must be finite and `width >= 0`.
+/// - `height` must be in `(0, 200)` (rejects bogus `(0, screenH, 0, 0)` rects and oversized boxes).
+/// - When `display_bounds` is non-empty, the caret origin must fall within at least one active display.
+pub fn validate_caret_rect(rect: ScreenRect, display_bounds: &[ScreenRect]) -> Option<ScreenRect> {
+    if !is_valid_caret_rect(&rect) {
+        return None;
+    }
+    if !display_bounds.is_empty() {
+        let on_any_display = display_bounds.iter().any(|d| {
+            rect.x >= d.x && rect.x <= d.x + d.width && rect.y >= d.y && rect.y < d.y + d.height
+        });
+        if !on_any_display {
+            return None;
+        }
+    }
+    Some(rect)
 }
 
 /// Converts a physical-pixel rectangle to logical screen points using `dpi` (defaulting to 96)
@@ -76,9 +96,9 @@ pub fn physical_rect_to_logical(
     width: f64,
     height: f64,
     dpi: u32,
-) -> Option<TargetRect> {
+) -> Option<ScreenRect> {
     let scale = dpi_scale(dpi);
-    let rect = TargetRect {
+    let rect = ScreenRect {
         x: left / scale,
         y: top / scale,
         width: width / scale,
@@ -88,9 +108,9 @@ pub fn physical_rect_to_logical(
 }
 
 /// Converts a physical-pixel point to logical screen points using `dpi` (defaulting to 96).
-pub fn physical_point_to_logical(x: f64, y: f64, dpi: u32) -> TargetPoint {
+pub fn physical_point_to_logical(x: f64, y: f64, dpi: u32) -> ScreenPoint {
     let scale = dpi_scale(dpi);
-    TargetPoint {
+    ScreenPoint {
         x: x / scale,
         y: y / scale,
     }
@@ -101,23 +121,21 @@ pub fn dpi_scale(dpi: u32) -> f64 {
     if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 }
 }
 
-/// Captures the current foreground target window, text caret (if available), and cursor position,
-/// recording the foreground target for subsequent `Paste.paste(..., { restoreFocus: true })`.
-pub fn capture_target() -> CapturedTarget {
+/// Captures the frontmost app, mouse cursor position, and focused text caret rect.
+pub fn capture_target() -> CaptureTarget {
+    #[cfg(target_os = "macos")]
+    {
+        macos_target::capture_target()
+    }
     #[cfg(target_os = "windows")]
     {
         windows_target::capture_target()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        #[cfg(target_os = "macos")]
-        {
-            let pid = crate::paste::macos::capture_frontmost_app_pid();
-            crate::paste::set_target_pid(pid);
-        }
-        CapturedTarget {
+        CaptureTarget {
             caret: None,
-            cursor: TargetPoint { x: 0.0, y: 0.0 },
+            cursor: ScreenPoint { x: 0.0, y: 0.0 },
             app: None,
         }
     }
@@ -127,42 +145,155 @@ pub fn capture_target() -> CapturedTarget {
 mod tests {
     use super::*;
 
+    fn primary_display() -> ScreenRect {
+        ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1200.0,
+        }
+    }
+
     #[test]
-    fn rejects_degenerate_and_invalid_caret_rects() {
+    fn accepts_valid_macos_caret_rects() {
+        let displays = [primary_display()];
+        // TextEdit AXTextArea
+        let textedit = ScreenRect {
+            x: 319.0,
+            y: 201.0,
+            width: 0.0,
+            height: 14.0,
+        };
+        assert_eq!(validate_caret_rect(textedit, &displays), Some(textedit));
+
+        // Safari address bar AXTextField
+        let safari = ScreenRect {
+            x: 558.0,
+            y: 123.0,
+            width: 855.9,
+            height: 16.0,
+        };
+        assert_eq!(validate_caret_rect(safari, &displays), Some(safari));
+    }
+
+    #[test]
+    fn rejects_bogus_zero_height_and_bottom_edge_rects() {
+        let displays = [primary_display()];
+        // Terminal.app / Chrome address bar bogus rect from Stage 0 V4
+        let bogus = ScreenRect {
+            x: 0.0,
+            y: 1200.0,
+            width: 0.0,
+            height: 0.0,
+        };
+        assert_eq!(validate_caret_rect(bogus, &displays), None);
+
+        // Zero height at valid position
+        let zero_h = ScreenRect {
+            x: 100.0,
+            y: 100.0,
+            width: 1.0,
+            height: 0.0,
+        };
+        assert_eq!(validate_caret_rect(zero_h, &displays), None);
+
+        // Exactly at y == screenH (outside display)
+        let bottom_edge = ScreenRect {
+            x: 0.0,
+            y: 1200.0,
+            width: 0.0,
+            height: 16.0,
+        };
+        assert_eq!(validate_caret_rect(bottom_edge, &displays), None);
+    }
+
+    #[test]
+    fn rejects_oversized_negative_and_non_finite_rects() {
+        let displays = [primary_display()];
+        assert_eq!(
+            validate_caret_rect(
+                ScreenRect {
+                    x: 100.0,
+                    y: 100.0,
+                    width: 10.0,
+                    height: 200.0,
+                },
+                &displays
+            ),
+            None
+        );
+        assert_eq!(
+            validate_caret_rect(
+                ScreenRect {
+                    x: 100.0,
+                    y: 100.0,
+                    width: -1.0,
+                    height: 16.0,
+                },
+                &displays
+            ),
+            None
+        );
+        assert_eq!(
+            validate_caret_rect(
+                ScreenRect {
+                    x: f64::NAN,
+                    y: 100.0,
+                    width: 0.0,
+                    height: 16.0,
+                },
+                &displays
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn accepts_secondary_display_with_negative_coordinates() {
+        let displays = [
+            primary_display(),
+            ScreenRect {
+                x: -1440.0,
+                y: 0.0,
+                width: 1440.0,
+                height: 900.0,
+            },
+        ];
+        let left_screen_caret = ScreenRect {
+            x: -500.0,
+            y: 300.0,
+            width: 0.0,
+            height: 18.0,
+        };
+        assert_eq!(
+            validate_caret_rect(left_screen_caret, &displays),
+            Some(left_screen_caret)
+        );
+
+        let offscreen = ScreenRect {
+            x: -2000.0,
+            y: 300.0,
+            width: 0.0,
+            height: 18.0,
+        };
+        assert_eq!(validate_caret_rect(offscreen, &displays), None);
+    }
+
+    #[test]
+    fn rejects_degenerate_windows_caret_rects() {
         // Chrome <textarea> degenerate rect (0, 0, 1, 0)
-        assert!(!is_valid_caret_rect(&TargetRect {
+        assert!(!is_valid_caret_rect(&ScreenRect {
             x: 0.0,
             y: 0.0,
             width: 1.0,
             height: 0.0,
         }));
-        // Negative height
-        assert!(!is_valid_caret_rect(&TargetRect {
-            x: 100.0,
-            y: 200.0,
-            width: 2.0,
-            height: -5.0,
-        }));
-        // Oversized container rect
-        assert!(!is_valid_caret_rect(&TargetRect {
-            x: 10.0,
-            y: 10.0,
-            width: 400.0,
-            height: 250.0,
-        }));
         // Degenerate origin 1x1
-        assert!(!is_valid_caret_rect(&TargetRect {
+        assert!(!is_valid_caret_rect(&ScreenRect {
             x: 0.0,
             y: 0.0,
             width: 1.0,
             height: 1.0,
-        }));
-        // NaN
-        assert!(!is_valid_caret_rect(&TargetRect {
-            x: f64::NAN,
-            y: 10.0,
-            width: 2.0,
-            height: 18.0,
         }));
     }
 

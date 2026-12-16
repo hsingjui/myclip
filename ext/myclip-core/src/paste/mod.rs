@@ -579,13 +579,6 @@ impl Paste {
             .map_err(JsError::from)
     }
 
-    /// Captures the current foreground target window, text caret rect (if available),
-    /// and mouse cursor position in logical screen points. Must be called before showing
-    /// the picker window.
-    pub fn capture_target() -> crate::platform::CapturedTarget {
-        crate::platform::capture_target()
-    }
-
     /// Restores foreground focus to the previously captured target window (up to 300 ms).
     ///
     /// On Windows, call this BEFORE `picker.hide()` while MyClip still holds foreground
@@ -599,5 +592,11 @@ impl Paste {
     /// Returns the current macOS Accessibility permission status (`"granted" | "denied" | "notNeeded"`).
     pub fn accessibility() -> AccessibilityStatus {
         default_backend().accessibility_status()
+    }
+
+    /// Captures the frontmost application, mouse cursor position, and focused text caret
+    /// rectangle (if available) in NSH screen coordinates before showing the picker window.
+    pub fn capture_target() -> crate::platform::CaptureTarget {
+        crate::platform::capture_target()
     }
 }

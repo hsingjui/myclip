@@ -3,6 +3,13 @@
 	"id": "com.example.myclip",
 	"version": "1.0.0",
 	"build": 1,
+	"singleInstance": true,
+	"application": {
+		"quitMode": "explicit"
+	},
+	"macos": {
+		"activationPolicy": "accessory"
+	},
 	"theme": {
 		"cssVars": {
 			"theme": {

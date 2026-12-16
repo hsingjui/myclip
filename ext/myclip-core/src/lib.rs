@@ -50,7 +50,6 @@ mod tests {
             );
         }
     }
-
     #[test]
     fn registry_exports_paste_module_methods() {
         let reg = crate::registry();
@@ -61,11 +60,11 @@ mod tests {
             .expect("Paste module registered");
         let methods: Vec<&str> = paste.functions.iter().map(|f| f.name).collect();
         for expected in [
+            "captureTarget",
+            "restoreTargetFocus",
             "paste",
             "copy",
             "checkFiles",
-            "captureTarget",
-            "restoreTargetFocus",
             "accessibility",
         ] {
             assert!(

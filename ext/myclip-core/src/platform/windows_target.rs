@@ -49,7 +49,7 @@ use windows::{
 };
 
 use super::{
-    CapturedTarget, TargetPoint, TargetRect, physical_point_to_logical, physical_rect_to_logical,
+    CaptureTarget, ScreenPoint, ScreenRect, physical_point_to_logical, physical_rect_to_logical,
 };
 
 static DPI_INIT: Once = Once::new();
@@ -79,7 +79,7 @@ pub fn ensure_dpi_awareness() {
 
 /// Captures the foreground window, text caret rect (or `None` when unavailable/degenerate),
 /// and mouse cursor position in logical screen points.
-pub fn capture_target() -> CapturedTarget {
+pub fn capture_target() -> CaptureTarget {
     ensure_dpi_awareness();
 
     let fg_hwnd = unsafe { GetForegroundWindow() };
@@ -107,15 +107,15 @@ pub fn capture_target() -> CapturedTarget {
         None
     };
 
-    CapturedTarget { caret, cursor, app }
+    CaptureTarget { caret, cursor, app }
 }
 
 /// Returns the current mouse cursor position in logical screen points.
-pub fn query_cursor_logical() -> TargetPoint {
+pub fn query_cursor_logical() -> ScreenPoint {
     ensure_dpi_awareness();
     let mut pt = POINT::default();
     if unsafe { GetCursorPos(&mut pt) }.is_err() {
-        return TargetPoint { x: 0.0, y: 0.0 };
+        return ScreenPoint { x: 0.0, y: 0.0 };
     }
     let dpi = dpi_for_point(pt);
     physical_point_to_logical(f64::from(pt.x), f64::from(pt.y), dpi)
@@ -170,7 +170,7 @@ fn query_process_exe_name(pid: u32) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn query_caret_gui_thread_info(tid: u32, fg_hwnd: HWND) -> Option<TargetRect> {
+fn query_caret_gui_thread_info(tid: u32, fg_hwnd: HWND) -> Option<ScreenRect> {
     if tid == 0 {
         return None;
     }
@@ -243,7 +243,7 @@ impl Drop for ComGuard {
     }
 }
 
-fn query_caret_uia(fg_hwnd: HWND) -> Option<TargetRect> {
+fn query_caret_uia(fg_hwnd: HWND) -> Option<ScreenRect> {
     let _com = ComGuard::init()?;
     let automation: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok()?;
@@ -281,7 +281,7 @@ fn query_caret_uia(fg_hwnd: HWND) -> Option<TargetRect> {
     None
 }
 
-fn extract_first_valid_rect_from_safearray(sa: *mut SAFEARRAY, dpi: u32) -> Option<TargetRect> {
+fn extract_first_valid_rect_from_safearray(sa: *mut SAFEARRAY, dpi: u32) -> Option<ScreenRect> {
     if sa.is_null() {
         return None;
     }
