@@ -1,5 +1,5 @@
 import process from "process";
-import { effect, Image, platform, Text, token, View } from "nsh";
+import { cleanup, effect, Image, platform, Text, token, View } from "nsh";
 import { Input } from "nsh/base";
 import { isAvailable, Menu, Window } from "nsh/desktop";
 import type { ImageAsset, InputRef, Point, ViewRef } from "nsh/types";
@@ -165,19 +165,33 @@ function IconButton(props: {
 export function ClipboardView() {
 	let rootRef: ViewRef | undefined;
 	let searchInputRef: InputRef | undefined;
+	let windowsFocusTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const clearWindowsFocusTimer = () => {
+		if (windowsFocusTimer !== null) {
+			clearTimeout(windowsFocusTimer);
+			windowsFocusTimer = null;
+		}
+	};
 
 	bindPickerKeymap();
+
+	cleanup(() => {
+		clearWindowsFocusTimer();
+	});
 
 	effect(() => {
 		const visible = pickerVisible();
 		const searching = searchActive();
+		clearWindowsFocusTimer();
 		if (!visible) {
 			return;
 		}
 		if (searching) {
 			searchInputRef?.focus();
 			if (platform.os === "windows") {
-				setTimeout(() => {
+				windowsFocusTimer = setTimeout(() => {
+					windowsFocusTimer = null;
 					if (pickerVisible() && searchActive()) {
 						if (isAvailable) {
 							Window.get("picker")?.focus();

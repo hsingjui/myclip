@@ -2,11 +2,15 @@ import { describe, expect, open, test } from "nsh/test";
 import type { KeyEvent } from "nsh/types";
 import {
 	clearSearch,
+	flushPendingWindowsSearchKeys,
+	handleCapturedBrowseKey,
 	handlePickerKeyDown,
 	pickerVisible,
 	searchActive,
 	searchQuery,
 	setSearchInputFocused,
+	syncWindowsPickerHooks,
+	teardownWindowsPickerHooks,
 } from "./src/core/clipboard";
 import { isWindowsSystemShortcut } from "./src/core/hotkey";
 import {
@@ -947,5 +951,46 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 		expect(texts).not.toContain("拖动图标授权");
 		expect(texts).not.toContain("打开系统设置");
 		expect(texts).not.toContain("打开引导小窗");
+	});
+
+	test("Windows first-char handoff coordinates with pre-focus buffering and cancels cleanly before flush", () => {
+		pickerVisible.set(true);
+		clearSearch();
+
+		// Windows printable browse key opens search without pre-filling searchQuery
+		// (scan-code replay supplies the character so IME works).
+		handleCapturedBrowseKey({
+			kind: "printable",
+			key: "a",
+			vkCode: 0x41,
+			scanCode: 0x1e,
+			shift: false,
+			ctrl: false,
+			alt: false,
+		});
+		expect(searchActive()).toBe(true);
+		expect(searchQuery()).toBe("");
+
+		// Once <Input> has focus, replayed keys are not duplicated by handlePickerKeyDown.
+		setSearchInputFocused(true);
+		expect(handlePickerKeyDown(makeKeyEvent("a"))).toBe(false);
+		expect(searchQuery()).toBe("");
+
+		// If <Input> has not yet received focus, handlePickerKeyDown still buffers keys
+		// so fast typing is never dropped.
+		setSearchInputFocused(false);
+		expect(handlePickerKeyDown(makeKeyEvent("a"))).toBe(true);
+		expect(handlePickerKeyDown(makeKeyEvent("b"))).toBe(true);
+		expect(searchQuery()).toBe("ab");
+
+		// Cancelling search before flush clears pending replay and re-arms browse capture
+		// cleanly without throwing.
+		clearSearch();
+		expect(searchActive()).toBe(false);
+		syncWindowsPickerHooks("windows");
+		flushPendingWindowsSearchKeys("windows");
+
+		teardownWindowsPickerHooks();
+		pickerVisible.set(false);
 	});
 });

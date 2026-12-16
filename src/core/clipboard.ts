@@ -650,7 +650,8 @@ export function syncWindowsPickerHooks(os: string = platform.os): void {
 
 	const shouldCaptureBrowse = visible && !searching && !menuOpen;
 	if (shouldCaptureBrowse) {
-		if (!browseKeysCaptured) {
+		if (!browseKeysCaptured || pendingWindowsSearchReplay) {
+			pendingWindowsSearchReplay = false;
 			try {
 				captureBrowseKeys(handleCapturedBrowseKey);
 				browseKeysCaptured = true;
