@@ -1,7 +1,52 @@
-//! Native system capabilities for MyClip (clipboard, cursor position, focus, auto-paste).
+//! Native system capabilities for MyClip (SQLite store, clipboard capture,
+//! cursor/caret position, focus restoration, auto-paste, global hotkeys).
 
 use nsh_core::prelude::*;
 
+pub mod store;
+// Reserved submodules for upcoming parallel stages:
+// pub mod capture;
+// pub mod paste;
+// pub mod hotkey;
+// pub mod platform;
+
 /// Registers native modules exported to TypeScript (`import ... from "myclip-core"`).
 #[native_module("myclip-core")]
-fn native(_registry: &mut Registry) {}
+fn native(registry: &mut Registry) {
+    registry.module::<store::Store>();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_export_is_documented() {
+        let reg = crate::registry();
+        assert_eq!(reg.undocumented(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn registry_exports_store_module_methods() {
+        let reg = crate::registry();
+        let store = reg
+            .module_specs()
+            .into_iter()
+            .find(|m| m.name == "Store")
+            .expect("Store module registered");
+        let methods: Vec<&str> = store.functions.iter().map(|f| f.name).collect();
+        for expected in [
+            "list",
+            "remove",
+            "setPinned",
+            "clear",
+            "setLimits",
+            "setPaused",
+            "usage",
+            "on",
+        ] {
+            assert!(
+                methods.contains(&expected),
+                "expected `{expected}` in Store methods: {methods:?}"
+            );
+        }
+    }
+}

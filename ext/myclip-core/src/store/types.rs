@@ -1,0 +1,361 @@
+//! Store data types, JS bindings, and content hashing / text normalization helpers.
+
+use nsh_core::prelude::*;
+use sha2::{Digest, Sha256};
+
+use super::schema::{MAX_PREVIEW_CHARS, MAX_SEARCH_TEXT_BYTES};
+
+/// Clipboard item category matching `docs/technical-design.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PropEnum)]
+pub enum ClipKind {
+    /// Plain text clip.
+    #[default]
+    Text,
+    /// Rich text clip (HTML and/or RTF alongside plain text).
+    Rich,
+    /// Image clip (PNG).
+    Image,
+    /// Copied file or folder path references.
+    Files,
+}
+
+impl ClipKind {
+    /// Returns the canonical database string representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Rich => "rich",
+            Self::Image => "image",
+            Self::Files => "files",
+        }
+    }
+
+    /// Parses the database string representation.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "text" => Some(Self::Text),
+            "rich" => Some(Self::Rich),
+            "image" => Some(Self::Image),
+            "files" => Some(Self::Files),
+            _ => None,
+        }
+    }
+}
+
+/// Filter accepted by `Store.list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum ClipFilter {
+    /// Pinned (favorited) clips only.
+    Pinned,
+    /// Plain text clips only.
+    Text,
+    /// Rich text clips only.
+    Rich,
+    /// Image clips only.
+    Image,
+    /// File reference clips only.
+    Files,
+}
+
+/// A clipboard history entry returned to TypeScript.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct ClipItem {
+    /// Database row identifier.
+    pub id: i64,
+    /// Clip category (`"text" | "rich" | "image" | "files"`).
+    pub kind: ClipKind,
+    /// Short preview string (~200 chars or file summary).
+    pub preview: String,
+    /// Total stored payload size in bytes.
+    pub byte_size: i64,
+    /// Source application identifier (bundle ID on macOS, exe name on Windows).
+    pub source_app: Option<String>,
+    /// Optional JSON metadata (image dimensions, thumbnail path, file count, etc.).
+    pub meta: Option<String>,
+    /// Creation timestamp in Unix epoch milliseconds.
+    pub created_at: i64,
+    /// Last copied or pasted timestamp in Unix epoch milliseconds (sort key).
+    pub last_used_at: i64,
+    /// Number of times this clip was pasted.
+    pub use_count: i64,
+    /// Whether this clip is pinned.
+    pub pinned: bool,
+    /// Pin timestamp in Unix epoch milliseconds, or `null` when unpinned.
+    pub pinned_at: Option<i64>,
+}
+
+/// Query options for `Store.list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
+pub struct ClipListQuery {
+    /// Optional search query; uses FTS5 trigram for >= 3 chars and `LIKE` for 1-2 chars.
+    pub query: Option<String>,
+    /// Optional category or `"pinned"` filter.
+    pub filter: Option<ClipFilter>,
+    /// Maximum number of items to return in this page.
+    pub limit: u32,
+    /// Number of matching rows to skip before returning items.
+    pub offset: Option<u32>,
+}
+
+/// Paginated response from `Store.list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
+pub struct ClipListResult {
+    /// Clips for the requested page, ordered by `last_used_at DESC, id DESC`.
+    pub items: Vec<ClipItem>,
+    /// Total number of matching clips across all pages.
+    pub total: u64,
+}
+
+/// Options for `Store.clear`.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct ClearOptions {
+    /// Optional lower bound (`last_used_at >= since`) in Unix epoch milliseconds; omit to clear all.
+    pub since: Option<i64>,
+    /// When `true`, pinned items are preserved.
+    pub keep_pinned: bool,
+}
+
+/// Automatic retention and size limits configured via `Store.setLimits`.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct StoreLimits {
+    /// Retention period in days (`null` keeps items forever).
+    pub max_age_days: Option<u32>,
+    /// Maximum number of unpinned clips to keep (`0` = unlimited).
+    pub max_count: u32,
+    /// Maximum total bytes across unpinned clips (`0` = unlimited).
+    pub max_bytes: u64,
+    /// Maximum size in bytes for a single image clip (`0` = unlimited).
+    pub max_image_bytes: u64,
+}
+
+impl Default for StoreLimits {
+    fn default() -> Self {
+        Self {
+            max_age_days: Some(30),
+            max_count: 1000,
+            max_bytes: 1024 * 1024 * 1024,
+            max_image_bytes: 20 * 1024 * 1024,
+        }
+    }
+}
+
+/// Current storage usage summary returned by `Store.usage`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
+pub struct StoreUsage {
+    /// Total number of stored clips.
+    pub count: u64,
+    /// Sum of `byte_size` across all stored clips.
+    pub bytes: u64,
+}
+
+/// Events supported by `Store.on`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PropEnum)]
+pub enum StoreEvent {
+    /// Emitted whenever stored clips change (insert, dedup update, pin, remove, clear, prune).
+    #[default]
+    Change,
+}
+
+/// Reason why a `change` event was emitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PropEnum)]
+pub enum StoreChangeReason {
+    /// A clip was inserted or deduplicated to the top.
+    #[default]
+    Upsert,
+    /// A clip was removed.
+    Remove,
+    /// A clip's pinned state changed.
+    Pin,
+    /// Multiple clips were cleared manually.
+    Clear,
+    /// Automatic retention/quota pruning removed clips.
+    Prune,
+}
+
+/// Payload delivered to `Store.on("change", listener)`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
+pub struct StoreChangeEvent {
+    /// What kind of mutation triggered the event.
+    pub reason: StoreChangeReason,
+    /// Affected clip id for single-item changes, or `null` for bulk changes.
+    pub clip_id: Option<i64>,
+}
+
+/// A single format payload to store in `clip_formats` (used by capture/tests).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewClipFormat {
+    /// MIME type such as `"text/plain"`, `"text/html"`, `"text/rtf"`, or `"image/png"`.
+    pub format: String,
+    /// Raw bytes for this format.
+    pub data: Vec<u8>,
+}
+
+/// A file/folder reference to store in `clip_files` (used by capture/tests).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewClipFile {
+    /// Full file system path.
+    pub path: String,
+    /// Display file or folder name.
+    pub name: String,
+    /// Whether the entry is a directory.
+    pub is_dir: bool,
+    /// File size in bytes (`None` for directories).
+    pub size: Option<i64>,
+    /// Modification time in Unix epoch milliseconds.
+    pub mtime: Option<i64>,
+}
+
+/// Input payload for inserting or deduplicating a clip into `StoreEngine`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewClip {
+    /// Clip category.
+    pub kind: ClipKind,
+    /// Deduplication hash (SHA-256 hex).
+    pub hash: String,
+    /// Preview string shown in the list.
+    pub preview: String,
+    /// Searchable text indexed by FTS5.
+    pub search_text: String,
+    /// Optional JSON metadata.
+    pub meta: Option<String>,
+    /// Optional source app identifier.
+    pub source_app: Option<String>,
+    /// Timestamp in Unix epoch milliseconds; if `None`, current system time is used.
+    pub timestamp_ms: Option<i64>,
+    /// Format payloads to store in `clip_formats`.
+    pub formats: Vec<NewClipFormat>,
+    /// File references to store in `clip_files` (for `ClipKind::Files`).
+    pub files: Vec<NewClipFile>,
+}
+
+/// A stored format loaded back from `clip_formats` (and disk if stored as a blob).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredClipFormat {
+    /// MIME type.
+    pub format: String,
+    /// Raw bytes (either inline or read from `blob_path`).
+    pub data: Vec<u8>,
+    /// Relative blob path when stored on disk, or `None` when inline.
+    pub blob_path: Option<String>,
+    /// Byte length.
+    pub size: i64,
+}
+
+/// A stored file reference loaded from `clip_files`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredClipFile {
+    /// Order index from the original copy operation.
+    pub idx: i64,
+    /// Full path.
+    pub path: String,
+    /// Display name.
+    pub name: String,
+    /// Whether the entry is a directory.
+    pub is_dir: bool,
+    /// File size in bytes (`None` for directories).
+    pub size: Option<i64>,
+    /// Modification time in Unix epoch milliseconds.
+    pub mtime: Option<i64>,
+}
+
+/// Outcome of `StoreEngine::upsert_clip`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpsertOutcome {
+    /// A new clip row was inserted with this id.
+    Inserted(i64),
+    /// An existing clip with the same hash was bumped to the top.
+    Deduplicated(i64),
+    /// The clip was skipped (e.g. recording paused or image exceeded `max_image_bytes`).
+    Skipped,
+}
+
+/// Computes lowercase hex SHA-256 of raw bytes.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    hex_encode(&digest)
+}
+
+/// Computes the deduplication hash for a plain text clip.
+pub fn hash_text(plain: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"text\0");
+    hasher.update(plain.as_bytes());
+    hex_encode(&hasher.finalize())
+}
+
+/// Computes the deduplication hash for a rich text clip (plain text + HTML).
+pub fn hash_rich(plain: &str, html: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"rich\0");
+    hasher.update((plain.len() as u64).to_le_bytes());
+    hasher.update(plain.as_bytes());
+    hasher.update((html.len() as u64).to_le_bytes());
+    hasher.update(html.as_bytes());
+    hex_encode(&hasher.finalize())
+}
+
+/// Computes the deduplication hash for an image clip (PNG bytes).
+pub fn hash_image(png_bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"image\0");
+    hasher.update(png_bytes);
+    hex_encode(&hasher.finalize())
+}
+
+/// Computes the deduplication hash for an ordered list of file paths.
+pub fn hash_files<S: AsRef<str>>(paths: &[S]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"files\0");
+    for path in paths {
+        let bytes = path.as_ref().as_bytes();
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    hex_encode(&hasher.finalize())
+}
+
+/// Builds a concise single-line preview string (~200 chars) for text/rich clips.
+pub fn make_text_preview(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for ch in collapsed.chars().take(MAX_PREVIEW_CHARS) {
+        out.push(ch);
+    }
+    out
+}
+
+/// Builds a preview string for file clips: `"name"` or `"name 等 N 项"`.
+pub fn make_files_preview(files: &[NewClipFile]) -> String {
+    match files {
+        [] => String::new(),
+        [first] => first.name.clone(),
+        [first, ..] => format!("{} 等 {} 项", first.name, files.len()),
+    }
+}
+
+/// Truncates UTF-8 text to at most `max_bytes` bytes on a valid character boundary.
+pub fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Normalizes and caps searchable text to `MAX_SEARCH_TEXT_BYTES`.
+pub fn normalize_search_text(text: &str) -> String {
+    truncate_utf8_bytes(text, MAX_SEARCH_TEXT_BYTES).to_owned()
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}

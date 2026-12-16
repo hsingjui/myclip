@@ -1,0 +1,762 @@
+//! Unit and integration tests for SQLite storage and `StoreEngine`.
+
+use std::{
+    fs,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use rusqlite::Connection;
+use tempfile::TempDir;
+
+use super::{
+    db::StoreEngine,
+    schema::{CURRENT_SCHEMA_VERSION, INLINE_BLOB_THRESHOLD},
+    types::{
+        ClearOptions, ClipFilter, ClipKind, ClipListQuery, NewClip, NewClipFile, NewClipFormat,
+        StoreChangeReason, StoreLimits, UpsertOutcome, hash_files, hash_image, hash_rich,
+        hash_text, make_files_preview, make_text_preview,
+    },
+};
+
+fn text_clip(text: &str, ts: i64) -> NewClip {
+    NewClip {
+        kind: ClipKind::Text,
+        hash: hash_text(text),
+        preview: make_text_preview(text),
+        search_text: text.to_owned(),
+        meta: None,
+        source_app: Some("com.apple.Notes".to_owned()),
+        timestamp_ms: Some(ts),
+        formats: vec![NewClipFormat {
+            format: "text/plain".to_owned(),
+            data: text.as_bytes().to_vec(),
+        }],
+        files: Vec::new(),
+    }
+}
+
+fn rich_clip(plain: &str, html: &str, ts: i64) -> NewClip {
+    NewClip {
+        kind: ClipKind::Rich,
+        hash: hash_rich(plain, html),
+        preview: make_text_preview(plain),
+        search_text: plain.to_owned(),
+        meta: None,
+        source_app: Some("com.apple.Safari".to_owned()),
+        timestamp_ms: Some(ts),
+        formats: vec![
+            NewClipFormat {
+                format: "text/plain".to_owned(),
+                data: plain.as_bytes().to_vec(),
+            },
+            NewClipFormat {
+                format: "text/html".to_owned(),
+                data: html.as_bytes().to_vec(),
+            },
+        ],
+        files: Vec::new(),
+    }
+}
+
+fn image_clip(png_bytes: Vec<u8>, thumb_path: Option<&str>, ts: i64) -> NewClip {
+    let meta = thumb_path.map(|p| format!(r#"{{"width":100,"height":80,"thumbPath":"{p}"}}"#));
+    NewClip {
+        kind: ClipKind::Image,
+        hash: hash_image(&png_bytes),
+        preview: "Image 100×80".to_owned(),
+        search_text: "Image 100x80".to_owned(),
+        meta,
+        source_app: Some("com.apple.Preview".to_owned()),
+        timestamp_ms: Some(ts),
+        formats: vec![NewClipFormat {
+            format: "image/png".to_owned(),
+            data: png_bytes,
+        }],
+        files: Vec::new(),
+    }
+}
+
+fn files_clip(paths: &[(&str, &str, bool)], ts: i64) -> NewClip {
+    let raw_paths: Vec<&str> = paths.iter().map(|(p, _, _)| *p).collect();
+    let files: Vec<NewClipFile> = paths
+        .iter()
+        .map(|(path, name, is_dir)| NewClipFile {
+            path: (*path).to_owned(),
+            name: (*name).to_owned(),
+            is_dir: *is_dir,
+            size: if *is_dir { None } else { Some(1234) },
+            mtime: Some(ts),
+        })
+        .collect();
+    let search_text = files
+        .iter()
+        .map(|f| format!("{} {}", f.name, f.path))
+        .collect::<Vec<_>>()
+        .join("\n");
+    NewClip {
+        kind: ClipKind::Files,
+        hash: hash_files(&raw_paths),
+        preview: make_files_preview(&files),
+        search_text,
+        meta: Some(format!(r#"{{"fileCount":{}}}"#, files.len())),
+        source_app: Some("com.apple.finder".to_owned()),
+        timestamp_ms: Some(ts),
+        formats: Vec::new(),
+        files,
+    }
+}
+
+#[tokio::test]
+async fn schema_pragmas_and_idempotent_migration() {
+    let dir = TempDir::new().unwrap();
+    {
+        let engine = StoreEngine::open(dir.path()).unwrap();
+        assert_eq!(engine.usage().await.unwrap().count, 0);
+    }
+
+    // Re-opening must be idempotent and preserve schema pragmas.
+    {
+        let _engine = StoreEngine::open(dir.path()).unwrap();
+        let conn = Connection::open(dir.path().join("myclip.db")).unwrap();
+        let user_version: u32 = conn
+            .query_row("PRAGMA user_version;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(user_version, CURRENT_SCHEMA_VERSION);
+
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_lowercase(), "wal");
+
+        let auto_vacuum: i64 = conn
+            .query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(auto_vacuum, 2); // 2 == INCREMENTAL
+    }
+}
+
+#[tokio::test]
+async fn upsert_deduplicates_and_bumps_last_used_at() {
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+
+    let first = engine
+        .upsert_clip(text_clip("hello world", 1_000))
+        .await
+        .unwrap();
+    let second = engine
+        .upsert_clip(text_clip("second clip", 2_000))
+        .await
+        .unwrap();
+
+    let UpsertOutcome::Inserted(id1) = first else {
+        panic!("expected Inserted");
+    };
+    let UpsertOutcome::Inserted(id2) = second else {
+        panic!("expected Inserted");
+    };
+
+    engine.set_pinned(id1, true).await.unwrap();
+
+    // Copying "hello world" again must deduplicate, bump to top, and preserve pinned state.
+    let dedup = engine
+        .upsert_clip(text_clip("hello world", 5_000))
+        .await
+        .unwrap();
+    assert_eq!(dedup, UpsertOutcome::Deduplicated(id1));
+
+    let res = engine
+        .list(ClipListQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.total, 2);
+    assert_eq!(res.items[0].id, id1);
+    assert_eq!(res.items[0].last_used_at, 5_000);
+    assert!(res.items[0].pinned);
+    assert_eq!(res.items[1].id, id2);
+}
+
+#[tokio::test]
+async fn fts_chinese_substring_and_short_like_fallback() {
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+
+    engine
+        .upsert_clip(text_clip("本地优先的剪贴板管理器 MyClip", 1_000))
+        .await
+        .unwrap();
+    engine
+        .upsert_clip(text_clip("数据库查询支持中文子串匹配", 2_000))
+        .await
+        .unwrap();
+    engine
+        .upsert_clip(text_clip("100% pure_rust \"quoted\" * test", 3_000))
+        .await
+        .unwrap();
+
+    // >= 3 Chinese chars: FTS5 trigram substring match.
+    let res = engine
+        .list(ClipListQuery {
+            query: Some("剪贴板".to_owned()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.total, 1);
+    assert!(res.items[0].preview.contains("剪贴板管理器"));
+
+    let res = engine
+        .list(ClipListQuery {
+            query: Some("中文子串".to_owned()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.total, 1);
+    assert!(res.items[0].preview.contains("数据库查询"));
+
+    // >= 3 ASCII chars with FTS special punctuation must not cause FTS syntax errors.
+    let res = engine
+        .list(ClipListQuery {
+            query: Some("\"quoted\" *".to_owned()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.total, 1);
+    assert!(res.items[0].preview.contains("pure_rust"));
+
+    // 1-2 chars: LIKE fallback (Chinese 2 chars).
+    let res = engine
+        .list(ClipListQuery {
+            query: Some("数据".to_owned()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.total, 1);
+    assert!(res.items[0].preview.contains("数据库查询"));
+
+    // 1-2 chars with LIKE wildcards (`%`, `_`) must be escaped literally.
+    let res = engine
+        .list(ClipListQuery {
+            query: Some("0%".to_owned()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.total, 1);
+    assert!(res.items[0].preview.contains("100%"));
+
+    let res = engine
+        .list(ClipListQuery {
+            query: Some("e_".to_owned()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.total, 1);
+    assert!(res.items[0].preview.contains("pure_rust"));
+}
+
+#[tokio::test]
+async fn filtering_and_pagination() {
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+
+    let mut ids = Vec::new();
+    for i in 0..15 {
+        let out = engine
+            .upsert_clip(text_clip(&format!("item number {i:02}"), 1_000 + i as i64))
+            .await
+            .unwrap();
+        if let UpsertOutcome::Inserted(id) = out {
+            ids.push(id);
+        }
+    }
+    let UpsertOutcome::Inserted(rich_id) = engine
+        .upsert_clip(rich_clip("bold text", "<b>bold text</b>", 2_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    let UpsertOutcome::Inserted(files_id) = engine
+        .upsert_clip(
+            files_clip(
+                &[
+                    ("/tmp/report.pdf", "report.pdf", false),
+                    ("/tmp/docs", "docs", true),
+                ],
+                2_100,
+            ),
+            // newest
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+
+    // Pin an older item; ordering must still be strictly by last_used_at DESC.
+    engine.set_pinned(ids[0], true).await.unwrap();
+
+    let page1 = engine
+        .list(ClipListQuery {
+            limit: 10,
+            offset: Some(0),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page1.total, 17);
+    assert_eq!(page1.items.len(), 10);
+    assert_eq!(page1.items[0].id, files_id);
+    assert_eq!(page1.items[0].preview, "report.pdf 等 2 项");
+    assert_eq!(page1.items[1].id, rich_id);
+
+    let page2 = engine
+        .list(ClipListQuery {
+            limit: 10,
+            offset: Some(10),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page2.total, 17);
+    assert_eq!(page2.items.len(), 7);
+    assert_eq!(page2.items.last().unwrap().id, ids[0]);
+    assert!(page2.items.last().unwrap().pinned);
+
+    // Filter by pinned, rich, files.
+    let pinned = engine
+        .list(ClipListQuery {
+            filter: Some(ClipFilter::Pinned),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(pinned.total, 1);
+    assert_eq!(pinned.items[0].id, ids[0]);
+
+    let rich = engine
+        .list(ClipListQuery {
+            filter: Some(ClipFilter::Rich),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(rich.total, 1);
+    assert_eq!(rich.items[0].id, rich_id);
+    assert_eq!(rich.items[0].kind, ClipKind::Rich);
+
+    let files = engine
+        .list(ClipListQuery {
+            filter: Some(ClipFilter::Files),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(files.total, 1);
+    assert_eq!(files.items[0].id, files_id);
+    let stored_files = engine.get_files(files_id).await.unwrap();
+    assert_eq!(stored_files.len(), 2);
+    assert_eq!(stored_files[0].name, "report.pdf");
+    assert!(!stored_files[0].is_dir);
+    assert_eq!(stored_files[1].name, "docs");
+    assert!(stored_files[1].is_dir);
+    assert_eq!(stored_files[1].size, None);
+}
+
+#[tokio::test]
+async fn cascade_delete_fts_sync_and_blob_refcounting() {
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+
+    // Large payload (> 64 KB) goes to blobs/ and is content-addressed.
+    let big_body = "X".repeat(INLINE_BLOB_THRESHOLD + 1024);
+    let clip1 = NewClip {
+        kind: ClipKind::Rich,
+        hash: hash_rich("alpha unique phrase", &big_body),
+        preview: "alpha unique phrase".to_owned(),
+        search_text: "alpha unique phrase".to_owned(),
+        meta: None,
+        source_app: None,
+        timestamp_ms: Some(1_000),
+        formats: vec![
+            NewClipFormat {
+                format: "text/plain".to_owned(),
+                data: b"alpha unique phrase".to_vec(),
+            },
+            NewClipFormat {
+                format: "text/html".to_owned(),
+                data: big_body.as_bytes().to_vec(),
+            },
+        ],
+        files: Vec::new(),
+    };
+    let clip2 = NewClip {
+        kind: ClipKind::Rich,
+        hash: hash_rich("beta different phrase", &big_body),
+        preview: "beta different phrase".to_owned(),
+        search_text: "beta different phrase".to_owned(),
+        meta: None,
+        source_app: None,
+        timestamp_ms: Some(2_000),
+        formats: vec![
+            NewClipFormat {
+                format: "text/plain".to_owned(),
+                data: b"beta different phrase".to_vec(),
+            },
+            NewClipFormat {
+                format: "text/html".to_owned(),
+                data: big_body.as_bytes().to_vec(),
+            },
+        ],
+        files: Vec::new(),
+    };
+
+    let UpsertOutcome::Inserted(id1) = engine.upsert_clip(clip1).await.unwrap() else {
+        panic!("expected Inserted");
+    };
+    let UpsertOutcome::Inserted(id2) = engine.upsert_clip(clip2).await.unwrap() else {
+        panic!("expected Inserted");
+    };
+
+    let formats1 = engine.get_formats(id1).await.unwrap();
+    let html_fmt = formats1.iter().find(|f| f.format == "text/html").unwrap();
+    let blob_rel = html_fmt.blob_path.clone().expect("expected blob_path");
+    assert!(dir.path().join(&blob_rel).exists());
+    assert_eq!(html_fmt.data, big_body.as_bytes());
+
+    // Delete clip1: shared blob must remain on disk because clip2 still references it.
+    engine.remove(id1).await.unwrap();
+    assert!(dir.path().join(&blob_rel).exists());
+    assert!(engine.get_formats(id1).await.unwrap().is_empty());
+
+    // FTS trigger must have removed clip1's search_text.
+    let fts_res = engine
+        .list(ClipListQuery {
+            query: Some("alpha unique".to_owned()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(fts_res.total, 0);
+
+    // Delete clip2: now blob has zero references and must be removed from disk.
+    engine.remove(id2).await.unwrap();
+    assert!(!dir.path().join(&blob_rel).exists());
+
+    // Verify files cascade delete too.
+    let UpsertOutcome::Inserted(fid) = engine
+        .upsert_clip(files_clip(&[("/tmp/a.txt", "a.txt", false)], 3_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    assert_eq!(engine.get_files(fid).await.unwrap().len(), 1);
+    engine.remove(fid).await.unwrap();
+    assert!(engine.get_files(fid).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn clear_with_since_and_keep_pinned() {
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+
+    let UpsertOutcome::Inserted(old_id) = engine
+        .upsert_clip(text_clip("old item", 1_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    let UpsertOutcome::Inserted(pinned_recent_id) = engine
+        .upsert_clip(text_clip("pinned recent", 5_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    let UpsertOutcome::Inserted(_unpinned_recent_id) = engine
+        .upsert_clip(text_clip("unpinned recent", 6_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+
+    engine.set_pinned(pinned_recent_id, true).await.unwrap();
+
+    // Clear recent (>= 4000) while keeping pinned.
+    engine
+        .clear(ClearOptions {
+            since: Some(4_000),
+            keep_pinned: true,
+        })
+        .await
+        .unwrap();
+
+    let res = engine
+        .list(ClipListQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.total, 2);
+    let remaining_ids: Vec<i64> = res.items.iter().map(|i| i.id).collect();
+    assert_eq!(remaining_ids, vec![pinned_recent_id, old_id]);
+
+    // Clear everything including pinned.
+    engine
+        .clear(ClearOptions {
+            since: None,
+            keep_pinned: false,
+        })
+        .await
+        .unwrap();
+    let usage = engine.usage().await.unwrap();
+    assert_eq!(usage.count, 0);
+    assert_eq!(usage.bytes, 0);
+}
+
+#[tokio::test]
+async fn limits_pruning_exempts_pinned_and_rejects_oversized_image() {
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let old = now - 40 * 86_400_000i64;
+
+    let UpsertOutcome::Inserted(pinned_old) = engine
+        .upsert_clip(text_clip("pinned old item", old))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    engine.set_pinned(pinned_old, true).await.unwrap();
+
+    engine
+        .upsert_clip(text_clip("expired unpinned", old))
+        .await
+        .unwrap();
+    engine
+        .upsert_clip(text_clip("recent 1", now - 3_000))
+        .await
+        .unwrap();
+    engine
+        .upsert_clip(text_clip("recent 2", now - 2_000))
+        .await
+        .unwrap();
+    engine
+        .upsert_clip(text_clip("recent 3", now - 1_000))
+        .await
+        .unwrap();
+
+    // Apply limits: maxAgeDays = 30, maxCount = 2, maxImageBytes = 100.
+    // set_limits immediately prunes expired and excess unpinned items.
+    engine
+        .set_limits(StoreLimits {
+            max_age_days: Some(30),
+            max_count: 2,
+            max_bytes: 1024 * 1024,
+            max_image_bytes: 100,
+        })
+        .await
+        .unwrap();
+
+    let res = engine
+        .list(ClipListQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    // Pinned old item + 2 newest unpinned items remain.
+    assert_eq!(res.total, 3);
+    assert_eq!(res.items[0].preview, "recent 3");
+    assert_eq!(res.items[1].preview, "recent 2");
+    assert_eq!(res.items[2].id, pinned_old);
+
+    // Oversized image (> 100 bytes) is skipped.
+    let skipped = engine
+        .upsert_clip(image_clip(vec![0u8; 256], None, now + 1_000))
+        .await
+        .unwrap();
+    assert_eq!(skipped, UpsertOutcome::Skipped);
+}
+
+#[tokio::test]
+async fn max_bytes_limit_evicts_oldest_unpinned_and_touch_used_updates_stats() {
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    let UpsertOutcome::Inserted(id1) = engine
+        .upsert_clip(text_clip(&"a".repeat(50), now - 3_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    let UpsertOutcome::Inserted(id2) = engine
+        .upsert_clip(text_clip(&"b".repeat(50), now - 2_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    let UpsertOutcome::Inserted(id3) = engine
+        .upsert_clip(text_clip(&"c".repeat(50), now - 1_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+
+    // Touching id1 bumps its last_used_at and increments use_count, making id2 the oldest.
+    engine.touch_used(id1, Some(now)).await.unwrap();
+    let touched = engine.get_clip(id1).await.unwrap().unwrap();
+    assert_eq!(touched.use_count, 1);
+    assert_eq!(touched.last_used_at, now);
+
+    // Enforce max_bytes = 100 -> id2 (oldest) should be evicted; id1 and id3 remain.
+    engine
+        .set_limits(StoreLimits {
+            max_age_days: None,
+            max_count: 100,
+            max_bytes: 100,
+            max_image_bytes: 0,
+        })
+        .await
+        .unwrap();
+
+    let res = engine
+        .list(ClipListQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.total, 2);
+    let ids: Vec<i64> = res.items.iter().map(|c| c.id).collect();
+    assert_eq!(ids, vec![id1, id3]);
+    assert!(engine.get_clip(id2).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn concurrent_reads_and_writes_in_wal_mode() {
+    let dir = TempDir::new().unwrap();
+    let engine = std::sync::Arc::new(StoreEngine::open(dir.path()).unwrap());
+
+    let mut tasks = Vec::new();
+    for i in 0..20 {
+        let eng = std::sync::Arc::clone(&engine);
+        tasks.push(tokio::spawn(async move {
+            eng.upsert_clip(text_clip(&format!("concurrent entry {i:02}"), 10_000 + i))
+                .await
+                .unwrap();
+            let _ = eng
+                .list(ClipListQuery {
+                    query: Some("concurrent".to_owned()),
+                    limit: 10,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+
+    let usage = engine.usage().await.unwrap();
+    assert_eq!(usage.count, 20);
+}
+
+#[tokio::test]
+async fn paused_skips_upserts_and_orphan_cleanup_removes_unreferenced_files() {
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+
+    engine.set_paused(true);
+    assert!(engine.is_paused());
+    let skipped = engine
+        .upsert_clip(text_clip("should not save", 1_000))
+        .await
+        .unwrap();
+    assert_eq!(skipped, UpsertOutcome::Skipped);
+    assert_eq!(engine.usage().await.unwrap().count, 0);
+
+    engine.set_paused(false);
+
+    // Create a referenced thumbnail and an orphan blob + orphan thumbnail.
+    let active_thumb = "thumbs/active.png";
+    fs::write(dir.path().join(active_thumb), b"png").unwrap();
+    fs::write(dir.path().join("thumbs/orphan.png"), b"old").unwrap();
+    fs::create_dir_all(dir.path().join("blobs/ff")).unwrap();
+    fs::write(dir.path().join("blobs/ff/orphan_hash"), b"junk").unwrap();
+
+    engine
+        .upsert_clip(image_clip(vec![1, 2, 3, 4], Some(active_thumb), 2_000))
+        .await
+        .unwrap();
+
+    let cleaned = engine.cleanup_orphan_files().await.unwrap();
+    assert_eq!(cleaned, 2);
+    assert!(dir.path().join(active_thumb).exists());
+    assert!(!dir.path().join("thumbs/orphan.png").exists());
+    assert!(!dir.path().join("blobs/ff/orphan_hash").exists());
+}
+
+#[tokio::test]
+async fn change_events_emitted_on_mutations() {
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+    let mut rx = engine.subscribe_changes();
+
+    let UpsertOutcome::Inserted(id) = engine
+        .upsert_clip(text_clip("event test", 1_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    let ev = rx.recv().await.unwrap();
+    assert_eq!(ev.reason, StoreChangeReason::Upsert);
+    assert_eq!(ev.clip_id, Some(id));
+
+    engine.set_pinned(id, true).await.unwrap();
+    let ev = rx.recv().await.unwrap();
+    assert_eq!(ev.reason, StoreChangeReason::Pin);
+    assert_eq!(ev.clip_id, Some(id));
+
+    engine.remove(id).await.unwrap();
+    let ev = rx.recv().await.unwrap();
+    assert_eq!(ev.reason, StoreChangeReason::Remove);
+    assert_eq!(ev.clip_id, Some(id));
+}

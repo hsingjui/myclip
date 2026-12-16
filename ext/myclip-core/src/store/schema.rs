@@ -1,0 +1,112 @@
+//! SQLite schema, pragmas, and `PRAGMA user_version` migrations.
+
+use rusqlite::Connection;
+
+/// Current SQLite schema version recorded in `PRAGMA user_version`.
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+/// Non-image format payloads up to this size are stored inline in `clip_formats.data`.
+/// Larger payloads and images are stored on disk under `blobs/<prefix>/<sha256>`.
+pub const INLINE_BLOB_THRESHOLD: usize = 64 * 1024;
+
+/// Maximum UTF-8 byte length stored in `clips.search_text`.
+pub const MAX_SEARCH_TEXT_BYTES: usize = 100 * 1024;
+
+/// Maximum character count stored in `clips.preview`.
+pub const MAX_PREVIEW_CHARS: usize = 200;
+
+const MIGRATION_V1: &str = r#"
+CREATE TABLE clips (
+  id            INTEGER PRIMARY KEY,
+  kind          TEXT NOT NULL,
+  hash          TEXT NOT NULL UNIQUE,
+  preview       TEXT NOT NULL,
+  search_text   TEXT NOT NULL,
+  byte_size     INTEGER NOT NULL,
+  meta          TEXT,
+  source_app    TEXT,
+  created_at    INTEGER NOT NULL,
+  last_used_at  INTEGER NOT NULL,
+  use_count     INTEGER NOT NULL DEFAULT 0,
+  pinned_at     INTEGER
+);
+
+CREATE INDEX clips_order ON clips (last_used_at DESC, id DESC);
+
+CREATE TABLE clip_formats (
+  clip_id   INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+  format    TEXT NOT NULL,
+  data      BLOB,
+  blob_path TEXT,
+  size      INTEGER NOT NULL,
+  PRIMARY KEY (clip_id, format)
+);
+
+CREATE INDEX clip_formats_blob_path ON clip_formats (blob_path)
+  WHERE blob_path IS NOT NULL;
+
+CREATE TABLE clip_files (
+  clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+  idx     INTEGER NOT NULL,
+  path    TEXT NOT NULL,
+  name    TEXT NOT NULL,
+  is_dir  INTEGER NOT NULL,
+  size    INTEGER,
+  mtime   INTEGER,
+  PRIMARY KEY (clip_id, idx)
+);
+
+CREATE VIRTUAL TABLE clips_fts USING fts5(
+  search_text, content='clips', content_rowid='id', tokenize='trigram'
+);
+
+CREATE TRIGGER clips_ai AFTER INSERT ON clips BEGIN
+  INSERT INTO clips_fts(rowid, search_text) VALUES (new.id, new.search_text);
+END;
+
+CREATE TRIGGER clips_ad AFTER DELETE ON clips BEGIN
+  INSERT INTO clips_fts(clips_fts, rowid, search_text)
+    VALUES ('delete', old.id, old.search_text);
+END;
+
+CREATE TRIGGER clips_au AFTER UPDATE OF search_text ON clips BEGIN
+  INSERT INTO clips_fts(clips_fts, rowid, search_text)
+    VALUES ('delete', old.id, old.search_text);
+  INSERT INTO clips_fts(rowid, search_text) VALUES (new.id, new.search_text);
+END;
+"#;
+
+/// Configures pragmas for the single serialized write connection.
+pub fn configure_write_connection(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA auto_vacuum = INCREMENTAL;
+         PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA secure_delete = ON;
+         PRAGMA busy_timeout = 5000;",
+    )
+}
+
+/// Configures pragmas for the read-only query connection.
+pub fn configure_read_connection(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "PRAGMA query_only = ON;
+         PRAGMA busy_timeout = 5000;",
+    )
+}
+
+/// Runs any unapplied migrations in a single transaction based on `PRAGMA user_version`.
+pub fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
+    let version: u32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+    if version >= CURRENT_SCHEMA_VERSION {
+        return Ok(());
+    }
+
+    let tx = conn.transaction()?;
+    if version < 1 {
+        tx.execute_batch(MIGRATION_V1)?;
+    }
+    tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+    tx.commit()
+}
