@@ -187,6 +187,8 @@ pub fn set_system_shortcut(
     st.swallowed_shortcut_vk.store(0, Ordering::SeqCst);
     if is_some {
         ensure_hook_thread()?;
+    } else {
+        maybe_shutdown_hooks_if_idle();
     }
     Ok(st.shortcut_tx.subscribe())
 }
@@ -205,6 +207,7 @@ pub fn set_key_capture_enabled(
     if !enabled {
         st.transitioning_to_search.store(false, Ordering::SeqCst);
         st.pending_replay.lock().unwrap().clear();
+        maybe_shutdown_hooks_if_idle();
     }
     Ok(st.key_tx.subscribe())
 }
@@ -218,6 +221,9 @@ pub fn set_outside_press_enabled(
         ensure_hook_thread()?;
     }
     st.outside_press_enabled.store(enabled, Ordering::SeqCst);
+    if !enabled {
+        maybe_shutdown_hooks_if_idle();
+    }
     Ok(st.outside_tx.subscribe())
 }
 
@@ -241,12 +247,23 @@ pub fn replay_pending_keys() -> Result<(), String> {
     for key in queued {
         send_replayed_key(key)?;
     }
+    maybe_shutdown_hooks_if_idle();
     Ok(())
 }
 
 /// Returns a snapshot of currently queued replay keys (useful for diagnostics/tests).
 pub fn pending_replay_snapshot() -> Vec<PendingReplayKey> {
     state().pending_replay.lock().unwrap().clone()
+}
+
+fn maybe_shutdown_hooks_if_idle() {
+    let st = state();
+    let idle = st.shortcut.lock().unwrap().is_none()
+        && !st.capture_keys_enabled.load(Ordering::SeqCst)
+        && !st.outside_press_enabled.load(Ordering::SeqCst);
+    if idle {
+        shutdown_hooks();
+    }
 }
 
 /// Cleanly stops the background hook thread if running (used by integration tests).
@@ -324,7 +341,9 @@ pub fn classify_browse_key(vk_code: u32, mods: ModifierState) -> BrowseKeyAction
             key: " ".to_owned(),
         },
         _ => {
-            if let Some(digit) = digit_key_label(vk_code) {
+            if !mods.shift
+                && let Some(digit) = digit_key_label(vk_code)
+            {
                 return BrowseKeyAction::Navigation { key: digit };
             }
             if let Some(label) = printable_key_label(vk_code, mods.shift) {
@@ -333,6 +352,19 @@ pub fn classify_browse_key(vk_code: u32, mods: ModifierState) -> BrowseKeyAction
             BrowseKeyAction::PassThrough
         }
     }
+}
+
+/// Returns `true` if a keydown arriving during the ~30–50 ms browse-to-search focus transition
+/// should be queued for scan-code-preserving replay instead of leaking into the old foreground app.
+/// Includes printable keys, `Space`, and unchorded digits `0..9` (common Chinese IME candidate
+/// selection keys right after pinyin letters).
+pub fn should_queue_during_search_transition(vk_code: u32, mods: ModifierState) -> bool {
+    if is_modifier_or_lock_vk(vk_code) || mods.win || mods.ctrl || mods.alt {
+        return false;
+    }
+    vk_code == u32::from(VK_SPACE.0)
+        || digit_key_label(vk_code).is_some()
+        || printable_key_label(vk_code, mods.shift).is_some()
 }
 
 /// Checks whether a shortcut definition matches the incoming keydown virtual key and modifiers.
@@ -374,6 +406,22 @@ fn digit_key_label(vk: u32) -> Option<String> {
 
 fn printable_key_label(vk: u32, shift: bool) -> Option<String> {
     match vk {
+        0x30..=0x39 if shift => {
+            let sym = match vk {
+                0x30 => ")",
+                0x31 => "!",
+                0x32 => "@",
+                0x33 => "#",
+                0x34 => "$",
+                0x35 => "%",
+                0x36 => "^",
+                0x37 => "&",
+                0x38 => "*",
+                0x39 => "(",
+                _ => unreachable!(),
+            };
+            Some(sym.to_owned())
+        }
         0x41..=0x5A => {
             let ch = if shift {
                 char::from(vk as u8)
@@ -579,13 +627,15 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
         && let Some((ref label, parsed)) = *guard
         && shortcut_matches(&parsed, kb.vkCode, mods)
     {
-        st.swallowed_shortcut_vk.store(kb.vkCode, Ordering::SeqCst);
-        if parsed.win {
-            inject_win_mask_key_up();
+        let prev = st.swallowed_shortcut_vk.swap(kb.vkCode, Ordering::SeqCst);
+        if prev != kb.vkCode {
+            if parsed.win {
+                inject_win_mask_key_up();
+            }
+            let _ = st.shortcut_tx.send(SystemShortcutEvent {
+                shortcut: label.clone(),
+            });
         }
-        let _ = st.shortcut_tx.send(SystemShortcutEvent {
-            shortcut: label.clone(),
-        });
         return LRESULT(1);
     }
 
@@ -597,10 +647,11 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
             unsafe { MapVirtualKeyW(kb.vkCode, MAPVK_VK_TO_VSC) }
         };
 
-        // If we are already transitioning into search mode, queue follow-up printable keys
-        // in arrival order so fast typing isn't dropped or reordered during the ~30 ms focus switch.
+        // If we are already transitioning into search mode, queue follow-up printable keys,
+        // Space, and digits in arrival order so fast typing / IME selection isn't dropped or
+        // leaked into the old foreground app during the ~30 ms focus switch.
         if st.transitioning_to_search.load(Ordering::SeqCst) {
-            if let BrowseKeyAction::Printable { .. } = classify_browse_key(kb.vkCode, mods) {
+            if should_queue_during_search_transition(kb.vkCode, mods) {
                 if let Ok(mut buf) = st.pending_replay.try_lock() {
                     buf.push(PendingReplayKey {
                         vk: kb.vkCode as u16,
@@ -772,6 +823,38 @@ mod tests {
             classify_browse_key(u32::from(b'V'), ModifierState { win: true, ..none }),
             BrowseKeyAction::PassThrough
         );
+        // Shift+digit types symbol into search instead of pasting item N.
+        assert_eq!(
+            classify_browse_key(
+                u32::from(b'3'),
+                ModifierState {
+                    shift: true,
+                    ..none
+                }
+            ),
+            BrowseKeyAction::Printable {
+                key: "#".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn queues_space_and_digits_during_search_transition() {
+        let none = ModifierState::default();
+        assert!(should_queue_during_search_transition(
+            u32::from(VK_SPACE.0),
+            none
+        ));
+        assert!(should_queue_during_search_transition(u32::from(b'1'), none));
+        assert!(should_queue_during_search_transition(u32::from(b'A'), none));
+        assert!(!should_queue_during_search_transition(
+            u32::from(VK_ESCAPE.0),
+            none
+        ));
+        assert!(!should_queue_during_search_transition(
+            u32::from(b'V'),
+            ModifierState { ctrl: true, ..none }
+        ));
     }
 
     #[test]

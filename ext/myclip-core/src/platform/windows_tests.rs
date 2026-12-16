@@ -361,25 +361,32 @@ fn live_windows_notepad_caret_and_ctrl_v_paste() {
         assert!(restored, "expected focus restoration to notepad.exe");
 
         send_ctrl_v().unwrap();
-        thread::sleep(Duration::from_millis(200));
 
-        // Read text from Notepad's Edit child control.
+        // Read text from Notepad's Edit child control (poll up to 1 s for WM_PASTE).
         let edit_hwnd = unsafe { FindWindowExW(Some(notepad_hwnd), None, w!("Edit"), None) }
             .expect("Notepad Edit control");
-        let len = unsafe { SendMessageW(edit_hwnd, WM_GETTEXTLENGTH, None, None) }.0 as usize;
-        let mut buf = vec![0u16; len + 1];
-        let copied = unsafe {
-            SendMessageW(
-                edit_hwnd,
-                WM_GETTEXT,
-                Some(WPARAM(buf.len())),
-                Some(LPARAM(buf.as_mut_ptr() as isize)),
-            )
+        let paste_deadline = Instant::now() + Duration::from_secs(1);
+        let mut text = String::new();
+        while Instant::now() < paste_deadline {
+            let len = unsafe { SendMessageW(edit_hwnd, WM_GETTEXTLENGTH, None, None) }.0 as usize;
+            let mut buf = vec![0u16; len + 1];
+            let copied = unsafe {
+                SendMessageW(
+                    edit_hwnd,
+                    WM_GETTEXT,
+                    Some(WPARAM(buf.len())),
+                    Some(LPARAM(buf.as_mut_ptr() as isize)),
+                )
+            }
+            .0 as usize;
+            text = OsString::from_wide(&buf[..copied])
+                .to_string_lossy()
+                .into_owned();
+            if text.contains(&payload_text) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
         }
-        .0 as usize;
-        let text = OsString::from_wide(&buf[..copied])
-            .to_string_lossy()
-            .into_owned();
         assert!(
             text.contains(&payload_text),
             "expected Notepad Edit text to contain {payload_text:?}, got {text:?}"
@@ -426,11 +433,15 @@ async fn live_windows_wh_keyboard_ll_win_v_and_browse_capture() {
         set_system_shortcut(Some(("win+v".to_owned(), parsed))).expect("install Win+V hook");
     thread::sleep(Duration::from_millis(50));
 
-    // 1. Trigger Win+V and verify our hook intercepts it (and injects VK 0xFF mask key-up).
+    // 1. Trigger Win+V (with a simulated auto-repeat keydown before keyup) and verify our
+    //    hook intercepts it once (and injects VK 0xFF mask key-up).
     let lwin_scan = (unsafe { MapVirtualKeyW(u32::from(VK_LWIN.0), MAPVK_VK_TO_VSC) }) as u16;
     let v_scan = (unsafe { MapVirtualKeyW(u32::from(VK_V.0), MAPVK_VK_TO_VSC) }) as u16;
     send_raw_key(VK_LWIN, lwin_scan, false);
     thread::sleep(Duration::from_millis(15));
+    send_raw_key(VK_V, v_scan, false);
+    thread::sleep(Duration::from_millis(15));
+    // Simulated key-repeat while Win+V is held must not re-fire the shortcut event.
     send_raw_key(VK_V, v_scan, false);
     thread::sleep(Duration::from_millis(15));
     send_raw_key(VK_V, v_scan, true);
@@ -441,6 +452,12 @@ async fn live_windows_wh_keyboard_ll_win_v_and_browse_capture() {
         .expect("Win+V should be intercepted by WH_KEYBOARD_LL")
         .unwrap();
     assert_eq!(ev.shortcut, "win+v");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(120), shortcut_rx.recv())
+            .await
+            .is_err(),
+        "Win+V auto-repeat must not emit duplicate shortcut events"
+    );
 
     // 2. Enable browse-mode key capture and verify navigation + first printable character queueing.
     let mut key_rx = set_key_capture_enabled(true).expect("enable browse key capture");

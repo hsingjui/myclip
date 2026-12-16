@@ -5,13 +5,14 @@
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::{Rc, Weak},
-};
+use std::cell::{Cell, RefCell};
+#[cfg(target_os = "windows")]
+use std::rc::{Rc, Weak};
 
 use nsh_core::{element::Local, prelude::*};
-use tokio::sync::{broadcast, oneshot};
+#[cfg(target_os = "windows")]
+use tokio::sync::broadcast;
+use tokio::sync::oneshot;
 
 /// Parsed platform-independent representation of a system shortcut (such as `"win+v"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,6 +303,7 @@ struct HotkeyLocals {
     key_stop_tx: RefCell<Option<oneshot::Sender<()>>>,
 
     outside_listeners: RefCell<Vec<(u32, Callback<OutsidePressEvent>)>>,
+    #[cfg(target_os = "windows")]
     next_outside_id: Cell<u32>,
     outside_started: Cell<bool>,
     outside_stop_tx: RefCell<Option<oneshot::Sender<()>>>,
@@ -364,9 +366,7 @@ impl Local for HotkeyLocals {
         }
         #[cfg(target_os = "windows")]
         {
-            let _ = windows::set_system_shortcut(None);
-            let _ = windows::set_key_capture_enabled(false);
-            let _ = windows::set_outside_press_enabled(false);
+            windows::shutdown_hooks();
         }
     }
 }
