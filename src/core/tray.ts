@@ -3,12 +3,15 @@ import { Application, isAvailable, Tray, Window } from "nsh/desktop";
 import trayIcon from "../../assets/icons/quick-menu.svg";
 import {
 	recordingPaused,
-	shortcutConflict,
 	showPicker,
 	togglePicker,
 	toggleRecordingPaused,
 } from "./clipboard";
-import { settingsWindowOpen } from "./settings";
+import {
+	shortcutConflict as settingsShortcutConflict,
+	settingsValues,
+	settingsWindowOpen,
+} from "./settings";
 
 export function openSettingsWindow(): void {
 	settingsWindowOpen.set(true);
@@ -24,7 +27,9 @@ export function setupTray(): void {
 
 	effect(() => {
 		const paused = recordingPaused();
-		const conflict = shortcutConflict();
+		const conflict = settingsShortcutConflict()
+			? settingsValues().shortcutQuickMenu
+			: null;
 		const tooltip = conflict
 			? `MyClip（快捷键 ${conflict} 被占用）`
 			: paused

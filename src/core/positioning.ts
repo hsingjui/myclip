@@ -68,11 +68,7 @@ export function isValidCaretRect(
 	) {
 		return false;
 	}
-	if (
-		rect.width < 0 ||
-		rect.height <= 0 ||
-		rect.height >= MAX_CARET_HEIGHT
-	) {
+	if (rect.width < 0 || rect.height <= 0 || rect.height >= MAX_CARET_HEIGHT) {
 		return false;
 	}
 	if (displays.length > 0) {
@@ -207,7 +203,8 @@ export function computePickerPositionFromTray(
 		belowY + windowSize.height <= origin.y + size.height
 			? belowY
 			: trayBounds.origin.y - 4 - windowSize.height;
-	const x = trayBounds.origin.x + trayBounds.size.width / 2 - windowSize.width / 2;
+	const x =
+		trayBounds.origin.x + trayBounds.size.width / 2 - windowSize.width / 2;
 
 	return {
 		x: Math.round(clamp(x, minX, maxX)),

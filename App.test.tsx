@@ -8,10 +8,14 @@ import {
 	isValidCaretRect,
 } from "./src/core/positioning";
 import type { ClipItem, ClipListQuery } from "./src/types";
+import { resolveThumbnailUrl } from "./src/ui/ClipboardView";
 
 const PRIMARY_DISPLAY: DisplayLike = {
 	bounds: { origin: { x: 0, y: 0 }, size: { width: 1440, height: 900 } },
-	visibleBounds: { origin: { x: 0, y: 25 }, size: { width: 1440, height: 875 } },
+	visibleBounds: {
+		origin: { x: 0, y: 25 },
+		size: { width: 1440, height: 875 },
+	},
 	primary: true,
 };
 
@@ -30,18 +34,13 @@ function makeSampleClips(): ClipItem[] {
 	const items: ClipItem[] = [];
 	for (let i = 0; i < 15; i += 1) {
 		const kind =
-			i === 2
-				? "image"
-				: i === 4
-					? "files"
-					: i === 6
-						? "rich"
-						: "text";
+			i === 2 ? "image" : i === 4 ? "files" : i === 6 ? "rich" : "text";
 		items.push({
 			id: i + 1,
 			kind,
 			preview: `剪贴板条目 ${i}`,
-			meta: kind === "image" ? JSON.stringify({ width: 100, height: 100 }) : null,
+			meta:
+				kind === "image" ? JSON.stringify({ width: 100, height: 100 }) : null,
 			sourceApp: "com.apple.TextEdit",
 			pinned: i === 1 || i === 11,
 			createdAt: 1700000000000 - i * 1000,
@@ -58,6 +57,12 @@ function createStoreStub(initialItems: ClipItem[]) {
 	const listCalls: ClipListQuery[] = [];
 	const pinnedCalls: Array<{ id: number; pinned: boolean }> = [];
 	const removedIds: number[] = [];
+	const cleanupDeferredCalls: boolean[] = [];
+	const pasteCalls: Array<{
+		id: number;
+		opts?: { plain?: boolean; restoreFocus?: boolean };
+	}> = [];
+	const copyCalls: number[] = [];
 	let captureCalls = 0;
 
 	function filterItems(query: ClipListQuery): ClipItem[] {
@@ -98,6 +103,11 @@ function createStoreStub(initialItems: ClipItem[]) {
 				items = items.filter((item) => item.id !== id);
 			},
 			"Store.setPaused": () => {},
+			"Store.setCleanupDeferred": (deferred: boolean) => {
+				cleanupDeferredCalls.push(deferred);
+			},
+			"Store.setLimits": () => {},
+			"Store.usage": () => ({ count: items.length, bytes: items.length * 32 }),
 			"Store.on": () => () => {},
 			"Paste.captureTarget": () => {
 				captureCalls += 1;
@@ -107,6 +117,16 @@ function createStoreStub(initialItems: ClipItem[]) {
 					app: "com.apple.TextEdit",
 				};
 			},
+			"Paste.paste": (
+				id: number,
+				opts?: { plain?: boolean; restoreFocus?: boolean },
+			) => {
+				pasteCalls.push({ id, opts });
+				return "pasted";
+			},
+			"Paste.copy": (id: number) => {
+				copyCalls.push(id);
+			},
 		},
 	};
 
@@ -115,6 +135,9 @@ function createStoreStub(initialItems: ClipItem[]) {
 		listCalls,
 		pinnedCalls,
 		removedIds,
+		cleanupDeferredCalls,
+		pasteCalls,
+		copyCalls,
 		getCaptureCalls: () => captureCalls,
 	};
 }
@@ -183,6 +206,29 @@ describe("picker positioning", () => {
 		);
 		expect(pos.x).toBeLessThanOrEqual(1440 - PICKER_SIZE.width);
 		expect(pos.y).toBeGreaterThanOrEqual(25);
+	});
+
+	test("resolves relative thumbnail paths against dataDir without invalid file URLs", () => {
+		const relMeta = JSON.stringify({ thumbPath: "thumbs/abc123.png" });
+		expect(resolveThumbnailUrl(relMeta, "/Users/test/Library/MyClip")).toBe(
+			"file:///Users/test/Library/MyClip/thumbs/abc123.png",
+		);
+		expect(resolveThumbnailUrl(relMeta, "/Users/test/Library/MyClip/")).toBe(
+			"file:///Users/test/Library/MyClip/thumbs/abc123.png",
+		);
+		expect(resolveThumbnailUrl(relMeta, null)).toBeNull();
+		expect(
+			resolveThumbnailUrl(
+				JSON.stringify({ thumbPath: "/abs/path/thumb.png" }),
+				null,
+			),
+		).toBe("file:///abs/path/thumb.png");
+		expect(
+			resolveThumbnailUrl(
+				JSON.stringify({ thumbUrl: "file:///already/url.png" }),
+				null,
+			),
+		).toBe("file:///already/url.png");
 	});
 });
 
@@ -325,28 +371,57 @@ describe("picker window & interactions", () => {
 		expect(app.texts()).not.toContain("剪贴板条目 0");
 	});
 
-	test("pastes on Enter, bare digit, mod+digit in search, and copies on mod+c", async () => {
+	test("pastes on Enter, Shift+Enter, bare digit, mod+digit in search, and copies on mod+c", async () => {
 		const stub = createStoreStub(makeSampleClips());
 		const app = await open("./App.tsx", {
 			platform: "macos",
 			modules: stub.modules,
 		});
 		await app.reopen();
+		expect(stub.cleanupDeferredCalls).toEqual([true]);
 
 		await app.keyboard.press("enter");
 		expect(app.window("picker").state()?.visible).toBe(false);
+		expect(stub.cleanupDeferredCalls).toEqual([true, false]);
+		expect(stub.pasteCalls).toEqual([
+			{ id: 1, opts: { plain: false, restoreFocus: false } },
+		]);
+
+		await app.reopen();
+		await app.keyboard.press("shift+enter");
+		expect(app.window("picker").state()?.visible).toBe(false);
+		expect(stub.pasteCalls[1]).toEqual({
+			id: 1,
+			opts: { plain: true, restoreFocus: false },
+		});
 
 		await app.reopen();
 		await app.keyboard.press("2");
 		expect(app.window("picker").state()?.visible).toBe(false);
+		expect(stub.pasteCalls[2]).toEqual({
+			id: 3,
+			opts: { plain: false, restoreFocus: false },
+		});
 
 		await app.reopen();
 		await app.keyboard.press("mod+c");
 		expect(app.window("picker").state()?.visible).toBe(false);
+		expect(stub.copyCalls).toEqual([1]);
 
 		await app.reopen();
 		await app.press("id:footer-search");
 		await app.keyboard.press("mod+1");
 		expect(app.window("picker").state()?.visible).toBe(false);
+		expect(stub.pasteCalls[3]).toEqual({
+			id: 2,
+			opts: { plain: false, restoreFocus: false },
+		});
+
+		// Pressing Enter while search input is focused invokes paste exactly once.
+		await app.reopen();
+		await app.press("id:footer-search");
+		await app.keyboard.press("enter");
+		expect(app.window("picker").state()?.visible).toBe(false);
+		expect(stub.pasteCalls).toHaveLength(5);
 	});
 });

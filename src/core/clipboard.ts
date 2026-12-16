@@ -4,6 +4,10 @@ import { displays, isAvailable, Window } from "nsh/desktop";
 import type { Bounds, KeyEvent } from "nsh/types";
 import type { ClipFilter, ClipItem } from "../types";
 import {
+	copyClip as nativeCopyClip,
+	pasteClip as nativePasteClip,
+} from "./paste";
+import {
 	computePickerPosition,
 	computePickerPositionFromTray,
 } from "./positioning";
@@ -12,6 +16,7 @@ import {
 	onStoreChange,
 	removeClip,
 	setClipPinned,
+	setStoreCleanupDeferred,
 	setStorePaused,
 } from "./store";
 
@@ -283,6 +288,11 @@ export function hidePicker(): void {
 		pickerVisible.set(false);
 		previewItem.set(null);
 	});
+	try {
+		setStoreCleanupDeferred(false);
+	} catch {
+		// Ignore when store is unavailable.
+	}
 	if (isAvailable) {
 		Window.get("picker")?.hide();
 	}
@@ -290,6 +300,11 @@ export function hidePicker(): void {
 
 export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 	clearSearchTimer();
+	try {
+		setStoreCleanupDeferred(true);
+	} catch {
+		// Ignore when store is unavailable.
+	}
 	const currentDisplays = displays();
 	let origin = { x: 0, y: 0 };
 
@@ -363,26 +378,39 @@ export async function pasteClip(
 	item: ClipItem,
 	opts?: { plain?: boolean },
 ): Promise<void> {
+	if (!pickerVisible()) {
+		return;
+	}
 	const plain = Boolean(opts?.plain);
+	const restoreFocus = platform.os === "windows" && isSearchMode();
 	lastPickerAction.set({ type: "paste", id: item.id, plain });
 	hidePicker();
-	// Stage 4 will replace this clipboard fallback with native `Paste.paste(item.id, ...)`.
 	try {
-		await Clipboard.writeText(item.preview);
+		await nativePasteClip(item.id, { plain, restoreFocus });
 	} catch {
-		// Ignore clipboard errors in environments without clipboard capability.
+		try {
+			await Clipboard.writeText(item.preview);
+		} catch {
+			// Ignore clipboard errors in environments without clipboard capability.
+		}
 	}
 }
 
 export async function copyClip(item: ClipItem): Promise<void> {
-	lastPickerAction.set({ type: "copy", id: item.id });
-	// Stage 4 will replace this clipboard fallback with native `Paste.copy(item.id)`.
-	try {
-		await Clipboard.writeText(item.preview);
-	} catch {
-		// Ignore clipboard errors in environments without clipboard capability.
+	if (!pickerVisible()) {
+		return;
 	}
+	lastPickerAction.set({ type: "copy", id: item.id });
 	hidePicker();
+	try {
+		await nativeCopyClip(item.id);
+	} catch {
+		try {
+			await Clipboard.writeText(item.preview);
+		} catch {
+			// Ignore clipboard errors in environments without clipboard capability.
+		}
+	}
 }
 
 export async function togglePinClip(item: ClipItem): Promise<void> {

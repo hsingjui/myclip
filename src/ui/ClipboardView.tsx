@@ -1,3 +1,4 @@
+import process from "process";
 import { effect, Image, platform, Text, token, View } from "nsh";
 import { Input } from "nsh/base";
 import { isAvailable, Menu, Window } from "nsh/desktop";
@@ -32,23 +33,43 @@ import {
 import { openSettingsWindow } from "../core/tray";
 import type { ClipItem } from "../types";
 
-function parseThumbnailUrl(item: ClipItem): string | null {
-	if (item.kind !== "image" || !item.meta) {
+export function resolveThumbnailUrl(
+	meta: string | null | undefined,
+	dataDir: string | null = process.dataDir,
+): string | null {
+	if (!meta) {
 		return null;
 	}
 	try {
-		const parsed: unknown = JSON.parse(item.meta);
+		const parsed: unknown = JSON.parse(meta);
 		if (parsed && typeof parsed === "object") {
 			const record = parsed as Record<string, unknown>;
 			const raw = record.thumbPath ?? record.thumb_path ?? record.thumbUrl;
 			if (typeof raw === "string" && raw.length > 0) {
-				return raw.startsWith("file://") ? raw : `file://${raw}`;
+				if (raw.startsWith("file://")) {
+					return raw;
+				}
+				if (raw.startsWith("/")) {
+					return `file://${raw}`;
+				}
+				if (!dataDir) {
+					return null;
+				}
+				const base = dataDir.endsWith("/") ? dataDir.slice(0, -1) : dataDir;
+				return `file://${base}/${raw}`;
 			}
 		}
 	} catch {
 		return null;
 	}
 	return null;
+}
+
+function parseThumbnailUrl(item: ClipItem): string | null {
+	if (item.kind !== "image") {
+		return null;
+	}
+	return resolveThumbnailUrl(item.meta);
 }
 
 async function openRowContextMenu(item: ClipItem, at: Point): Promise<void> {

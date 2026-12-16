@@ -1,18 +1,21 @@
 import { cleanup, mount } from "nsh";
 import { Application, GlobalShortcut, isAvailable, Window } from "nsh/desktop";
 import {
-	DEFAULT_SUMMON_SHORTCUT,
 	fetchPickerPage,
 	handlePickerFocusChange,
 	PICKER_SIZE,
 	pickerFocusable,
 	pickerVisible,
-	shortcutConflict,
 	showPicker,
 	subscribePickerStoreChanges,
 	togglePicker,
 } from "./src/core/clipboard";
-import { settingsWindowOpen } from "./src/core/settings";
+import {
+	bindQuickMenuShortcutHandler,
+	initSettings,
+	settingsValues,
+	settingsWindowOpen,
+} from "./src/core/settings";
 import { setupTray } from "./src/core/tray";
 import { ClipboardView } from "./src/ui/ClipboardView";
 import { SettingsView } from "./src/ui/SettingsView";
@@ -24,11 +27,11 @@ function App() {
 		Application.setQuitMode("explicit");
 		setupTray();
 
-		void GlobalShortcut.register(DEFAULT_SUMMON_SHORTCUT, () => {
-			togglePicker();
-		}).then((registered) => {
-			shortcutConflict.set(registered ? null : DEFAULT_SUMMON_SHORTCUT);
-		});
+		void initSettings().then(() =>
+			bindQuickMenuShortcutHandler(() => {
+				togglePicker();
+			}),
+		);
 
 		const stopReopen = Application.on("reopen", () => {
 			showPicker();
@@ -36,7 +39,7 @@ function App() {
 
 		cleanup(() => {
 			stopReopen();
-			GlobalShortcut.unregister(DEFAULT_SUMMON_SHORTCUT);
+			GlobalShortcut.unregister(settingsValues().shortcutQuickMenu);
 		});
 	}
 
