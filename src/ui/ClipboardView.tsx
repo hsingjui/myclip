@@ -1,66 +1,122 @@
-import { Image, Scroll, Text, token, View } from "nsh";
-import type { ImageAsset } from "nsh/types";
-import { Window } from "nsh/desktop";
-import chevronDownIcon from "../../assets/icons/chevron-down.svg";
-import cleanIcon from "../../assets/icons/clean.svg";
-import filterIcon from "../../assets/icons/filter.svg";
-import pasteQueueIcon from "../../assets/icons/paste-queue.svg";
+import { effect, Image, platform, Text, token, View } from "nsh";
+import { Input } from "nsh/base";
+import { isAvailable, Menu, Window } from "nsh/desktop";
+import type { ImageAsset, InputRef, Point, ViewRef } from "nsh/types";
 import plainTextIcon from "../../assets/icons/plain-text.svg";
 import searchIcon from "../../assets/icons/search.svg";
 import settingsIcon from "../../assets/icons/settings.svg";
-import { settingsWindowOpen } from "../core/settings";
+import {
+	activeCategory,
+	bindPickerKeymap,
+	clipItems,
+	contextMenuOpen,
+	copyClip,
+	deleteClip,
+	handlePickerKeyDown,
+	openSearch,
+	PICKER_CATEGORIES,
+	pageIndex,
+	pasteClip,
+	pickerVisible,
+	previewItem,
+	searchActive,
+	searchQuery,
+	selectCategory,
+	selectedClip,
+	selectedIndex,
+	selectIndex,
+	setSearchInput,
+	togglePinClip,
+	totalPages,
+} from "../core/clipboard";
+import { openSettingsWindow } from "../core/tray";
+import type { ClipItem } from "../types";
 
-// shortcut: static preview data until clipboard history and filtering are wired
-const PREVIEW_ITEMS = [
-	{ key: "1", text: "中文剪贴板示例 10" },
-	{ key: "2", text: "中文剪贴板示例 9" },
-	{ key: "3", text: "中文剪贴板示例 8" },
-	{ key: "4", text: "中文剪贴板示例 7" },
-	{ key: "5", text: "中文剪贴板示例 6" },
-	{ key: "6", text: "中文剪贴板示例 5" },
-	{ key: "7", text: "中文剪贴板示例 4" },
-	{ key: "8", text: "中文剪贴板示例 3" },
-	{ key: "9", text: "中文剪贴板示例 2" },
-	{ key: "0", text: "中文剪贴板示例 1" },
-] as const;
+function parseThumbnailUrl(item: ClipItem): string | null {
+	if (item.kind !== "image" || !item.meta) {
+		return null;
+	}
+	try {
+		const parsed: unknown = JSON.parse(item.meta);
+		if (parsed && typeof parsed === "object") {
+			const record = parsed as Record<string, unknown>;
+			const raw = record.thumbPath ?? record.thumb_path ?? record.thumbUrl;
+			if (typeof raw === "string" && raw.length > 0) {
+				return raw.startsWith("file://") ? raw : `file://${raw}`;
+			}
+		}
+	} catch {
+		return null;
+	}
+	return null;
+}
 
-const SELECTED_INDEX = 8;
-
-const PREVIEW_CATEGORIES = [
-	"全部",
-	"收藏",
-	"文本",
-	"图片",
-	"文件",
-	"链接",
-] as const;
-
-const ACTIVE_CATEGORY = "全部";
-
-const FOOTER_ACTIONS = [
-	{ id: "search", label: "搜索", icon: searchIcon },
-	{ id: "plain-text", label: "纯文本粘贴", icon: plainTextIcon },
-	{ id: "clean", label: "清理历史", icon: cleanIcon },
-	{ id: "filter", label: "筛选", icon: filterIcon },
-	{ id: "settings", label: "设置", icon: settingsIcon },
-] as const;
+async function openRowContextMenu(item: ClipItem, at: Point): Promise<void> {
+	contextMenuOpen.set(true);
+	try {
+		await Menu.popup(
+			[
+				{
+					label: "粘贴",
+					onSelect: () => {
+						void pasteClip(item, { plain: false });
+					},
+				},
+				{
+					label: item.kind === "files" ? "粘贴为路径文本" : "纯文本粘贴",
+					onSelect: () => {
+						void pasteClip(item, { plain: true });
+					},
+				},
+				{
+					label: "复制",
+					onSelect: () => {
+						void copyClip(item);
+					},
+				},
+				{ type: "separator" },
+				{
+					label: item.pinned ? "取消收藏" : "收藏",
+					onSelect: () => {
+						void togglePinClip(item);
+					},
+				},
+				{
+					label: "删除",
+					destructive: true,
+					onSelect: () => {
+						void deleteClip(item);
+					},
+				},
+			],
+			at,
+		);
+	} finally {
+		contextMenuOpen.set(false);
+		if (isAvailable && pickerVisible() && platform.os === "macos") {
+			Window.get("picker")?.focus();
+		}
+	}
+}
 
 function IconButton(props: {
 	icon: ImageAsset;
 	label: string;
-	subtleFill?: boolean;
+	testID?: string;
+	active?: boolean;
 	onPress?: () => void;
 }) {
 	return (
 		<View
 			accessible
 			role="button"
+			testID={props.testID}
 			accessibilityLabel={props.label}
 			onPress={props.onPress}
 			class="rounded-[8px] p-1 transition-colors duration-150"
 			classList={{
-				"bg-muted hover:bg-secondary": Boolean(props.subtleFill),
-				"hover:bg-muted": !props.subtleFill,
+				"bg-muted hover:bg-secondary": Boolean(props.active),
+				"hover:bg-muted": !props.active,
 			}}
 		>
 			<View class="h-6 w-6 items-center justify-center">
@@ -78,104 +134,239 @@ function IconButton(props: {
 }
 
 export function ClipboardView() {
-	return (
-		<View class="flex-1 gap-4 overflow-hidden rounded-[20px] border border-border bg-background p-4">
-			<Scroll class="flex-1" contentClass="gap-1" scrollbar={false}>
-				{PREVIEW_ITEMS.map((item, index) => {
-					const selected = index === SELECTED_INDEX;
-					return (
-						<View
-							accessible
-							role="button"
-							accessibilityLabel={`${item.key} ${item.text}`}
-							accessibilityState={{ selected }}
-							class="flex-row items-center gap-3 rounded-[12px] px-4 py-2 transition-colors duration-150"
-							classList={{
-								"bg-primary": selected,
-								"hover:bg-muted": !selected,
-							}}
-						>
-							<Text
-								class="w-4 text-center text-[14px] leading-5 font-normal tabular-nums"
-								classList={{
-									"text-primary-foreground/80": selected,
-									"text-muted-foreground": !selected,
-								}}
-							>
-								{item.key}
-							</Text>
-							<Text
-								class="flex-1 text-[14px] leading-5"
-								classList={{
-									"font-medium text-primary-foreground": selected,
-									"font-normal text-foreground": !selected,
-								}}
-								style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-							>
-								{item.text}
-							</Text>
-						</View>
-					);
-				})}
-			</Scroll>
+	let rootRef: ViewRef | undefined;
+	let searchInputRef: InputRef | undefined;
 
-			<Scroll
-				horizontal
-				scrollbar={false}
-				class="h-7 shrink-0"
-				contentClass="flex-row items-center gap-2"
-			>
-				{PREVIEW_CATEGORIES.map((category) => {
-					const active = category === ACTIVE_CATEGORY;
-					return (
-						<View
-							accessible
-							role="tab"
-							accessibilityLabel={category}
-							accessibilityState={{ selected: active }}
-							class="rounded-[8px] px-3 py-1 transition-colors duration-150"
-							classList={{
-								"bg-muted": active,
-								"hover:bg-muted": !active,
-							}}
-						>
+	bindPickerKeymap();
+
+	effect(() => {
+		const visible = pickerVisible();
+		const searching = searchActive();
+		if (!visible) {
+			return;
+		}
+		if (searching) {
+			searchInputRef?.focus();
+		} else {
+			rootRef?.focus();
+		}
+	});
+
+	return (
+		<View
+			testID="picker-root"
+			focusable
+			ref={(node) => {
+				rootRef = node;
+			}}
+			onKeyDown={(e) => {
+				handlePickerKeyDown(e);
+			}}
+			class="flex-1 gap-4 overflow-hidden rounded-[20px] border border-border bg-background p-4"
+		>
+			<If when={searchActive()}>
+				<View class="flex-row items-center gap-2 rounded-[10px] bg-muted px-3 py-2">
+					<Image
+						src={searchIcon}
+						style={{
+							width: 16,
+							height: 16,
+							tintColor: token("muted-foreground"),
+						}}
+					/>
+					<Input
+						testID="picker-search-input"
+						ref={(node) => {
+							searchInputRef = node;
+						}}
+						value={searchQuery()}
+						placeholder="搜索"
+						autoFocus
+						submitBehavior="submit"
+						onChange={(e) => setSearchInput(e.value)}
+						onSubmit={() => {
+							const item = selectedClip();
+							if (item) {
+								void pasteClip(item, { plain: false });
+							}
+						}}
+						class="flex-1 bg-transparent text-[14px] leading-5 text-foreground"
+					/>
+				</View>
+			</If>
+
+			<View class="flex-1 gap-1 overflow-hidden">
+				<If
+					when={clipItems().length > 0}
+					else={
+						<View class="flex-1 items-center justify-center">
 							<Text
-								class="text-[14px] leading-5"
-								classList={{
-									"font-medium text-foreground": active,
-									"font-normal text-muted-foreground": !active,
-								}}
+								testID="picker-empty"
+								class="text-[14px] leading-5 text-muted-foreground"
 							>
-								{category}
+								暂无记录
 							</Text>
 						</View>
-					);
-				})}
-			</Scroll>
+					}
+				>
+					<Each of={clipItems()} key={(item) => item.id}>
+						{(item, index) => {
+							const isSelected = () => index() === selectedIndex();
+							const thumbUrl = () => parseThumbnailUrl(item());
+							return (
+								<View
+									accessible
+									role="button"
+									testID={`clip-row-${index()}`}
+									accessibilityLabel={`${index()} ${item().preview}`}
+									accessibilityState={{ selected: isSelected() }}
+									onPress={(e) => {
+										if (e.clickCount >= 2) {
+											void pasteClip(item(), { plain: false });
+										} else {
+											selectIndex(index());
+										}
+									}}
+									onContextMenu={(e) => {
+										selectIndex(index());
+										void openRowContextMenu(item(), e.pagePosition);
+									}}
+									class="flex-row items-center gap-3 rounded-[12px] px-4 py-2 transition-colors duration-150"
+									classList={{
+										"bg-primary": isSelected(),
+										"hover:bg-muted": !isSelected(),
+									}}
+								>
+									<Text
+										class="w-4 text-center text-[14px] leading-5 font-normal tabular-nums"
+										classList={{
+											"text-primary-foreground/80": isSelected(),
+											"text-muted-foreground": !isSelected(),
+										}}
+									>
+										{String(index())}
+									</Text>
+									<If when={thumbUrl()}>
+										{(src) => (
+											<Image
+												src={src()}
+												style={{ width: 20, height: 20, borderRadius: 4 }}
+											/>
+										)}
+									</If>
+									<Text
+										class="flex-1 text-[14px] leading-5"
+										classList={{
+											"font-medium text-primary-foreground": isSelected(),
+											"font-normal text-foreground": !isSelected(),
+										}}
+										style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+									>
+										{item().preview}
+									</Text>
+									<If when={item().pinned}>
+										<View
+											testID={`clip-pin-${index()}`}
+											class="h-1.5 w-1.5 rounded-full"
+											classList={{
+												"bg-primary-foreground": isSelected(),
+												"bg-primary": !isSelected(),
+											}}
+										/>
+									</If>
+								</View>
+							);
+						}}
+					</Each>
+				</If>
+			</View>
+
+			<If when={previewItem()}>
+				{(item) => (
+					<View
+						testID="picker-preview"
+						class="max-h-28 rounded-[12px] bg-muted px-4 py-3"
+					>
+						<Text
+							class="text-[14px] leading-5 text-foreground"
+							style={{ numberOfLines: 4, textOverflow: "ellipsis" }}
+						>
+							{item().preview}
+						</Text>
+					</View>
+				)}
+			</If>
+
+			<View class="h-7 shrink-0 flex-row items-center gap-2">
+				<Each of={PICKER_CATEGORIES} key={(category) => category.id}>
+					{(category) => {
+						const active = () => category().id === activeCategory();
+						return (
+							<View
+								accessible
+								role="tab"
+								testID={`category-${category().id}`}
+								accessibilityLabel={category().label}
+								accessibilityState={{ selected: active() }}
+								onPress={() => selectCategory(category().id)}
+								class="rounded-[8px] px-3 py-1 transition-colors duration-150"
+								classList={{
+									"bg-muted": active(),
+									"hover:bg-muted": !active(),
+								}}
+							>
+								<Text
+									class="text-[14px] leading-5"
+									classList={{
+										"font-medium text-foreground": active(),
+										"font-normal text-muted-foreground": !active(),
+									}}
+								>
+									{category().label}
+								</Text>
+							</View>
+						);
+					}}
+				</Each>
+			</View>
 
 			<View class="flex-row items-center gap-2">
-				<View class="flex-row items-center gap-1">
-					<IconButton icon={pasteQueueIcon} label="粘贴队列" subtleFill />
-					<IconButton icon={chevronDownIcon} label="切换模式" />
-				</View>
+				<If when={totalPages() > 1}>
+					<Text
+						testID="picker-page-indicator"
+						class="px-1 text-[14px] leading-5 text-muted-foreground tabular-nums"
+					>
+						{`${pageIndex() + 1} / ${totalPages()}`}
+					</Text>
+				</If>
 
 				<View class="h-8 flex-1" desktop={{ windowDrag: true }} />
 
 				<View class="flex-row items-center gap-1">
-					{FOOTER_ACTIONS.map((action) => (
-						<IconButton
-							icon={action.icon}
-							label={action.label}
-							onPress={
-								action.id === "settings"
-									? () => {
-											settingsWindowOpen.set(true);
-											Window.get("settings")?.focus();
-										}
-									: undefined
+					<IconButton
+						icon={searchIcon}
+						label="搜索"
+						testID="footer-search"
+						active={searchActive()}
+						onPress={() => openSearch()}
+					/>
+					<IconButton
+						icon={plainTextIcon}
+						label="纯文本粘贴"
+						testID="footer-plain-text"
+						onPress={() => {
+							const item = selectedClip();
+							if (item) {
+								void pasteClip(item, { plain: true });
 							}
-						/>
-					))}
+						}}
+					/>
+					<IconButton
+						icon={settingsIcon}
+						label="设置"
+						testID="footer-settings"
+						onPress={openSettingsWindow}
+					/>
 				</View>
 			</View>
 		</View>

@@ -5,10 +5,10 @@ use nsh_core::prelude::*;
 
 pub mod capture;
 pub mod paste;
+pub mod platform;
 pub mod store;
 // Reserved submodules for upcoming parallel stages:
 // pub mod hotkey;
-// pub mod platform;
 
 /// Registers native modules exported to TypeScript (`import ... from "myclip-core"`).
 #[native_module("myclip-core")]
@@ -50,7 +50,6 @@ mod tests {
             );
         }
     }
-
     #[test]
     fn registry_exports_paste_module_methods() {
         let reg = crate::registry();
@@ -60,7 +59,13 @@ mod tests {
             .find(|m| m.name == "Paste")
             .expect("Paste module registered");
         let methods: Vec<&str> = paste.functions.iter().map(|f| f.name).collect();
-        for expected in ["paste", "copy", "checkFiles", "accessibility"] {
+        for expected in [
+            "captureTarget",
+            "paste",
+            "copy",
+            "checkFiles",
+            "accessibility",
+        ] {
             assert!(
                 methods.contains(&expected),
                 "expected `{expected}` in Paste methods: {methods:?}"

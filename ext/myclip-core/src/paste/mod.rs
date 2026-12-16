@@ -573,4 +573,10 @@ impl Paste {
     pub fn accessibility() -> AccessibilityStatus {
         default_backend().accessibility_status()
     }
+
+    /// Captures the frontmost application, mouse cursor position, and focused text caret
+    /// rectangle (if available) in NSH screen coordinates before showing the picker window.
+    pub fn capture_target() -> crate::platform::CaptureTarget {
+        crate::platform::capture_target()
+    }
 }
