@@ -1,13 +1,11 @@
-import {
-	Clipboard,
-	computed,
-	openUrl,
-	platform,
-	setColorScheme,
-	signal,
-} from "nsh";
+import { Clipboard, computed, platform, setColorScheme, signal } from "nsh";
 import { Application, GlobalShortcut } from "nsh/desktop";
 import type { StoreUsage } from "../types";
+import { openAccessibilitySettings } from "./paste";
+import {
+	openSystemAccessibilityAndCompact,
+	refreshAccessibilityStatus,
+} from "./permissions";
 import type { ClearHistoryRange } from "./settingsStorage";
 import {
 	clipboardTextMatchesDeletedClip,
@@ -233,8 +231,16 @@ export type SettingRowDef =
 			label: string;
 	  }
 	| {
+			kind: "accessibility-status";
+			label: string;
+	  }
+	| {
+			kind: "accessibility-drag";
+			label: string;
+	  }
+	| {
 			kind: "action";
-			id: "open-accessibility-settings";
+			id: "open-accessibility-settings" | "open-accessibility-guide";
 			label: string;
 			buttonLabel: string;
 			emphasis?: "primary" | "neutral";
@@ -368,11 +374,28 @@ export const SETTINGS_PAGES: Record<
 			groups: [
 				[
 					{
+						kind: "accessibility-status",
+						label: "授权状态",
+					},
+					{
+						kind: "accessibility-drag",
+						label: "拖动图标授权",
+					},
+				],
+				[
+					{
 						kind: "action",
 						id: "open-accessibility-settings",
-						label: "辅助功能授权",
+						label: "系统辅助功能列表",
 						buttonLabel: "打开系统设置",
 						emphasis: "primary",
+					},
+					{
+						kind: "action",
+						id: "open-accessibility-guide",
+						label: "浮动拖动引导",
+						buttonLabel: "打开引导小窗",
+						emphasis: "neutral",
 					},
 				],
 			],
@@ -543,9 +566,6 @@ const STORAGE_LIMIT_KEYS = new Set<SettingKey>([
 	"storageMaxBytes",
 	"storageMaxImageBytes",
 ]);
-
-const ACCESSIBILITY_SETTINGS_URL =
-	"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 // shortcut: open on launch for direct UI preview; set to false once launched only from tray/button
 export const settingsWindowOpen = signal(true);
@@ -740,6 +760,9 @@ export function selectSettingsPage(pageId: SettingsPageId) {
 	if (pageId === "storage") {
 		void refreshStoreUsage();
 	}
+	if (pageId === "permissions") {
+		refreshAccessibilityStatus();
+	}
 }
 
 export function goBackSettingsPage() {
@@ -870,8 +893,16 @@ export async function clearHistoryNow(): Promise<void> {
 	}
 }
 
-export function runSettingsAction(id: "open-accessibility-settings") {
-	if (id === "open-accessibility-settings" && isMacOS()) {
-		void openUrl(ACCESSIBILITY_SETTINGS_URL).catch(() => {});
+export function runSettingsAction(
+	id: "open-accessibility-settings" | "open-accessibility-guide",
+) {
+	if (!isMacOS()) {
+		return;
+	}
+	if (id === "open-accessibility-settings") {
+		openAccessibilitySettings();
+		refreshAccessibilityStatus();
+	} else if (id === "open-accessibility-guide") {
+		openSystemAccessibilityAndCompact();
 	}
 }

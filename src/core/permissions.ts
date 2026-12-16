@@ -1,0 +1,328 @@
+import { batch, Clipboard, computed, platform, signal, Storage } from "nsh";
+import { displays, isAvailable, Window } from "nsh/desktop";
+import type { Bounds } from "nsh/types";
+import {
+	type AccessibilityStatus,
+	beginAppIconDrag,
+	getAccessibilityStatus,
+	openAccessibilitySettings,
+} from "./paste";
+
+export const ONBOARDING_STORAGE_KEY = "myclip:onboarding:v1";
+export const ACCESSIBILITY_POLL_INTERVAL_MS = 1000;
+export const APP_BUNDLE_ID = "com.example.myclip";
+export const TCC_RESET_COMMAND = `tccutil reset Accessibility ${APP_BUNDLE_ID}`;
+
+export const ONBOARDING_FULL_SIZE = { width: 420, height: 348 } as const;
+export const ONBOARDING_COMPACT_SIZE = { width: 244, height: 276 } as const;
+
+export type OnboardingStep = "accessibility" | "shortcut";
+export type OnboardingTrigger = "first-launch" | "paste-fallback" | "settings";
+
+export interface OnboardingStoredState {
+	completed: boolean;
+	everGranted: boolean;
+}
+
+const DEFAULT_ONBOARDING_STATE: OnboardingStoredState = {
+	completed: false,
+	everGranted: false,
+};
+
+export const accessibilityStatus = signal<AccessibilityStatus>("notNeeded");
+export const onboardingOpen = signal(false);
+export const onboardingStep = signal<OnboardingStep>("accessibility");
+export const onboardingCompact = signal(false);
+export const onboardingTrigger = signal<OnboardingTrigger>("first-launch");
+export const everGrantedAccessibility = signal(false);
+export const pasteFallbackNotice = signal<string | null>(null);
+export const tccCommandCopied = signal(false);
+
+export const isAccessibilityDenied = computed(
+	() => platform.os === "macos" && accessibilityStatus() === "denied",
+);
+
+export const stalePermissionHintVisible = computed(
+	() => isAccessibilityDenied() && everGrantedAccessibility(),
+);
+
+export const accessibilityStatusLabel = computed(() => {
+	switch (accessibilityStatus()) {
+		case "granted":
+			return "已授权";
+		case "denied":
+			return "未授权";
+		case "notNeeded":
+			return "无需授权";
+	}
+});
+
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let storedState: OnboardingStoredState = { ...DEFAULT_ONBOARDING_STATE };
+let promptedOnPaste = false;
+let initialized = false;
+
+export function parseOnboardingState(
+	raw: string | null,
+): OnboardingStoredState {
+	if (!raw) {
+		return { ...DEFAULT_ONBOARDING_STATE };
+	}
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		if (
+			typeof parsed !== "object" ||
+			parsed === null ||
+			Array.isArray(parsed)
+		) {
+			return { ...DEFAULT_ONBOARDING_STATE };
+		}
+		const record = parsed as Record<string, unknown>;
+		return {
+			completed:
+				typeof record.completed === "boolean" ? record.completed : false,
+			everGranted:
+				typeof record.everGranted === "boolean" ? record.everGranted : false,
+		};
+	} catch {
+		return { ...DEFAULT_ONBOARDING_STATE };
+	}
+}
+
+async function readOnboardingState(): Promise<OnboardingStoredState> {
+	try {
+		const raw = await Storage.getItem(ONBOARDING_STORAGE_KEY);
+		return parseOnboardingState(raw);
+	} catch {
+		return { ...DEFAULT_ONBOARDING_STATE };
+	}
+}
+
+async function writeOnboardingState(
+	next: OnboardingStoredState,
+): Promise<void> {
+	storedState = next;
+	try {
+		await Storage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(next));
+	} catch {
+		// Ignore storage errors in non-persistent environments.
+	}
+}
+
+export function computeCompactOnboardingBounds(
+	visibleBounds: Bounds | undefined,
+): Bounds {
+	if (!visibleBounds) {
+		return {
+			origin: { x: 80, y: 120 },
+			size: { ...ONBOARDING_COMPACT_SIZE },
+		};
+	}
+	// Place floating drag guide on the right side of the primary display so it sits
+	// beside macOS System Settings without covering its Accessibility list.
+	const margin = 24;
+	const x = Math.max(
+		visibleBounds.origin.x + margin,
+		visibleBounds.origin.x +
+			visibleBounds.size.width -
+			ONBOARDING_COMPACT_SIZE.width -
+			margin,
+	);
+	const y = Math.round(
+		visibleBounds.origin.y +
+			Math.max(
+				margin,
+				(visibleBounds.size.height - ONBOARDING_COMPACT_SIZE.height) / 3,
+			),
+	);
+	return {
+		origin: { x, y },
+		size: { ...ONBOARDING_COMPACT_SIZE },
+	};
+}
+
+function applyOnboardingWindowLayout(compact: boolean): void {
+	if (!isAvailable) {
+		return;
+	}
+	const win = Window.get("onboarding");
+	if (!win) {
+		return;
+	}
+	const primary = displays().find((d) => d.primary) ?? displays()[0];
+	if (compact) {
+		win.setBounds(computeCompactOnboardingBounds(primary?.visibleBounds));
+	} else if (primary) {
+		const vb = primary.visibleBounds;
+		win.setBounds({
+			origin: {
+				x: Math.round(
+					vb.origin.x + (vb.size.width - ONBOARDING_FULL_SIZE.width) / 2,
+				),
+				y: Math.round(
+					vb.origin.y + (vb.size.height - ONBOARDING_FULL_SIZE.height) / 2,
+				),
+			},
+			size: { ...ONBOARDING_FULL_SIZE },
+		});
+	}
+}
+
+export function stopAccessibilityPolling(): void {
+	if (pollTimer !== null) {
+		clearInterval(pollTimer);
+		pollTimer = null;
+	}
+}
+
+export function startAccessibilityPolling(): void {
+	if (platform.os !== "macos" || pollTimer !== null) {
+		return;
+	}
+	pollTimer = setInterval(() => {
+		void refreshAccessibilityStatus();
+	}, ACCESSIBILITY_POLL_INTERVAL_MS);
+}
+
+export async function refreshAccessibilityStatus(): Promise<AccessibilityStatus> {
+	const status =
+		platform.os === "macos" ? await getAccessibilityStatus() : "notNeeded";
+	accessibilityStatus.set(status);
+
+	if (status === "granted") {
+		stopAccessibilityPolling();
+		pasteFallbackNotice.set(null);
+		if (!everGrantedAccessibility()) {
+			everGrantedAccessibility.set(true);
+			void writeOnboardingState({ ...storedState, everGranted: true });
+		}
+		if (onboardingOpen() && onboardingStep() === "accessibility") {
+			if (onboardingTrigger() === "first-launch") {
+				batch(() => {
+					onboardingCompact.set(false);
+					onboardingStep.set("shortcut");
+				});
+				applyOnboardingWindowLayout(false);
+			} else {
+				batch(() => {
+					onboardingCompact.set(false);
+					onboardingOpen.set(false);
+				});
+			}
+		}
+	} else if (status === "denied") {
+		startAccessibilityPolling();
+	} else {
+		stopAccessibilityPolling();
+	}
+
+	return status;
+}
+
+export async function initPermissions(): Promise<void> {
+	if (initialized) {
+		await refreshAccessibilityStatus();
+		return;
+	}
+	initialized = true;
+	const loaded = await readOnboardingState();
+	storedState = loaded;
+	everGrantedAccessibility.set(loaded.everGranted);
+
+	const status = await refreshAccessibilityStatus();
+	if (platform.os === "macos" && status === "denied" && !loaded.completed) {
+		openOnboarding("first-launch", false);
+	}
+}
+
+export function openOnboarding(
+	trigger: OnboardingTrigger = "settings",
+	compact = false,
+): void {
+	batch(() => {
+		onboardingTrigger.set(trigger);
+		onboardingStep.set("accessibility");
+		onboardingCompact.set(compact);
+		onboardingOpen.set(true);
+		tccCommandCopied.set(false);
+	});
+	void refreshAccessibilityStatus().then((status) => {
+		if (status === "denied") {
+			startAccessibilityPolling();
+		}
+	});
+	applyOnboardingWindowLayout(compact);
+	if (isAvailable) {
+		Window.get("onboarding")?.focus();
+	}
+}
+
+export function closeOnboarding(): void {
+	batch(() => {
+		onboardingOpen.set(false);
+		onboardingCompact.set(false);
+	});
+}
+
+export function skipOnboarding(): void {
+	promptedOnPaste = false;
+	closeOnboarding();
+	void writeOnboardingState({ ...storedState, completed: true });
+}
+
+export function completeOnboarding(): void {
+	closeOnboarding();
+	void writeOnboardingState({ ...storedState, completed: true });
+}
+
+export function openSystemAccessibilityAndCompact(): void {
+	openAccessibilitySettings();
+	if (!onboardingOpen()) {
+		openOnboarding("settings", true);
+		return;
+	}
+	onboardingCompact.set(true);
+	applyOnboardingWindowLayout(true);
+	startAccessibilityPolling();
+}
+
+export function expandOnboarding(): void {
+	onboardingCompact.set(false);
+	applyOnboardingWindowLayout(false);
+}
+
+export function triggerAppIconDrag(): void {
+	beginAppIconDrag();
+}
+
+export function clearPasteFallbackNotice(): void {
+	pasteFallbackNotice.set(null);
+}
+
+export async function handleCopiedOnlyPaste(): Promise<void> {
+	const status = await refreshAccessibilityStatus();
+	if (platform.os === "macos" && status === "denied") {
+		pasteFallbackNotice.set("已复制到剪贴板，请按 ⌘V 粘贴（未授权辅助功能）");
+		if (!promptedOnPaste) {
+			promptedOnPaste = true;
+			openOnboarding("paste-fallback", true);
+		}
+		return;
+	}
+	pasteFallbackNotice.set("已复制到剪贴板，请手动粘贴");
+}
+
+export async function copyTccResetCommand(): Promise<void> {
+	try {
+		await Clipboard.writeText(TCC_RESET_COMMAND);
+		tccCommandCopied.set(true);
+	} catch {
+		// Ignore clipboard errors in restricted test environments.
+	}
+}
+
+export function cleanupPermissions(): void {
+	stopAccessibilityPolling();
+	initialized = false;
+	promptedOnPaste = false;
+}

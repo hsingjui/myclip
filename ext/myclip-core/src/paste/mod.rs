@@ -594,6 +594,31 @@ impl Paste {
         default_backend().accessibility_status()
     }
 
+    /// Opens the macOS System Settings Privacy & Security -> Accessibility pane.
+    /// No-op on non-macOS platforms.
+    pub fn open_accessibility_settings() -> Result<(), JsError> {
+        #[cfg(target_os = "macos")]
+        {
+            macos::open_accessibility_settings().map_err(JsError::from)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok(())
+        }
+    }
+
+    /// Initiates a native macOS `NSDraggingSource` file-URL drag of `MyClip.app`
+    /// from the current window so the user can drop it directly into System Settings
+    /// -> Privacy & Security -> Accessibility. Always dispatches onto the main queue
+    /// because NSH JS `onPressDown` callbacks run on a background thread.
+    /// No-op on non-macOS platforms.
+    pub fn begin_app_icon_drag() {
+        #[cfg(target_os = "macos")]
+        {
+            macos::begin_app_icon_drag();
+        }
+    }
+
     /// Captures the frontmost application, mouse cursor position, and focused text caret
     /// rectangle (if available) in NSH screen coordinates before showing the picker window.
     pub fn capture_target() -> crate::platform::CaptureTarget {

@@ -11,6 +11,14 @@ import {
 	togglePicker,
 } from "./src/core/clipboard";
 import {
+	cleanupPermissions,
+	closeOnboarding,
+	initPermissions,
+	ONBOARDING_FULL_SIZE,
+	onboardingCompact,
+	onboardingOpen,
+} from "./src/core/permissions";
+import {
 	bindQuickMenuShortcutHandler,
 	initSettings,
 	settingsValues,
@@ -18,6 +26,7 @@ import {
 } from "./src/core/settings";
 import { setupTray } from "./src/core/tray";
 import { ClipboardView } from "./src/ui/ClipboardView";
+import { OnboardingView } from "./src/ui/OnboardingView";
 import { SettingsView } from "./src/ui/SettingsView";
 
 function App() {
@@ -44,8 +53,10 @@ function App() {
 	}
 
 	const stopStoreListener = subscribePickerStoreChanges();
+	void initPermissions();
 	cleanup(() => {
 		stopStoreListener();
+		cleanupPermissions();
 	});
 
 	void fetchPickerPage("first");
@@ -88,6 +99,22 @@ function App() {
 				resizable
 			>
 				{SettingsView}
+			</Window>
+			<Window
+				id="onboarding"
+				open={onboardingOpen()}
+				onOpenChange={(event) => {
+					if (!event.open) {
+						closeOnboarding();
+					}
+				}}
+				title="MyClip"
+				level={onboardingCompact() ? "floating" : "normal"}
+				defaultSize={ONBOARDING_FULL_SIZE}
+				defaultPosition="center"
+				resizable={false}
+			>
+				{OnboardingView}
 			</Window>
 		</>
 	);

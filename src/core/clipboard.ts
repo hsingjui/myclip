@@ -7,6 +7,7 @@ import {
 	copyClip as nativeCopyClip,
 	pasteClip as nativePasteClip,
 } from "./paste";
+import { clearPasteFallbackNotice, handleCopiedOnlyPaste } from "./permissions";
 import {
 	computePickerPosition,
 	computePickerPositionFromTray,
@@ -386,7 +387,12 @@ export async function pasteClip(
 	lastPickerAction.set({ type: "paste", id: item.id, plain });
 	hidePicker();
 	try {
-		await nativePasteClip(item.id, { plain, restoreFocus });
+		const outcome = await nativePasteClip(item.id, { plain, restoreFocus });
+		if (outcome === "copiedOnly") {
+			handleCopiedOnlyPaste();
+		} else {
+			clearPasteFallbackNotice();
+		}
 	} catch {
 		try {
 			await Clipboard.writeText(item.preview);

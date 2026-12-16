@@ -66,6 +66,8 @@ mod tests {
             "copy",
             "checkFiles",
             "accessibility",
+            "openAccessibilitySettings",
+            "beginAppIconDrag",
         ] {
             assert!(
                 methods.contains(&expected),

@@ -1,5 +1,9 @@
 import { describe, expect, open, test } from "nsh/test";
 import {
+	computeCompactOnboardingBounds,
+	parseOnboardingState,
+} from "./src/core/permissions";
+import {
 	CARET_VERTICAL_GAP,
 	CURSOR_OFFSET,
 	computePickerPosition,
@@ -423,5 +427,178 @@ describe("picker window & interactions", () => {
 		await app.keyboard.press("enter");
 		expect(app.window("picker").state()?.visible).toBe(false);
 		expect(stub.pasteCalls).toHaveLength(5);
+	});
+});
+
+describe("macOS Accessibility onboarding & permissions", () => {
+	test("parses onboarding state safely and computes compact floating bounds", () => {
+		expect(parseOnboardingState(null)).toEqual({
+			completed: false,
+			everGranted: false,
+		});
+		expect(parseOnboardingState("not-json")).toEqual({
+			completed: false,
+			everGranted: false,
+		});
+		expect(
+			parseOnboardingState(
+				JSON.stringify({ completed: true, everGranted: true, extra: 1 }),
+			),
+		).toEqual({
+			completed: true,
+			everGranted: true,
+		});
+
+		const bounds = computeCompactOnboardingBounds(
+			PRIMARY_DISPLAY.visibleBounds,
+		);
+		expect(bounds.size).toEqual({ width: 244, height: 276 });
+		expect(bounds.origin.x).toBe(1440 - 244 - 24);
+		expect(bounds.origin.y).toBeGreaterThanOrEqual(25);
+	});
+
+	test("opens onboarding on unauthorized macOS first launch, shrinks on Open Settings, polls AXIsProcessTrusted, and advances to shortcut step", async () => {
+		let accessState: "denied" | "granted" = "denied";
+		let openSettingsCalls = 0;
+		let dragCalls = 0;
+
+		const stub = createStoreStub(makeSampleClips());
+		const modules = {
+			"myclip-core": {
+				...stub.modules["myclip-core"],
+				"Paste.accessibility": () => accessState,
+				"Paste.openAccessibilitySettings": () => {
+					openSettingsCalls += 1;
+				},
+				"Paste.beginAppIconDrag": () => {
+					dragCalls += 1;
+				},
+			},
+		};
+
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			modules,
+			clock: {},
+		});
+
+		await app.waitFor("id:onboarding-accessibility-view");
+		const onboardingWin = app.window("onboarding");
+		expect(onboardingWin.state()?.visible).toBe(true);
+		expect(app.shows("id:onboarding-accessibility-view")).toBe(true);
+		expect(app.texts()).toContain("授权辅助功能");
+		expect(app.texts()).toContain("未授权");
+
+		// Clicking "打开系统设置" opens Accessibility settings and switches to compact floating mode.
+		await app.press("id:onboarding-open-settings");
+		expect(openSettingsCalls).toBe(1);
+		expect(app.shows("id:onboarding-compact-view")).toBe(true);
+		expect(app.texts()).toContain("拖入辅助功能列表");
+
+		// Pressing down on the draggable app icon invokes native beginAppIconDrag.
+		await app.press("id:onboarding-drag-icon");
+		expect(dragCalls).toBe(1);
+
+		// Grant Accessibility and advance the 1s polling timer -> automatically advances to shortcut step.
+		accessState = "granted";
+		await app.clock?.runFor(1100);
+		expect(app.shows("id:onboarding-shortcut-view")).toBe(true);
+		expect(app.texts()).toContain("设置唤起快捷键");
+
+		await app.press("id:onboarding-finish");
+		expect(onboardingWin.state()).toBeNull();
+	});
+
+	test("shows copiedOnly guidance and prompts compact onboarding when unauthorized paste falls back", async () => {
+		let accessState: "denied" | "granted" = "denied";
+		const stub = createStoreStub(makeSampleClips());
+		const modules = {
+			"myclip-core": {
+				...stub.modules["myclip-core"],
+				"Paste.accessibility": () => accessState,
+				"Paste.openAccessibilitySettings": () => {},
+				"Paste.beginAppIconDrag": () => {},
+				"Paste.paste": () => "copiedOnly",
+			},
+		};
+
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			modules,
+			clock: {},
+		});
+
+		// Skip initial onboarding.
+		await app.waitFor("id:onboarding-accessibility-view");
+		const onboardingWin = app.window("onboarding");
+		expect(onboardingWin.state()?.visible).toBe(true);
+		await app.press("id:onboarding-skip");
+		expect(onboardingWin.state()).toBeNull();
+
+		// Summon picker -> shows unauthorized indicator -> paste returns copiedOnly -> re-opens compact floating prompt.
+		await app.reopen();
+		expect(app.shows("id:picker-accessibility-notice")).toBe(true);
+		await app.keyboard.press("enter");
+		expect(app.window("picker").state()?.visible).toBe(false);
+		expect(app.window("onboarding").state()?.visible).toBe(true);
+		expect(app.shows("id:onboarding-compact-view")).toBe(true);
+
+		// Re-open picker while still unauthorized -> shows copiedOnly hint ("已复制，按 ⌘V").
+		await app.reopen();
+		expect(app.texts()).toContain("已复制，按 ⌘V");
+
+		// Grant permission -> polling closes the compact prompt and clears notice.
+		accessState = "granted";
+		await app.clock?.runFor(1100);
+		expect(app.window("onboarding").state()).toBeNull();
+		expect(app.shows("id:picker-accessibility-notice")).toBe(false);
+	});
+
+	test("wires Settings > 权限 with live Accessibility status, drag icon, and open system settings", async () => {
+		let accessState: "denied" | "granted" = "denied";
+		let openSettingsCalls = 0;
+		let dragCalls = 0;
+
+		const stub = createStoreStub(makeSampleClips());
+		const modules = {
+			"myclip-core": {
+				...stub.modules["myclip-core"],
+				"Paste.accessibility": () => accessState,
+				"Paste.openAccessibilitySettings": () => {
+					openSettingsCalls += 1;
+				},
+				"Paste.beginAppIconDrag": () => {
+					dragCalls += 1;
+				},
+			},
+		};
+
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			modules,
+			clock: {},
+		});
+
+		await app.waitFor("id:onboarding-accessibility-view");
+		await app.press("id:onboarding-skip");
+		await app.reopen();
+		await app.press("id:footer-settings");
+
+		const settingsWin = app.window("settings");
+		expect(settingsWin.state()?.visible).toBe(true);
+		await app.press("label:权限");
+		expect(app.shows("id:settings-accessibility-status")).toBe(true);
+		expect(app.texts()).toContain("未授权");
+
+		await app.press("id:settings-drag-icon");
+		expect(dragCalls).toBe(1);
+
+		await app.press("label:打开系统设置");
+		expect(openSettingsCalls).toBe(1);
+
+		// Polling updates Settings > 权限 status immediately when granted.
+		accessState = "granted";
+		await app.clock?.runFor(1100);
+		expect(app.texts()).toContain("已授权");
 	});
 });

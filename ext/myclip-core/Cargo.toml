@@ -16,23 +16,37 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt", "sync"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
-    "NSPasteboard",
-    "NSPasteboardItem",
-    "NSRunningApplication",
-    "NSWorkspace",
+	"NSApplication",
+	"NSDragging",
+	"NSDraggingItem",
+	"NSDraggingSession",
+	"NSEvent",
+	"NSGraphicsContext",
+	"NSImage",
+	"NSPasteboard",
+	"NSPasteboardItem",
+	"NSResponder",
+	"NSRunningApplication",
+	"NSView",
+	"NSWindow",
+	"NSWorkspace",
 ] }
 objc2-core-graphics = { version = "0.3", features = [
-    "CGEvent",
-    "CGEventSource",
-    "CGEventTypes",
+	"CGEvent",
+	"CGEventSource",
+	"CGEventTypes",
 ] }
 objc2-foundation = { version = "0.3", features = [
-    "NSArray",
-    "NSData",
-    "NSString",
-    "NSURL",
+	"NSArray",
+	"NSBundle",
+	"NSData",
+	"NSGeometry",
+	"NSObject",
+	"NSString",
+	"NSURL",
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

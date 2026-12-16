@@ -1,5 +1,14 @@
-import { Text, token, View } from "nsh";
+import { Image, Text, token, View } from "nsh";
 import { Button, NumberInput, Select, Slider, Switch } from "nsh/base";
+import appIcon from "../../assets/icon.svg";
+import {
+	accessibilityStatus,
+	accessibilityStatusLabel,
+	copyTccResetCommand,
+	stalePermissionHintVisible,
+	tccCommandCopied,
+	triggerAppIconDrag,
+} from "../core/permissions";
 import type {
 	SelectOption,
 	SettingRowDef,
@@ -271,16 +280,92 @@ function SettingClearHistory() {
 	);
 }
 
+function isAccessibilityStatusGranted() {
+	return accessibilityStatus() === "granted";
+}
+
+function isAccessibilityStatusDenied() {
+	return accessibilityStatus() === "denied";
+}
+
+function SettingAccessibilityStatus() {
+	return (
+		<View class="flex-row items-center gap-2">
+			<If when={stalePermissionHintVisible()}>
+				<Button
+					testID="settings-copy-tcc"
+					accessibilityLabel="复制重置命令"
+					onPress={() => {
+						void copyTccResetCommand();
+					}}
+					class="h-8 items-center justify-center rounded-[8px] border border-border bg-card px-3 transition-colors duration-150 hover:bg-secondary/60"
+				>
+					<Text class="-translate-y-[0.5px] text-[12px] leading-4 font-medium text-foreground">
+						{tccCommandCopied() ? "已复制重置命令" : "复制重置命令"}
+					</Text>
+				</Button>
+			</If>
+			<View
+				testID="settings-accessibility-status"
+				class="h-8 flex-row items-center gap-2 rounded-[8px] border border-border bg-card px-3"
+			>
+				<View
+					class="h-2 w-2 rounded-full"
+					classList={{
+						"bg-[#2f8f5b]": isAccessibilityStatusGranted(),
+						"bg-primary": isAccessibilityStatusDenied(),
+						"bg-muted-foreground":
+							!isAccessibilityStatusGranted() && !isAccessibilityStatusDenied(),
+					}}
+				/>
+				<Text
+					class="-translate-y-[0.5px] text-[14px] leading-5 font-medium"
+					classList={{
+						"text-foreground":
+							isAccessibilityStatusGranted() || isAccessibilityStatusDenied(),
+						"text-muted-foreground":
+							!isAccessibilityStatusGranted() && !isAccessibilityStatusDenied(),
+					}}
+				>
+					{accessibilityStatusLabel()}
+				</Text>
+			</View>
+		</View>
+	);
+}
+
+function SettingAccessibilityDrag() {
+	return (
+		<Button
+			testID="settings-drag-icon"
+			accessibilityLabel="按住图标拖入辅助功能列表"
+			onPressDown={() => triggerAppIconDrag()}
+			class="h-9 flex-row items-center gap-2 rounded-[8px] border border-border bg-card px-3 transition-colors duration-150 hover:bg-secondary/60 active:opacity-80"
+		>
+			<Image src={appIcon} style={{ width: 20, height: 20, borderRadius: 4 }} />
+			<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-medium text-foreground">
+				按住拖入列表
+			</Text>
+		</Button>
+	);
+}
+
 function hasSettingKey(
 	row: SettingRowDef,
 ): row is Exclude<
 	SettingRowDef,
-	{ kind: "action" } | { kind: "usage" } | { kind: "clear-history" }
+	| { kind: "action" }
+	| { kind: "usage" }
+	| { kind: "clear-history" }
+	| { kind: "accessibility-status" }
+	| { kind: "accessibility-drag" }
 > {
 	return (
 		row.kind !== "action" &&
 		row.kind !== "usage" &&
-		row.kind !== "clear-history"
+		row.kind !== "clear-history" &&
+		row.kind !== "accessibility-status" &&
+		row.kind !== "accessibility-drag"
 	);
 }
 
@@ -361,6 +446,10 @@ export function SettingRow(props: { row: SettingRowDef }) {
 			)}
 
 			{row.kind === "clear-history" && <SettingClearHistory />}
+
+			{row.kind === "accessibility-status" && <SettingAccessibilityStatus />}
+
+			{row.kind === "accessibility-drag" && <SettingAccessibilityDrag />}
 
 			{row.kind === "action" && (
 				<Button

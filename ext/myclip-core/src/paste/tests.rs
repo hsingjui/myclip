@@ -647,6 +647,22 @@ fn macos_nspasteboard_roundtrip_all_formats_with_self_write_marker() {
     assert!(!restore_focus_to_pid(None, FOCUS_RESTORE_TIMEOUT).unwrap());
     assert!(!restore_focus_to_pid(Some(std::process::id() as i32), FOCUS_RESTORE_TIMEOUT).unwrap());
 
+    // Verify `.app` bundle path resolution for packaged executables vs non-bundle paths.
+    use super::macos::{resolve_app_bundle_path, resolve_current_app_bundle_path};
+    assert_eq!(
+        resolve_app_bundle_path(Path::new("/Applications/MyClip.app/Contents/MacOS/MyClip")),
+        Some(Path::new("/Applications/MyClip.app").to_path_buf())
+    );
+    assert_eq!(
+        resolve_app_bundle_path(Path::new("/Applications/MyClip.app")),
+        Some(Path::new("/Applications/MyClip.app").to_path_buf())
+    );
+    assert_eq!(
+        resolve_app_bundle_path(Path::new("/usr/local/bin/myclip")),
+        None
+    );
+    let _ = resolve_current_app_bundle_path();
+
     // Silence unused helper warnings from store imports on non-macos vs macos.
     let _ = hash_text("x");
     let _ = hash_image(&[1, 2, 3]);

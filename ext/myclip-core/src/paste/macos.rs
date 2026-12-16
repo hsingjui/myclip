@@ -1,29 +1,49 @@
 //! macOS paste-back implementation: `NSPasteboard` multi-format write with self-write
 //! marker, `AXIsProcessTrusted` Accessibility detection, `NSRunningApplication` focus
-//! restoration (<= 300 ms), and `CGEvent` Cmd+V synthesis.
+//! restoration (<= 300 ms), `CGEvent` Cmd+V synthesis, System Settings Accessibility
+//! deep link, and `NSDraggingSource` `.app` icon drag-out (dispatched onto main queue).
 
 use std::{
+    cell::RefCell,
     ffi::c_void,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
 
-use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
+use dispatch2::DispatchQueue;
+use objc2::{
+    AnyThread, MainThreadOnly, define_class, msg_send,
+    rc::{Retained, autoreleasepool},
+    runtime::ProtocolObject,
+};
 use objc2_app_kit::{
-    NSApplicationActivationOptions, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL,
-    NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeString,
-    NSRunningApplication, NSWorkspace,
+    NSApplication, NSApplicationActivationOptions, NSDragOperation, NSDraggingContext,
+    NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventModifierFlags,
+    NSEventType, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeHTML,
+    NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeString, NSRunningApplication,
+    NSWindow, NSWorkspace,
 };
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
-use objc2_foundation::{NSArray, NSData, NSString, NSURL};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSBundle, NSData, NSObject, NSObjectProtocol, NSPoint, NSRect,
+    NSSize, NSString, NSURL,
+};
 
 use crate::capture::SELF_WRITE_FORMAT;
 
 use super::{
     AccessibilityStatus, ClipboardWritePayload, PasteBackend, PasteError, last_target_pid,
 };
+
+/// Deep-link URL for macOS System Settings -> Privacy & Security -> Accessibility.
+pub const ACCESSIBILITY_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
+/// Drag preview icon dimension in points.
+const DRAG_ICON_SIZE: f64 = 64.0;
 
 /// macOS virtual keycode for `V` (`kVK_ANSI_V`).
 const KVK_ANSI_V: u16 = 9;
@@ -263,4 +283,193 @@ pub(crate) fn write_payload_to_pasteboard(
 fn bytes_to_nsdata(bytes: &[u8]) -> objc2::rc::Retained<NSData> {
     // SAFETY: `bytes.as_ptr()` is valid for `bytes.len()` bytes; `dataWithBytes:length:` copies.
     unsafe { NSData::dataWithBytes_length(bytes.as_ptr().cast::<c_void>(), bytes.len()) }
+}
+
+/// Opens macOS System Settings -> Privacy & Security -> Accessibility.
+pub fn open_accessibility_settings() -> Result<(), PasteError> {
+    autoreleasepool(|_| {
+        let url_str = NSString::from_str(ACCESSIBILITY_SETTINGS_URL);
+        let url = NSURL::URLWithString(&url_str).ok_or_else(|| {
+            PasteError::Platform("failed to construct Accessibility Settings URL".into())
+        })?;
+        let workspace = NSWorkspace::sharedWorkspace();
+        if workspace.openURL(&url) {
+            Ok(())
+        } else {
+            Err(PasteError::Platform(
+                "NSWorkspace::openURL failed for Accessibility Settings".into(),
+            ))
+        }
+    })
+}
+
+/// Walks `path` and its ancestors to find the enclosing `.app` bundle directory, if any.
+pub fn resolve_app_bundle_path(path: &Path) -> Option<PathBuf> {
+    for ancestor in path.ancestors() {
+        if let Some(ext) = ancestor.extension().and_then(|e| e.to_str())
+            && ext.eq_ignore_ascii_case("app")
+        {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Resolves the running `.app` bundle path (falling back to the main bundle path in dev).
+pub fn resolve_current_app_bundle_path() -> Option<PathBuf> {
+    autoreleasepool(|_| {
+        let main_bundle_path = PathBuf::from(NSBundle::mainBundle().bundlePath().to_string());
+        if let Some(app_path) = resolve_app_bundle_path(&main_bundle_path) {
+            return Some(app_path);
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(app_path) = resolve_app_bundle_path(&exe)
+        {
+            return Some(app_path);
+        }
+        if main_bundle_path.exists() {
+            Some(main_bundle_path)
+        } else {
+            None
+        }
+    })
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MyClipAppIconDraggingSource"]
+    struct AppIconDraggingSource;
+
+    unsafe impl NSObjectProtocol for AppIconDraggingSource {}
+
+    unsafe impl NSDraggingSource for AppIconDraggingSource {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn dragging_session_source_operation_mask(
+            &self,
+            _session: &NSDraggingSession,
+            _context: NSDraggingContext,
+        ) -> NSDragOperation {
+            NSDragOperation::Copy | NSDragOperation::Link | NSDragOperation::Generic
+        }
+    }
+);
+
+impl AppIconDraggingSource {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>();
+        // SAFETY: `AppIconDraggingSource` inherits directly from `NSObject` with no ivars.
+        unsafe { msg_send![this, init] }
+    }
+}
+
+thread_local! {
+    /// Retains the active `NSDraggingSource` on the main thread across the drag session.
+    static ACTIVE_DRAG_SOURCE: RefCell<Option<Retained<AppIconDraggingSource>>> =
+        const { RefCell::new(None) };
+}
+
+/// Starts an AppKit `NSDraggingSource` file-URL drag of the running `.app` bundle.
+///
+/// Per Stage 0 V5, NSH JS `onPressDown` callbacks run on a background thread, so all
+/// AppKit calls are dispatched asynchronously onto the main queue.
+pub fn begin_app_icon_drag() {
+    DispatchQueue::main().exec_async(|| {
+        autoreleasepool(|_| {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            let _ = start_app_icon_drag_on_main_thread(mtm);
+        });
+    });
+}
+
+fn find_drag_window(
+    app: &NSApplication,
+    current_event: Option<&NSEvent>,
+) -> Option<Retained<NSWindow>> {
+    if let Some(ev) = current_event {
+        let mtm = MainThreadMarker::new()?;
+        if let Some(win) = ev.window(mtm) {
+            return Some(win);
+        }
+    }
+    if let Some(win) = app.keyWindow() {
+        return Some(win);
+    }
+    if let Some(win) = app.mainWindow() {
+        return Some(win);
+    }
+    app.windows().iter().find(|win| win.isVisible())
+}
+
+fn start_app_icon_drag_on_main_thread(mtm: MainThreadMarker) -> Option<()> {
+    let bundle_path = resolve_current_app_bundle_path()?;
+    let path_str = bundle_path.to_str()?;
+    let ns_path = NSString::from_str(path_str);
+    let bundle_url = NSURL::fileURLWithPath(&ns_path);
+
+    let app = NSApplication::sharedApplication(mtm);
+    let current_event = app.currentEvent();
+    let window = find_drag_window(&app, current_event.as_deref())?;
+    let content_view = window.contentView()?;
+
+    let event = match current_event {
+        Some(ev)
+            if matches!(
+                ev.r#type(),
+                NSEventType::LeftMouseDown | NSEventType::LeftMouseDragged
+            ) =>
+        {
+            ev
+        }
+        _ => {
+            let screen_pt = NSEvent::mouseLocation();
+            let win_pt = window.convertPointFromScreen(screen_pt);
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                NSEventType::LeftMouseDown,
+                win_pt,
+                NSEventModifierFlags::empty(),
+                0.0,
+                window.windowNumber(),
+                None,
+                0,
+                1,
+                1.0,
+            )?
+        }
+    };
+
+    let view_pt = content_view.convertPoint_fromView(event.locationInWindow(), None);
+    let frame = NSRect::new(
+        NSPoint::new(
+            view_pt.x - DRAG_ICON_SIZE / 2.0,
+            view_pt.y - DRAG_ICON_SIZE / 2.0,
+        ),
+        NSSize::new(DRAG_ICON_SIZE, DRAG_ICON_SIZE),
+    );
+
+    let icon = NSWorkspace::sharedWorkspace().iconForFile(&ns_path);
+    icon.setSize(NSSize::new(DRAG_ICON_SIZE, DRAG_ICON_SIZE));
+
+    let dragging_item = NSDraggingItem::initWithPasteboardWriter(
+        NSDraggingItem::alloc(),
+        ProtocolObject::from_ref(&*bundle_url),
+    );
+    // SAFETY: `icon` is a valid `NSImage` (`AnyObject`) passed as the dragging image contents.
+    unsafe {
+        dragging_item.setDraggingFrame_contents(frame, Some(&*icon));
+    }
+
+    let items = NSArray::from_retained_slice(&[dragging_item]);
+    let source = AppIconDraggingSource::new(mtm);
+    let _session = content_view.beginDraggingSessionWithItems_event_source(
+        &items,
+        &event,
+        ProtocolObject::from_ref(&*source),
+    );
+    ACTIVE_DRAG_SOURCE.with(|slot| {
+        *slot.borrow_mut() = Some(source);
+    });
+    Some(())
 }

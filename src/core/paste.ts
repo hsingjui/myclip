@@ -76,6 +76,30 @@ export function checkClipFiles(
 	return Paste.checkFiles(ids);
 }
 
-export function getAccessibilityStatus(): AccessibilityStatus {
-	return Paste.accessibility();
+export async function getAccessibilityStatus(): Promise<AccessibilityStatus> {
+	try {
+		const status = await Promise.resolve(Paste.accessibility());
+		if (status === "granted" || status === "denied" || status === "notNeeded") {
+			return status;
+		}
+	} catch {
+		// Fall through when native Paste module is unavailable in tests.
+	}
+	return "notNeeded";
+}
+
+export function openAccessibilitySettings(): void {
+	try {
+		Paste.openAccessibilitySettings();
+	} catch {
+		// Ignore when native Paste module is unavailable.
+	}
+}
+
+export function beginAppIconDrag(): void {
+	try {
+		Paste.beginAppIconDrag();
+	} catch {
+		// Ignore when native Paste module is unavailable.
+	}
 }
