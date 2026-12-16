@@ -1,0 +1,16 @@
+{
+	"name": "myclip",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"lint": "oxlint . --deny-warnings",
+		"format": "oxfmt --write .",
+		"format:check": "oxfmt --check .",
+		"check": "pnpm format:check && pnpm lint && nsh check",
+		"hooks:install": "git config --local core.hooksPath .githooks"
+	},
+	"devDependencies": {
+		"oxfmt": "^0.80.0",
+		"oxlint": "^1.95.0"
+	}
+}

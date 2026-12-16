@@ -1,0 +1,11 @@
+{
+	"name": "MyClip",
+	"id": "com.example.myclip",
+	"version": "1.0.0",
+	"build": 1,
+	"dependencies": {
+		"myclip-core": {
+			"path": "ext/myclip-core"
+		}
+	}
+}

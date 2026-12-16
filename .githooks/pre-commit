@@ -1,0 +1,9 @@
+#!/bin/sh
+
+set -eu
+
+printf '[pre-commit] Checking formatting, lint and types...\n'
+pnpm check
+
+printf '[pre-commit] Checking Rust formatting...\n'
+cargo fmt --manifest-path ext/myclip-core/Cargo.toml --all --check

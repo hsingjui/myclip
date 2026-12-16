@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "myclip-core",
+      "version": "0.1.0",
+      "path": "ext/myclip-core",
+      "module": "myclip-core"
+    }
+  ]
+}
