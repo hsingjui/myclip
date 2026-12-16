@@ -215,6 +215,18 @@ impl StoreEngine {
             .await
     }
 
+    /// Blocking variant of [`Self::upsert_clip`] for dedicated OS threads (e.g. clipboard watcher).
+    pub fn upsert_clip_blocking(&self, clip: NewClip) -> Result<UpsertOutcome, StoreError> {
+        let tx = self.write_tx.as_ref().ok_or(StoreError::Closed)?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(WriteCmd::UpsertBlocking {
+            clip,
+            reply: reply_tx,
+        })
+        .map_err(|_| StoreError::Closed)?;
+        reply_rx.recv().map_err(|_| StoreError::Closed)?
+    }
+
     /// Removes a single clip, cascades related rows, and deletes unreferenced blobs/thumbs.
     pub async fn remove(&self, id: i64) -> Result<(), StoreError> {
         self.send_write(|reply| WriteCmd::Remove { id, reply })
@@ -318,6 +330,10 @@ enum WriteCmd {
         clip: NewClip,
         reply: oneshot::Sender<Result<UpsertOutcome, StoreError>>,
     },
+    UpsertBlocking {
+        clip: NewClip,
+        reply: mpsc::Sender<Result<UpsertOutcome, StoreError>>,
+    },
     Remove {
         id: i64,
         reply: oneshot::Sender<Result<(), StoreError>>,
@@ -382,6 +398,23 @@ fn run_writer(
     while let Ok(cmd) = rx.recv() {
         match cmd {
             WriteCmd::Upsert { clip, reply } => {
+                let current_limits = limits.lock().map(|guard| guard.clone()).unwrap_or_default();
+                let res = exec_upsert(
+                    &mut conn,
+                    &data_dir,
+                    paused.load(Ordering::SeqCst),
+                    &current_limits,
+                    clip,
+                );
+                if let Ok(UpsertOutcome::Inserted(id) | UpsertOutcome::Deduplicated(id)) = &res {
+                    let _ = changes.send(StoreChangeEvent {
+                        reason: StoreChangeReason::Upsert,
+                        clip_id: Some(*id),
+                    });
+                }
+                let _ = reply.send(res);
+            }
+            WriteCmd::UpsertBlocking { clip, reply } => {
                 let current_limits = limits.lock().map(|guard| guard.clone()).unwrap_or_default();
                 let res = exec_upsert(
                     &mut conn,

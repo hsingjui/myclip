@@ -37,14 +37,18 @@ fn resolve_data_dir() -> PathBuf {
     std::env::temp_dir().join("myclip")
 }
 
-/// Returns the process-wide [`StoreEngine`], initializing it lazily on first access.
+/// Returns the process-wide [`StoreEngine`], initializing it lazily on first access
+/// and starting the background clipboard capture service.
 pub fn global_store() -> Result<Arc<StoreEngine>, StoreError> {
     match GLOBAL_STORE.get_or_init(|| {
         StoreEngine::open(resolve_data_dir())
             .map(Arc::new)
             .map_err(|err| err.to_string())
     }) {
-        Ok(engine) => Ok(Arc::clone(engine)),
+        Ok(engine) => {
+            crate::capture::ensure_global_capture(Arc::clone(engine));
+            Ok(Arc::clone(engine))
+        }
         Err(msg) => Err(StoreError::InvalidData(msg.clone())),
     }
 }

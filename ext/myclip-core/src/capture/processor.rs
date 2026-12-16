@@ -1,0 +1,520 @@
+//! Pure clipboard capture pipeline: filtering, kind classification, hashing,
+//! thumbnail generation, and persistence into [`StoreEngine`].
+
+use std::{
+    fs,
+    io::Cursor,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use clipboard_rs::{Clipboard, ClipboardContext, ContentFormat, common::RustImage};
+use image::{GenericImageView, ImageFormat};
+
+use crate::store::{
+    ClipKind, NewClip, NewClipFile, NewClipFormat, UpsertOutcome,
+    db::{StoreEngine, StoreError},
+    types::{
+        hash_files, hash_image, hash_rich, hash_text, make_files_preview, make_text_preview,
+        sha256_hex,
+    },
+};
+
+/// Custom clipboard format attached when MyClip itself writes to the clipboard,
+/// so the capture watcher skips self-writes and avoids feedback loops.
+pub const SELF_WRITE_FORMAT: &str = "com.example.myclip.self-write";
+
+/// Maximum width/height in pixels for generated PNG thumbnails under `thumbs/`.
+pub const THUMBNAIL_MAX_EDGE: u32 = 256;
+
+/// Clipboard format names indicating concealed, transient, or password-manager content.
+pub const SKIP_FORMATS: &[&str] = &[
+    SELF_WRITE_FORMAT,
+    "org.nspasteboard.ConcealedType",
+    "org.nspasteboard.TransientType",
+    "ExcludeClipboardContentFromMonitorProcessing",
+];
+
+/// Outcome of attempting to capture the current clipboard contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureOutcome {
+    /// A new clip was inserted into the store.
+    Inserted(i64),
+    /// An existing duplicate clip was bumped to the top of history.
+    Deduplicated(i64),
+    /// Recording is paused; clipboard was not read or stored.
+    SkippedPaused,
+    /// Clipboard carried a self-write or concealed/transient marker format.
+    SkippedMarker,
+    /// Clipboard contained no supported non-empty content.
+    SkippedEmpty,
+    /// Image exceeded `StoreLimits::max_image_bytes` (default 20 MB).
+    SkippedOversized,
+}
+
+/// Abstract clipboard reader so capture logic can be unit-tested without touching
+/// the host OS pasteboard.
+pub trait ClipboardSource: Send {
+    /// Lists currently available format identifiers on the clipboard.
+    fn available_formats(&self) -> Vec<String>;
+    /// Checks whether a specific format is present.
+    fn has(&self, format: ContentFormat) -> bool;
+    /// Reads raw bytes for a named format if available.
+    fn get_buffer(&self, format: &str) -> Option<Vec<u8>>;
+    /// Reads plain text if available.
+    fn get_text(&self) -> Option<String>;
+    /// Reads HTML if available.
+    fn get_html(&self) -> Option<String>;
+    /// Reads RTF if available.
+    fn get_rtf(&self) -> Option<String>;
+    /// Reads file paths if available.
+    fn get_files(&self) -> Option<Vec<String>>;
+    /// Reads image data encoded as PNG bytes if available.
+    fn get_image_png(&self) -> Option<Vec<u8>>;
+}
+
+/// Live OS clipboard adapter backed by `clipboard-rs`.
+pub struct SystemClipboard {
+    ctx: ClipboardContext,
+}
+
+impl SystemClipboard {
+    /// Creates a new live OS clipboard context.
+    pub fn new() -> Result<Self, String> {
+        ClipboardContext::new()
+            .map(|ctx| Self { ctx })
+            .map_err(|err| err.to_string())
+    }
+}
+
+impl ClipboardSource for SystemClipboard {
+    fn available_formats(&self) -> Vec<String> {
+        self.ctx.available_formats().unwrap_or_default()
+    }
+
+    fn has(&self, format: ContentFormat) -> bool {
+        self.ctx.has(format)
+    }
+
+    fn get_buffer(&self, format: &str) -> Option<Vec<u8>> {
+        self.ctx.get_buffer(format).ok()
+    }
+
+    fn get_text(&self) -> Option<String> {
+        self.ctx.get_text().ok()
+    }
+
+    fn get_html(&self) -> Option<String> {
+        self.ctx.get_html().ok()
+    }
+
+    fn get_rtf(&self) -> Option<String> {
+        self.ctx.get_rich_text().ok()
+    }
+
+    fn get_files(&self) -> Option<Vec<String>> {
+        self.ctx.get_files().ok()
+    }
+
+    fn get_image_png(&self) -> Option<Vec<u8>> {
+        // Fast path on macOS: if raw PNG bytes are already on the pasteboard,
+        // return them directly so oversized images can be rejected before decoding.
+        #[cfg(target_os = "macos")]
+        if let Ok(raw) = self.ctx.get_buffer("public.png")
+            && !raw.is_empty()
+        {
+            return Some(raw);
+        }
+
+        let img = self.ctx.get_image().ok()?;
+        let buf = img.to_png().ok()?;
+        let bytes = buf.get_bytes().to_vec();
+        if bytes.is_empty() { None } else { Some(bytes) }
+    }
+}
+
+/// Returns `true` if any format in `formats` is a self-write or concealed/transient marker.
+pub fn should_skip_formats(formats: &[String]) -> bool {
+    formats.iter().any(|fmt| {
+        SKIP_FORMATS
+            .iter()
+            .any(|skip| fmt.eq_ignore_ascii_case(skip))
+    })
+}
+
+fn has_skip_marker(source: &dyn ClipboardSource) -> bool {
+    let formats = source.available_formats();
+    if should_skip_formats(&formats) {
+        return true;
+    }
+    if formats.is_empty() {
+        return SKIP_FORMATS
+            .iter()
+            .any(|skip| source.has(ContentFormat::Other((*skip).to_owned())));
+    }
+    false
+}
+
+/// Captures the current clipboard snapshot from `source` and upserts it into `store`.
+pub fn capture_once(
+    source: &dyn ClipboardSource,
+    store: &StoreEngine,
+) -> Result<CaptureOutcome, StoreError> {
+    if store.is_paused() {
+        return Ok(CaptureOutcome::SkippedPaused);
+    }
+
+    if has_skip_marker(source) {
+        return Ok(CaptureOutcome::SkippedMarker);
+    }
+
+    // Priority: files > image > rich > text
+    if source.has(ContentFormat::Files)
+        && let Some(raw_files) = source.get_files()
+        && let Some(clip) = build_files_clip(&raw_files)
+    {
+        return upsert_and_map(store, clip, None);
+    }
+
+    if source.has(ContentFormat::Image)
+        && let Some(png_bytes) = source.get_image_png()
+        && !png_bytes.is_empty()
+    {
+        let max_image_bytes = store.limits().max_image_bytes;
+        if max_image_bytes > 0 && (png_bytes.len() as u64) > max_image_bytes {
+            return Ok(CaptureOutcome::SkippedOversized);
+        }
+        if let Some((clip, created_thumb)) = build_image_clip(png_bytes, store.data_dir())? {
+            return upsert_and_map(store, clip, created_thumb.as_deref());
+        }
+    }
+
+    let has_html = source.has(ContentFormat::Html);
+    let has_rtf = source.has(ContentFormat::Rtf);
+    if (has_html || has_rtf)
+        && let Some(clip) = build_rich_clip(source, has_html, has_rtf)
+    {
+        return upsert_and_map(store, clip, None);
+    }
+
+    if source.has(ContentFormat::Text)
+        && let Some(text) = source.get_text()
+        && let Some(clip) = build_text_clip(text)
+    {
+        return upsert_and_map(store, clip, None);
+    }
+
+    Ok(CaptureOutcome::SkippedEmpty)
+}
+
+fn upsert_and_map(
+    store: &StoreEngine,
+    clip: NewClip,
+    created_thumb: Option<&Path>,
+) -> Result<CaptureOutcome, StoreError> {
+    match store.upsert_clip_blocking(clip) {
+        Ok(UpsertOutcome::Inserted(id)) => Ok(CaptureOutcome::Inserted(id)),
+        Ok(UpsertOutcome::Deduplicated(id)) => Ok(CaptureOutcome::Deduplicated(id)),
+        Ok(UpsertOutcome::Skipped) => {
+            if let Some(path) = created_thumb {
+                let _ = fs::remove_file(path);
+            }
+            if store.is_paused() {
+                Ok(CaptureOutcome::SkippedPaused)
+            } else {
+                Ok(CaptureOutcome::SkippedOversized)
+            }
+        }
+        Err(err) => {
+            if let Some(path) = created_thumb {
+                let _ = fs::remove_file(path);
+            }
+            Err(err)
+        }
+    }
+}
+
+fn build_files_clip(raw_files: &[String]) -> Option<NewClip> {
+    let paths: Vec<String> = raw_files
+        .iter()
+        .map(|p| normalize_file_path(p))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if paths.is_empty() {
+        return None;
+    }
+
+    let files: Vec<NewClipFile> = paths
+        .iter()
+        .map(|path| inspect_file_reference(path))
+        .collect();
+
+    let hash = hash_files(&paths);
+    let preview = make_files_preview(&files);
+    let mut search_parts = Vec::with_capacity(files.len() * 2);
+    for file in &files {
+        search_parts.push(file.name.as_str());
+        search_parts.push(file.path.as_str());
+    }
+    let search_text = search_parts.join("\n");
+    let meta = serde_json::json!({ "fileCount": files.len() }).to_string();
+
+    Some(NewClip {
+        kind: ClipKind::Files,
+        hash,
+        preview,
+        search_text,
+        meta: Some(meta),
+        source_app: None,
+        timestamp_ms: None,
+        formats: Vec::new(),
+        files,
+    })
+}
+
+fn inspect_file_reference(path: &str) -> NewClipFile {
+    let p = Path::new(path);
+    let name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or(path)
+        .to_owned();
+
+    match fs::metadata(p) {
+        Ok(meta) => {
+            let is_dir = meta.is_dir();
+            let size = if is_dir {
+                None
+            } else {
+                Some(meta.len() as i64)
+            };
+            let mtime = meta.modified().ok().and_then(system_time_to_ms);
+            NewClipFile {
+                path: path.to_owned(),
+                name,
+                is_dir,
+                size,
+                mtime,
+            }
+        }
+        Err(_) => NewClipFile {
+            path: path.to_owned(),
+            name,
+            is_dir: false,
+            size: None,
+            mtime: None,
+        },
+    }
+}
+
+fn system_time_to_ms(time: SystemTime) -> Option<i64> {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as i64)
+}
+
+/// Normalizes a file URL (`file:///...`) or local path into a plain filesystem path.
+pub fn normalize_file_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("file://") {
+        let stripped = rest.strip_prefix("localhost").unwrap_or(rest);
+        percent_decode(stripped)
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn build_image_clip(
+    png_bytes: Vec<u8>,
+    data_dir: &Path,
+) -> Result<Option<(NewClip, Option<std::path::PathBuf>)>, StoreError> {
+    let Ok(decoded) = image::load_from_memory(&png_bytes) else {
+        return Ok(None);
+    };
+    let (width, height) = decoded.dimensions();
+    if width == 0 || height == 0 {
+        return Ok(None);
+    }
+
+    let content_sha = sha256_hex(&png_bytes);
+    let thumb_rel = format!("thumbs/{content_sha}.png");
+    let thumb_full = data_dir.join(&thumb_rel);
+    let created_thumb = if !thumb_full.exists() {
+        let thumb_img = decoded.thumbnail(THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE);
+        let mut thumb_bytes = Vec::new();
+        thumb_img
+            .write_to(&mut Cursor::new(&mut thumb_bytes), ImageFormat::Png)
+            .map_err(|err| StoreError::InvalidData(format!("thumbnail encode failed: {err}")))?;
+        if let Some(parent) = thumb_full.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_path = data_dir
+            .join("thumbs")
+            .join(format!("{content_sha}.png.tmp.{}", std::process::id()));
+        fs::write(&tmp_path, &thumb_bytes)?;
+        fs::rename(&tmp_path, &thumb_full)?;
+        Some(thumb_full)
+    } else {
+        None
+    };
+
+    let hash = hash_image(&png_bytes);
+    let preview = format!("{width}×{height}");
+    let search_text = format!("image {width}x{height}");
+    let meta = serde_json::json!({
+        "width": width,
+        "height": height,
+        "thumbPath": thumb_rel,
+    })
+    .to_string();
+
+    let clip = NewClip {
+        kind: ClipKind::Image,
+        hash,
+        preview,
+        search_text,
+        meta: Some(meta),
+        source_app: None,
+        timestamp_ms: None,
+        formats: vec![NewClipFormat {
+            format: "image/png".to_owned(),
+            data: png_bytes,
+        }],
+        files: Vec::new(),
+    };
+
+    Ok(Some((clip, created_thumb)))
+}
+
+fn build_rich_clip(source: &dyn ClipboardSource, has_html: bool, has_rtf: bool) -> Option<NewClip> {
+    let html = if has_html {
+        source.get_html().filter(|s| !s.trim().is_empty())
+    } else {
+        None
+    };
+    let rtf = if has_rtf {
+        source.get_rtf().filter(|s| !s.trim().is_empty())
+    } else {
+        None
+    };
+
+    if html.is_none() && rtf.is_none() {
+        return None;
+    }
+
+    let plain = source.get_text().filter(|s| !s.is_empty());
+    let plain_str = plain.as_deref().unwrap_or("");
+    let hash_secondary = html.as_deref().or(rtf.as_deref()).unwrap_or("");
+    let hash = hash_rich(plain_str, hash_secondary);
+
+    let fallback_text = if !plain_str.trim().is_empty() {
+        plain_str.to_owned()
+    } else if let Some(ref html_src) = html {
+        strip_html_tags(html_src)
+    } else {
+        rtf.clone().unwrap_or_default()
+    };
+
+    let preview = make_text_preview(&fallback_text);
+    let mut formats = Vec::with_capacity(3);
+    if let Some(p) = plain {
+        formats.push(NewClipFormat {
+            format: "text/plain".to_owned(),
+            data: p.into_bytes(),
+        });
+    }
+    if let Some(h) = html {
+        formats.push(NewClipFormat {
+            format: "text/html".to_owned(),
+            data: h.into_bytes(),
+        });
+    }
+    if let Some(r) = rtf {
+        formats.push(NewClipFormat {
+            format: "text/rtf".to_owned(),
+            data: r.into_bytes(),
+        });
+    }
+
+    Some(NewClip {
+        kind: ClipKind::Rich,
+        hash,
+        preview,
+        search_text: fallback_text,
+        meta: None,
+        source_app: None,
+        timestamp_ms: None,
+        formats,
+        files: Vec::new(),
+    })
+}
+
+fn build_text_clip(text: String) -> Option<NewClip> {
+    if text.trim().is_empty() {
+        return None;
+    }
+
+    let hash = hash_text(&text);
+    let preview = make_text_preview(&text);
+    let search_text = text.clone();
+    Some(NewClip {
+        kind: ClipKind::Text,
+        hash,
+        preview,
+        search_text,
+        meta: None,
+        source_app: None,
+        timestamp_ms: None,
+        formats: vec![NewClipFormat {
+            format: "text/plain".to_owned(),
+            data: text.into_bytes(),
+        }],
+        files: Vec::new(),
+    })
+}
+
+fn strip_html_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}

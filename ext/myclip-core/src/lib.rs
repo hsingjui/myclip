@@ -3,9 +3,9 @@
 
 use nsh_core::prelude::*;
 
+pub mod capture;
 pub mod store;
 // Reserved submodules for upcoming parallel stages:
-// pub mod capture;
 // pub mod paste;
 // pub mod hotkey;
 // pub mod platform;
