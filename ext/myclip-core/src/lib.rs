@@ -4,9 +4,9 @@
 use nsh_core::prelude::*;
 
 pub mod capture;
+pub mod paste;
 pub mod store;
 // Reserved submodules for upcoming parallel stages:
-// pub mod paste;
 // pub mod hotkey;
 // pub mod platform;
 
@@ -14,6 +14,7 @@ pub mod store;
 #[native_module("myclip-core")]
 fn native(registry: &mut Registry) {
     registry.module::<store::Store>();
+    registry.module::<paste::Paste>();
 }
 
 #[cfg(test)]
@@ -46,6 +47,23 @@ mod tests {
             assert!(
                 methods.contains(&expected),
                 "expected `{expected}` in Store methods: {methods:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn registry_exports_paste_module_methods() {
+        let reg = crate::registry();
+        let paste = reg
+            .module_specs()
+            .into_iter()
+            .find(|m| m.name == "Paste")
+            .expect("Paste module registered");
+        let methods: Vec<&str> = paste.functions.iter().map(|f| f.name).collect();
+        for expected in ["paste", "copy", "checkFiles", "accessibility"] {
+            assert!(
+                methods.contains(&expected),
+                "expected `{expected}` in Paste methods: {methods:?}"
             );
         }
     }
