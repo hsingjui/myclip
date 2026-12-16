@@ -162,7 +162,7 @@ export function ClipboardView() {
 			onKeyDown={(e) => {
 				handlePickerKeyDown(e);
 			}}
-			class="flex-1 gap-4 overflow-hidden rounded-[20px] border border-border bg-background p-4"
+			class="flex-1 gap-3 overflow-hidden rounded-[20px] border border-border bg-background p-4"
 		>
 			<If when={searchActive()}>
 				<View class="flex-row items-center gap-2 rounded-[10px] bg-muted px-3 py-2">
@@ -231,7 +231,7 @@ export function ClipboardView() {
 										selectIndex(index());
 										void openRowContextMenu(item(), e.pagePosition);
 									}}
-									class="flex-row items-center gap-3 rounded-[12px] px-4 py-2 transition-colors duration-150"
+									class="flex-row items-center gap-3 rounded-[12px] px-4 py-1.5 transition-colors duration-150"
 									classList={{
 										"bg-primary": isSelected(),
 										"hover:bg-muted": !isSelected(),

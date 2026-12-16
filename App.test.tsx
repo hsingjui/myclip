@@ -281,6 +281,9 @@ describe("picker window & interactions", () => {
 		await app.press("id:category-all");
 		await app.press("id:footer-search");
 		expect(app.shows("id:picker-search-input")).toBe(true);
+		const row9Layout = app.layout("id:clip-row-9");
+		expect(row9Layout).not.toBeNull();
+		expect(row9Layout?.clipped).toBe(false);
 
 		await app.type("id:picker-search-input", "14");
 		await app.clock?.runFor(100);
