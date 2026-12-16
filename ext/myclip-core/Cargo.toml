@@ -8,4 +8,3 @@ publish = false
 
 [dependencies]
 nsh-core = "0.9.0"
-nsh-base = { version = "0.9.0", default-features = false }
