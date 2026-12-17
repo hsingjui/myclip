@@ -181,6 +181,7 @@ export function computePickerPosition(input: PickerPositionInput): Point {
 	if (position === "caret" && !textAnchor && fallbackPosition === "center") {
 		return computeCenteredOrigin(cursor, windowSize, displays);
 	}
+
 	const { x, y, width, height } = textAnchor ?? {
 		...cursor,
 		width: 0,
@@ -264,9 +265,7 @@ export function computePickerPositionFromTray(
 	};
 }
 
-export const PREVIEW_WINDOW_PAD = 0;
-export const PREVIEW_ARROW_WIDTH = 9;
-export const PREVIEW_GAP = -5;
+export const PREVIEW_GAP = 8;
 
 export type PreviewSide = "left" | "right";
 
@@ -281,14 +280,12 @@ export interface PreviewLayout {
 	side: PreviewSide;
 	windowBounds: Bounds;
 	cardSize: Size;
-	/** Vertical center of the speech-bubble arrow, relative to the card top edge. */
-	arrowCenterY: number;
 }
 
 /**
  * Places the floating preview popover beside the picker window (preferring right,
- * flipping left when near the right display edge) and aligns its arrow vertically
- * to `rowCenterY` even when the card is clamped against display bounds.
+ * flipping left when near the right display edge) and centers it vertically on
+ * `rowCenterY`, clamped within the display's visible bounds.
  */
 export function computePreviewLayout(input: PreviewLayoutInput): PreviewLayout {
 	const { pickerBounds, rowCenterY, cardSize, displays } = input;
@@ -299,15 +296,13 @@ export function computePreviewLayout(input: PreviewLayoutInput): PreviewLayout {
 	const display = findDisplayForPoint(pickerCenter, displays);
 	const anchorY = pickerBounds.origin.y + rowCenterY;
 	const windowSize: Size = {
-		width: Math.round(cardSize.width + PREVIEW_ARROW_WIDTH),
+		width: Math.round(cardSize.width),
 		height: Math.round(cardSize.height),
 	};
 
-	const offsetFromPicker = PREVIEW_GAP + PREVIEW_ARROW_WIDTH;
 	const rightCardX =
-		pickerBounds.origin.x + pickerBounds.size.width + offsetFromPicker;
-	const leftCardX = pickerBounds.origin.x - offsetFromPicker - cardSize.width;
-	const arrowEdgeInset = 25;
+		pickerBounds.origin.x + pickerBounds.size.width + PREVIEW_GAP;
+	const leftCardX = pickerBounds.origin.x - PREVIEW_GAP - cardSize.width;
 
 	if (!display) {
 		const cardY = Math.round(anchorY - cardSize.height / 2);
@@ -316,18 +311,11 @@ export function computePreviewLayout(input: PreviewLayoutInput): PreviewLayout {
 			cardSize,
 			windowBounds: {
 				origin: {
-					x: Math.round(rightCardX - PREVIEW_ARROW_WIDTH),
-					y: Math.round(cardY),
+					x: Math.round(rightCardX),
+					y: cardY,
 				},
 				size: windowSize,
 			},
-			arrowCenterY: Math.round(
-				clamp(
-					anchorY - cardY,
-					arrowEdgeInset,
-					Math.max(arrowEdgeInset, cardSize.height - arrowEdgeInset),
-				),
-			),
 		};
 	}
 
@@ -335,7 +323,7 @@ export function computePreviewLayout(input: PreviewLayoutInput): PreviewLayout {
 	const margin = 8;
 	const rightSpace = visOrigin.x + visSize.width - margin - rightCardX;
 	const leftSpace =
-		pickerBounds.origin.x - offsetFromPicker - (visOrigin.x + margin);
+		pickerBounds.origin.x - PREVIEW_GAP - (visOrigin.x + margin);
 
 	const side: PreviewSide =
 		rightSpace >= cardSize.width
@@ -357,24 +345,15 @@ export function computePreviewLayout(input: PreviewLayoutInput): PreviewLayout {
 		clamp(anchorY - cardSize.height / 2, minCardY, maxCardY),
 	);
 
-	const arrowCenterY = Math.round(
-		clamp(
-			anchorY - cardY,
-			arrowEdgeInset,
-			Math.max(arrowEdgeInset, cardSize.height - arrowEdgeInset),
-		),
-	);
-
 	return {
 		side,
 		cardSize,
 		windowBounds: {
 			origin: {
-				x: side === "right" ? cardX - PREVIEW_ARROW_WIDTH : cardX,
+				x: cardX,
 				y: cardY,
 			},
 			size: windowSize,
 		},
-		arrowCenterY,
 	};
 }

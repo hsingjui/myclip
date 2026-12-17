@@ -149,9 +149,9 @@ function App() {
 				closeOnEscape={false}
 				closeOnBlur={false}
 				title="MyClip Preview"
-				defaultSize={{ width: 377, height: 98 }}
+				defaultSize={{ width: 368, height: 98 }}
 				transparent
-				shadow={false}
+				shadow
 				ref={(win) => {
 					if (isAvailable && !previewLayout()) {
 						win.hide();

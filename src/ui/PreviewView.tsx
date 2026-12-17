@@ -2,7 +2,6 @@ import {
 	cleanup,
 	colorScheme,
 	computed,
-	createAnimatedValue,
 	createMotion,
 	effect,
 	Image,
@@ -23,7 +22,7 @@ import {
 	selectedIndex,
 	targetAppName,
 } from "../core/clipboard";
-import { PREVIEW_ARROW_WIDTH, type PreviewLayout } from "../core/positioning";
+import type { PreviewLayout } from "../core/positioning";
 import { settingsValues } from "../core/settings";
 import type { ClipItem, ClipPreview, PreviewFileEntry } from "../types";
 import {
@@ -33,13 +32,7 @@ import {
 	resolveThumbnailUrl,
 } from "./ClipboardView";
 import { Reicon } from "./Icon";
-import {
-	DURATION_MICRO,
-	DURATION_PANEL,
-	easeStyle,
-	playEnter,
-	springTo,
-} from "./motion";
+import { DURATION_MICRO, DURATION_PANEL, easeStyle, playEnter } from "./motion";
 
 const PREVIEW_PALETTE = {
 	light: {
@@ -464,13 +457,8 @@ interface ActivePreviewState {
 	layout: PreviewLayout;
 }
 
-function safeArrowTop(arrowCenterY: number): number {
-	return Number.isFinite(arrowCenterY) ? arrowCenterY - 11 : 14;
-}
-
 function PreviewCard(props: { state: () => ActivePreviewState }) {
 	const initialLayout = props.state().layout;
-	const initialArrowTop = safeArrowTop(initialLayout.arrowCenterY);
 	const cardMotion = createMotion({
 		initial: {
 			opacity: 0,
@@ -479,7 +467,6 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 		},
 	});
 	const bodyMotion = createMotion();
-	const arrowTop = createAnimatedValue(initialArrowTop);
 
 	playEnter(cardMotion, {
 		fromOpacity: 0,
@@ -490,23 +477,10 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 
 	let lastItemId = props.state().item.id;
 	let lastRowIndex = selectedIndex();
-	let lastSide = initialLayout.side;
-	let lastArrowTop = initialArrowTop;
 
 	effect(() => {
-		const { item, layout } = props.state();
+		const { item } = props.state();
 		const currentIdx = selectedIndex();
-
-		const nextTop = safeArrowTop(layout.arrowCenterY);
-		const sideChanged = layout.side !== lastSide;
-		lastSide = layout.side;
-		if (sideChanged) {
-			lastArrowTop = nextTop;
-			arrowTop.set(nextTop);
-		} else if (Math.abs(nextTop - lastArrowTop) >= 0.5) {
-			lastArrowTop = nextTop;
-			springTo(arrowTop, nextTop, false);
-		}
 
 		if (item.id !== lastItemId) {
 			const delta = currentIdx - lastRowIndex;
@@ -524,21 +498,12 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 	cleanup(() => {
 		cardMotion.stop();
 		bodyMotion.stop();
-		void arrowTop.stop();
 	});
 
-	const isRightSide = () => props.state().layout.side === "right";
 	const surface = computed(() => quickMenuSurface());
 
 	return (
-		<View
-			class="relative min-h-0 flex-1"
-			style={{
-				...cardMotion.style,
-				paddingLeft: isRightSide() ? PREVIEW_ARROW_WIDTH : 0,
-				paddingRight: isRightSide() ? 0 : PREVIEW_ARROW_WIDTH,
-			}}
-		>
+		<View class="relative min-h-0 flex-1" style={cardMotion.style}>
 			<View
 				testID="picker-preview"
 				macos={{ backdrop: surface().macosBackdrop }}
@@ -589,46 +554,6 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 				<PreviewFooter
 					item={props.state().item}
 					detail={props.state().detail}
-				/>
-			</View>
-
-			{/* Overlap the card's 1px vertical border so the arrow opens seamlessly into the card. */}
-			<View
-				class="overflow-hidden"
-				style={{
-					pointerEvents: "none",
-					position: "absolute",
-					top: 0,
-					left: isRightSide() ? 0 : props.state().layout.cardSize.width - 1,
-					width: PREVIEW_ARROW_WIDTH + 1,
-					height: 22,
-					transform: [{ translateY: arrowTop }],
-				}}
-			>
-				<View
-					style={{
-						position: "absolute",
-						top: 4,
-						left: isRightSide() ? 2.5 : -6.5,
-						width: 14,
-						height: 14,
-						rotate: "45deg",
-						borderRadius: 4,
-						backgroundColor: surface().backgroundColor,
-						...(isRightSide()
-							? {
-									borderLeftWidth: 1,
-									borderBottomWidth: 1,
-									borderLeftColor: surface().borderColor,
-									borderBottomColor: surface().borderColor,
-								}
-							: {
-									borderTopWidth: 1,
-									borderRightWidth: 1,
-									borderTopColor: surface().borderColor,
-									borderRightColor: surface().borderColor,
-								}),
-					}}
 				/>
 			</View>
 		</View>
