@@ -1,6 +1,7 @@
 //! Store data types, JS bindings, and content hashing / text normalization helpers.
 
 use nsh_core::prelude::*;
+use pinyin::ToPinyin;
 use sha2::{Digest, Sha256};
 
 use super::schema::{MAX_PREVIEW_CHARS, MAX_SEARCH_TEXT_BYTES};
@@ -396,6 +397,66 @@ pub fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
 /// Normalizes and caps searchable text to `MAX_SEARCH_TEXT_BYTES`.
 pub fn normalize_search_text(text: &str) -> String {
     truncate_utf8_bytes(text, MAX_SEARCH_TEXT_BYTES).to_owned()
+}
+
+/// Builds a lowercase `"<full>\n<initials>"` pinyin index for text containing Han characters.
+/// Returns an empty string when no character has a pinyin mapping.
+pub fn build_search_pinyin(text: &str) -> String {
+    if !text.chars().any(|ch| ch.to_pinyin().is_some()) {
+        return String::new();
+    }
+
+    let half_cap = (MAX_SEARCH_TEXT_BYTES - 1) / 2;
+    let mut full = String::new();
+    let mut initials = String::new();
+    let mut full_capped = false;
+    let mut initials_capped = false;
+
+    for ch in text.chars() {
+        if let Some(py) = ch.to_pinyin() {
+            let plain = py.plain();
+            if !full_capped {
+                if full.len() + plain.len() <= half_cap {
+                    full.push_str(plain);
+                } else {
+                    full_capped = true;
+                }
+            }
+            if !initials_capped && let Some(first) = plain.as_bytes().first() {
+                if initials.len() < half_cap {
+                    initials.push(*first as char);
+                } else {
+                    initials_capped = true;
+                }
+            }
+        } else {
+            let lower = ch.to_ascii_lowercase();
+            let ch_len = lower.len_utf8();
+            if !full_capped {
+                if full.len() + ch_len <= half_cap {
+                    full.push(lower);
+                } else {
+                    full_capped = true;
+                }
+            }
+            if !initials_capped {
+                if initials.len() + ch_len <= half_cap {
+                    initials.push(lower);
+                } else {
+                    initials_capped = true;
+                }
+            }
+        }
+        if full_capped && initials_capped {
+            break;
+        }
+    }
+
+    let mut out = String::with_capacity(full.len() + 1 + initials.len());
+    out.push_str(&full);
+    out.push('\n');
+    out.push_str(&initials);
+    out
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

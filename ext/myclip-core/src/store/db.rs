@@ -27,7 +27,8 @@ use super::{
     types::{
         ClearOptions, ClipFilter, ClipItem, ClipKind, ClipListQuery, ClipListResult, ClipPreview,
         NewClip, PreviewFileEntry, StoreChangeEvent, StoreChangeReason, StoreLimits, StoreUsage,
-        StoredClipFile, StoredClipFormat, UpsertOutcome, normalize_search_text, sha256_hex,
+        StoredClipFile, StoredClipFormat, UpsertOutcome, build_search_pinyin,
+        normalize_search_text, sha256_hex,
     },
 };
 
@@ -747,8 +748,13 @@ fn build_where_clause(query: &ClipListQuery) -> (String, Vec<Value>) {
             );
             values.push(Value::Text(format_fts_phrase(keyword)));
         } else {
-            clauses.push("clips.search_text LIKE ? ESCAPE '\\'".to_owned());
-            values.push(Value::Text(format!("%{}%", escape_like(keyword))));
+            clauses.push(
+                "(clips.search_text LIKE ? ESCAPE '\\' OR clips.search_pinyin LIKE ? ESCAPE '\\')"
+                    .to_owned(),
+            );
+            let pattern = format!("%{}%", escape_like(keyword));
+            values.push(Value::Text(pattern.clone()));
+            values.push(Value::Text(pattern));
         }
     }
 
@@ -1106,6 +1112,7 @@ fn exec_upsert(
     }
 
     let search_text = normalize_search_text(&clip.search_text);
+    let search_pinyin = build_search_pinyin(&search_text);
 
     // Write large/image blobs before starting the DB transaction so disk I/O stays off the lock.
     let mut prepared_formats = Vec::with_capacity(clip.formats.len());
@@ -1123,13 +1130,14 @@ fn exec_upsert(
     let outcome = {
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO clips (kind, hash, preview, search_text, byte_size, meta, source_app, created_at, last_used_at, use_count, pinned_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 0, NULL)",
+            "INSERT INTO clips (kind, hash, preview, search_text, search_pinyin, byte_size, meta, source_app, created_at, last_used_at, use_count, pinned_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, 0, NULL)",
             params![
                 clip.kind.as_str(),
                 clip.hash,
                 clip.preview,
                 search_text,
+                search_pinyin,
                 byte_size,
                 clip.meta,
                 clip.source_app,
