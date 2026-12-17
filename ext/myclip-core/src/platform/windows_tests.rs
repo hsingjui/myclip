@@ -108,7 +108,9 @@ async fn live_windows_clipboard_watcher_skip_markers_and_4format_writeback() {
 
     let mut service =
         CaptureService::start_with_debounce(Arc::clone(&store), Duration::from_millis(30))
-            .expect("start Windows WM_CLIPBOARDUPDATE capture service");
+            .expect("start Windows clipboard capture service");
+    // Give `clipboard-rs` watcher thread a moment to register its `Monitor` listener.
+    tokio::time::sleep(Duration::from_millis(50)).await;
 
     // 1. Plain text via WM_CLIPBOARDUPDATE
     let unique = format!("myclip-win-e2e-{}", std::process::id());
