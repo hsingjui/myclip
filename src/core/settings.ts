@@ -1,4 +1,5 @@
 import { Clipboard, computed, platform, setColorScheme, signal } from "nsh";
+import type { KeyEvent } from "nsh";
 import { Application, GlobalShortcut } from "nsh/desktop";
 import type { StoreUsage } from "../types";
 import { isWindowsSystemShortcut, setSystemShortcut } from "./hotkey";
@@ -13,6 +14,7 @@ import {
 	computeClearSince,
 	formatShortcutLabel,
 	formatUsageSummary,
+	keyEventToShortcut,
 	readStoredSettings,
 	settingsToStoreLimits,
 	writeStoredSettings,
@@ -571,14 +573,20 @@ const STORAGE_LIMIT_KEYS = new Set<SettingKey>([
 // shortcut: open on launch for direct UI preview; set to false once launched only from tray/button
 export const settingsWindowOpen = signal(true);
 
+export type SettingsNavDirection = "tab" | "back" | "forward";
+
 export const sidebarOpen = signal(true);
+export const settingsNavDirection = signal<SettingsNavDirection>("tab");
 export const settingsValues = signal<SettingsValues>({ ...DEFAULT_SETTINGS });
 export const storeUsage = signal<StoreUsage>({ count: 0, bytes: 0 });
 export const clearHistoryRange = signal<ClearHistoryRange>("all");
 export const clearHistoryIncludePinned = signal(false);
 export const clearHistoryPending = signal(false);
+export const clearHistoryCompleted = signal(false);
 export const recordingShortcutKey = signal<ShortcutSettingKey | null>(null);
 export const shortcutConflict = signal<string | null>(null);
+
+let clearHistoryCompletedTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const storeUsageLabel = computed(() => formatUsageSummary(storeUsage()));
 
@@ -780,6 +788,7 @@ export function selectSettingsPage(pageId: SettingsPageId) {
 		return;
 	}
 	recordingShortcutKey.set(null);
+	settingsNavDirection.set("tab");
 	const next = navHistory().slice(0, navHistoryIndex() + 1);
 	next.push(pageId);
 	navHistory.set(next);
@@ -797,6 +806,7 @@ export function goBackSettingsPage() {
 		return;
 	}
 	recordingShortcutKey.set(null);
+	settingsNavDirection.set("back");
 	navHistoryIndex.update((index) => index - 1);
 }
 
@@ -805,6 +815,7 @@ export function goForwardSettingsPage() {
 		return;
 	}
 	recordingShortcutKey.set(null);
+	settingsNavDirection.set("forward");
 	navHistoryIndex.update((index) => index + 1);
 }
 
@@ -827,6 +838,21 @@ export function commitRecordedShortcut(
 ) {
 	recordingShortcutKey.set(null);
 	updateSetting(key, shortcut);
+}
+
+export function handleShortcutRecordingKeyDown(event: KeyEvent) {
+	const key = recordingShortcutKey();
+	if (!key) {
+		return;
+	}
+	if (event.key === "Escape") {
+		cancelShortcutRecording();
+		return;
+	}
+	const shortcut = keyEventToShortcut(event, isMacOS());
+	if (shortcut) {
+		commitRecordedShortcut(key, shortcut);
+	}
 }
 
 export function updateSetting<K extends SettingKey>(
@@ -879,7 +905,13 @@ export async function clearHistoryNow(): Promise<void> {
 	if (clearHistoryPending()) {
 		return;
 	}
+	if (clearHistoryCompletedTimer !== null) {
+		clearTimeout(clearHistoryCompletedTimer);
+		clearHistoryCompletedTimer = null;
+	}
+	clearHistoryCompleted.set(false);
 	clearHistoryPending.set(true);
+	let succeeded = false;
 	try {
 		const range = clearHistoryRange();
 		const keepPinned = !clearHistoryIncludePinned();
@@ -915,8 +947,16 @@ export async function clearHistoryNow(): Promise<void> {
 			}
 		}
 		await refreshStoreUsage();
+		succeeded = true;
 	} finally {
 		clearHistoryPending.set(false);
+		if (succeeded) {
+			clearHistoryCompleted.set(true);
+			clearHistoryCompletedTimer = setTimeout(() => {
+				clearHistoryCompletedTimer = null;
+				clearHistoryCompleted.set(false);
+			}, 1500);
+		}
 	}
 }
 

@@ -1,6 +1,16 @@
-import { colorScheme, Scroll, Text, token, View } from "nsh";
-import type { KeyEvent } from "nsh";
+import {
+	cleanup,
+	colorScheme,
+	createMotion,
+	effect,
+	reduceMotion,
+	Scroll,
+	Text,
+	token,
+	View,
+} from "nsh";
 import { Button, TitleBar } from "nsh/base";
+import type { ViewRef } from "nsh/types";
 import type {
 	SettingRowDef,
 	SettingsIconName,
@@ -10,23 +20,31 @@ import type {
 import {
 	activeSettingsNavItem,
 	activeSettingsPage,
-	cancelShortcutRecording,
 	canGoBack,
 	canGoForward,
-	commitRecordedShortcut,
 	goBackSettingsPage,
 	goForwardSettingsPage,
+	handleShortcutRecordingKeyDown,
 	initSettings,
 	isMacOS,
-	recordingShortcutKey,
 	SETTINGS_NAV_GROUPS,
 	SETTINGS_PAGES,
 	selectSettingsPage,
+	settingsNavDirection,
 	sidebarOpen,
 	toggleSidebar,
 } from "../core/settings";
-import { keyEventToShortcut } from "../core/settingsStorage";
 import { Reicon } from "./Icon";
+import {
+	animateLayoutEase,
+	DURATION_MICRO,
+	DURATION_PANEL,
+	DURATION_REDUCED,
+	DURATION_SIDEBAR,
+	EASE_OUT_CSS,
+	easeStyle,
+	playEnter,
+} from "./motion";
 import { SettingRow } from "./SettingsControls";
 
 const NAV_ICON_COLORS: Record<SettingsPageId, { light: string; dark: string }> =
@@ -52,10 +70,33 @@ function ToolbarIconButton(props: {
 			disabled={props.disabled}
 			accessibilityLabel={props.label}
 			onPress={props.onPress}
-			class="h-8 w-8 items-center justify-center rounded-[8px] transition-colors duration-150 hover:bg-secondary active:bg-border/70 disabled:opacity-30"
+			class="h-8 w-8 items-center justify-center rounded-[8px] transition-all duration-150 hover:bg-secondary active:scale-[0.92] active:bg-border/70 disabled:opacity-30 disabled:active:scale-100 motion-reduce:active:scale-100"
+			style={easeStyle()}
 		>
 			<Reicon name={props.icon} color={token("muted-foreground")} />
 		</Button>
+	);
+}
+
+function SidebarRevealToggle() {
+	const motion = createMotion({ initial: { opacity: 0, translateX: -6 } });
+	playEnter(motion, {
+		fromOpacity: 0,
+		fromX: -6,
+		duration: DURATION_MICRO,
+	});
+	cleanup(() => {
+		motion.stop();
+	});
+
+	return (
+		<View style={motion.style}>
+			<ToolbarIconButton
+				icon="sidebar"
+				label="切换侧边栏"
+				onPress={toggleSidebar}
+			/>
+		</View>
 	);
 }
 
@@ -92,31 +133,86 @@ function currentSections(): readonly SettingsSectionDef[] {
 	return filtered;
 }
 
-function handleShortcutKeyDown(event: KeyEvent) {
-	const key = recordingShortcutKey();
-	if (!key) {
-		return;
-	}
-	if (event.key === "Escape") {
-		cancelShortcutRecording();
-		return;
-	}
-	const shortcut = keyEventToShortcut(event, isMacOS());
-	if (shortcut) {
-		commitRecordedShortcut(key, shortcut);
-	}
-}
-
 export function SettingsView() {
 	void initSettings();
 
+	let rootRef: ViewRef | undefined;
+	const contentMotion = createMotion();
+	const titleMotion = createMotion();
+	let prevSidebarOpen = sidebarOpen();
+	let prevPage = activeSettingsPage();
+
+	effect(() => {
+		const open = sidebarOpen();
+		if (open !== prevSidebarOpen) {
+			prevSidebarOpen = open;
+			animateLayoutEase(rootRef, DURATION_SIDEBAR);
+		}
+	});
+
+	effect(() => {
+		const page = activeSettingsPage();
+		if (page === prevPage) {
+			return;
+		}
+		prevPage = page;
+		const dir = settingsNavDirection();
+		const fromX = dir === "back" ? -14 : dir === "forward" ? 14 : 0;
+		const fromY = dir === "tab" ? 6 : 0;
+		const duration = dir === "tab" ? 165 : DURATION_PANEL;
+		playEnter(contentMotion, {
+			fromOpacity: 0,
+			fromX,
+			fromY,
+			duration,
+		});
+		playEnter(titleMotion, {
+			fromOpacity: 0,
+			fromX: fromX * 0.5,
+			fromY: fromY * 0.5,
+			duration,
+		});
+	});
+
+	cleanup(() => {
+		contentMotion.stop();
+		titleMotion.stop();
+	});
+
 	return (
 		<View
+			ref={(node) => {
+				rootRef = node;
+			}}
 			class="flex-1 flex-row bg-background"
-			onKeyDown={handleShortcutKeyDown}
+			onKeyDown={handleShortcutRecordingKeyDown}
 		>
-			<If when={sidebarOpen()}>
-				<View class="w-[208px] border-r border-sidebar-border bg-sidebar">
+			<View
+				class="overflow-hidden border-sidebar-border bg-sidebar"
+				style={{
+					pointerEvents: sidebarOpen() ? "auto" : "none",
+					width: sidebarOpen() ? 208 : 0,
+					borderRightWidth: sidebarOpen() ? 1 : 0,
+				}}
+			>
+				<View
+					class="w-[208px] flex-1 shrink-0"
+					style={{
+						opacity: sidebarOpen() ? 1 : 0,
+						transform:
+							reduceMotion() || sidebarOpen()
+								? "translateX(0px)"
+								: "translateX(-10px)",
+						transitionProperty: "opacity, transform",
+						transitionDuration: reduceMotion()
+							? `${DURATION_REDUCED}ms`
+							: sidebarOpen()
+								? "160ms"
+								: "100ms",
+						transitionDelay: !reduceMotion() && sidebarOpen() ? "30ms" : "0ms",
+						transitionTimingFunction: EASE_OUT_CSS,
+					}}
+				>
 					<TitleBar class="h-12 flex-row items-center bg-sidebar">
 						<View class="flex-1 flex-row items-center justify-end px-3">
 							<ToolbarIconButton
@@ -144,23 +240,34 @@ export function SettingsView() {
 													role="tab"
 													accessibilityLabel={item().label}
 													onPress={() => selectSettingsPage(item().id)}
-													class="h-9 flex-row items-center gap-2 rounded-[8px] px-3 transition-colors duration-150"
+													class="h-9 flex-row items-center gap-2 rounded-[8px] px-3 transition-all duration-150 active:scale-[0.985] motion-reduce:active:scale-100"
 													classList={{
 														"bg-sidebar-accent": selected(),
 														"hover:bg-sidebar-accent/60": !selected(),
 													}}
+													style={easeStyle()}
 												>
-													<Reicon
-														name={item().icon}
-														color={NAV_ICON_COLORS[item().id][colorScheme()]}
-													/>
+													<View
+														class="transition-transform duration-150 motion-reduce:scale-100"
+														classList={{
+															"scale-105": selected(),
+															"scale-100": !selected(),
+														}}
+														style={easeStyle()}
+													>
+														<Reicon
+															name={item().icon}
+															color={NAV_ICON_COLORS[item().id][colorScheme()]}
+														/>
+													</View>
 													<Text
-														class="-translate-y-[0.5px] text-[14px] leading-5"
+														class="-translate-y-[0.5px] text-[14px] leading-5 transition-colors duration-150"
 														classList={{
 															"font-medium text-foreground": selected(),
 															"font-normal text-sidebar-foreground":
 																!selected(),
 														}}
+														style={easeStyle()}
 													>
 														{item().label}
 													</Text>
@@ -173,18 +280,14 @@ export function SettingsView() {
 						</Each>
 					</Scroll>
 				</View>
-			</If>
+			</View>
 
 			<View class="min-w-0 flex-1 bg-background">
 				<TitleBar class="h-12 flex-row items-center bg-background">
 					<View class="flex-1 flex-row items-center gap-3 px-8">
 						<View class="-ml-2 flex-row items-center gap-1">
 							<If when={!sidebarOpen()}>
-								<ToolbarIconButton
-									icon="sidebar"
-									label="切换侧边栏"
-									onPress={toggleSidebar}
-								/>
+								<SidebarRevealToggle />
 							</If>
 							<ToolbarIconButton
 								icon="chevron-left"
@@ -199,9 +302,11 @@ export function SettingsView() {
 								onPress={goForwardSettingsPage}
 							/>
 						</View>
-						<Text class="-translate-y-[0.5px] text-[18px] leading-6 font-semibold text-foreground">
-							{activeSettingsNavItem().label}
-						</Text>
+						<View style={titleMotion.style}>
+							<Text class="-translate-y-[0.5px] text-[18px] leading-6 font-semibold text-foreground">
+								{activeSettingsNavItem().label}
+							</Text>
+						</View>
 					</View>
 				</TitleBar>
 
@@ -209,7 +314,7 @@ export function SettingsView() {
 					class="min-h-0 flex-1 bg-background"
 					contentClass="px-8 pt-4 pb-12"
 				>
-					<View class="w-full max-w-[560px] gap-8">
+					<View class="w-full max-w-[560px] gap-8" style={contentMotion.style}>
 						<Each of={currentSections()} key={(section) => section.title}>
 							{(section) => (
 								<View class="gap-3">
