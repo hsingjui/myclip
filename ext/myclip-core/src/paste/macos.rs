@@ -1,16 +1,16 @@
-//! macOS paste-back implementation: `NSPasteboard` multi-format write with self-write
+//! macOS paste-back implementation: `clipboard-rs` multi-format write with self-write
 //! marker, `AXIsProcessTrusted` Accessibility detection, `NSRunningApplication` focus
 //! restoration (<= 300 ms), `CGEvent` Cmd+V synthesis, System Settings Accessibility
 //! deep link, and `NSDraggingSource` `.app` icon drag-out (dispatched onto main queue).
 
 use std::{
     cell::RefCell,
-    ffi::c_void,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
 
+use clipboard_rs::{Clipboard, ClipboardContent, ClipboardContext};
 use dispatch2::DispatchQueue;
 use objc2::{
     AnyThread, MainThreadOnly, define_class, msg_send,
@@ -20,16 +20,14 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSDragOperation, NSDraggingContext,
     NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventModifierFlags,
-    NSEventType, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeHTML,
-    NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeString, NSRunningApplication,
-    NSWindow, NSWorkspace,
+    NSEventType, NSRunningApplication, NSWindow, NSWorkspace,
 };
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSArray, NSBundle, NSData, NSObject, NSObjectProtocol, NSPoint, NSRect,
-    NSSize, NSString, NSURL,
+    MainThreadMarker, NSArray, NSBundle, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSString, NSURL,
 };
 
 use crate::capture::SELF_WRITE_FORMAT;
@@ -59,15 +57,14 @@ unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
 }
 
-/// Live macOS paste backend backed by AppKit `NSPasteboard`, `NSWorkspace`,
+/// Live macOS paste backend backed by `clipboard-rs`, `NSWorkspace`,
 /// `ApplicationServices` Accessibility, and `CoreGraphics` `CGEvent`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MacosPasteBackend;
 
 impl PasteBackend for MacosPasteBackend {
     fn write_payload(&self, payload: &ClipboardWritePayload) -> Result<(), PasteError> {
-        let pasteboard = NSPasteboard::generalPasteboard();
-        write_payload_to_pasteboard(&pasteboard, payload)
+        write_payload_macos(payload)
     }
 
     fn accessibility_status(&self) -> AccessibilityStatus {
@@ -181,108 +178,65 @@ pub fn send_cmd_v() -> Result<(), PasteError> {
     Ok(())
 }
 
-/// Writes `payload` together with `SELF_WRITE_FORMAT` onto `pasteboard` in a single
-/// `clearContents()` + `writeObjects()` transaction.
-pub(crate) fn write_payload_to_pasteboard(
-    pasteboard: &NSPasteboard,
+/// Builds the `clipboard-rs` content entries (including `SELF_WRITE_FORMAT`) for `payload`.
+pub(crate) fn build_clipboard_contents(
     payload: &ClipboardWritePayload,
-) -> Result<(), PasteError> {
-    autoreleasepool(|_| {
-        let marker_type = NSString::from_str(SELF_WRITE_FORMAT);
-        let marker_data = bytes_to_nsdata(b"1");
-
-        let (objects, kind_label) = match payload {
-            ClipboardWritePayload::RichOrText { plain, html, rtf } => {
-                let item = NSPasteboardItem::new();
-                let mut wrote_any = false;
-
-                if let Some(text) = plain {
-                    // SAFETY: `NSPasteboardTypeString` is a constant AppKit pasteboard type.
-                    let ok = item.setString_forType(&NSString::from_str(text), unsafe {
-                        NSPasteboardTypeString
-                    });
-                    wrote_any |= ok;
-                }
-                if let Some(html_src) = html {
-                    // SAFETY: `NSPasteboardTypeHTML` is a constant AppKit pasteboard type.
-                    let ok = item.setString_forType(&NSString::from_str(html_src), unsafe {
-                        NSPasteboardTypeHTML
-                    });
-                    wrote_any |= ok;
-                }
-                if let Some(rtf_src) = rtf {
-                    let rtf_data = bytes_to_nsdata(rtf_src.as_bytes());
-                    // SAFETY: `NSPasteboardTypeRTF` is a constant AppKit pasteboard type.
-                    let ok = item.setData_forType(&rtf_data, unsafe { NSPasteboardTypeRTF });
-                    wrote_any |= ok;
-                }
-
-                if !wrote_any {
-                    return Err(PasteError::EmptyPayload);
-                }
-
-                item.setData_forType(&marker_data, &marker_type);
-                (
-                    NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)]),
-                    "text/rich",
-                )
+) -> Result<Vec<ClipboardContent>, PasteError> {
+    let mut contents = Vec::new();
+    match payload {
+        ClipboardWritePayload::RichOrText { plain, html, rtf } => {
+            if let Some(text) = plain {
+                contents.push(ClipboardContent::Text(text.clone()));
             }
-            ClipboardWritePayload::ImagePng(png_bytes) => {
-                if png_bytes.is_empty() {
-                    return Err(PasteError::EmptyPayload);
-                }
-                let item = NSPasteboardItem::new();
-                let png_data = bytes_to_nsdata(png_bytes);
-                // SAFETY: `NSPasteboardTypePNG` is a constant AppKit pasteboard type.
-                item.setData_forType(&png_data, unsafe { NSPasteboardTypePNG });
-                item.setData_forType(&marker_data, &marker_type);
-
-                (
-                    NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)]),
-                    "image",
-                )
+            if let Some(html_src) = html {
+                contents.push(ClipboardContent::Html(html_src.clone()));
             }
-            ClipboardWritePayload::Files(paths) => {
-                if paths.is_empty() {
-                    return Err(PasteError::AllFilesMissing);
-                }
-
-                let mut items = Vec::with_capacity(paths.len());
-                for path in paths {
-                    let url = NSURL::fileURLWithPath(&NSString::from_str(path));
-                    let Some(url_str) = url.absoluteString() else {
-                        continue;
-                    };
-                    let item = NSPasteboardItem::new();
-                    // SAFETY: `NSPasteboardTypeFileURL` is a constant AppKit pasteboard type.
-                    item.setString_forType(&url_str, unsafe { NSPasteboardTypeFileURL });
-                    if items.is_empty() {
-                        item.setData_forType(&marker_data, &marker_type);
-                    }
-                    items.push(ProtocolObject::from_retained(item));
-                }
-
-                if items.is_empty() {
-                    return Err(PasteError::AllFilesMissing);
-                }
-
-                (NSArray::from_retained_slice(&items), "files")
+            if let Some(rtf_src) = rtf {
+                contents.push(ClipboardContent::Rtf(rtf_src.clone()));
             }
-        };
-
-        pasteboard.clearContents();
-        if !pasteboard.writeObjects(&objects) {
-            return Err(PasteError::Platform(format!(
-                "NSPasteboard::writeObjects failed for {kind_label} payload"
-            )));
+            if contents.is_empty() {
+                return Err(PasteError::EmptyPayload);
+            }
         }
-        Ok(())
-    })
+        ClipboardWritePayload::ImagePng(png_bytes) => {
+            if png_bytes.is_empty() {
+                return Err(PasteError::EmptyPayload);
+            }
+            // Write raw PNG bytes directly to `public.png` (`NSPasteboardTypePNG`)
+            // without decoding and re-encoding via `RustImageData`.
+            contents.push(ClipboardContent::Other(
+                "public.png".to_owned(),
+                png_bytes.clone(),
+            ));
+        }
+        ClipboardWritePayload::Files(paths) => {
+            // `clipboard-rs` ignores `set_files` errors in `set()`, so validate upfront.
+            let existing: Vec<String> = paths
+                .iter()
+                .filter(|p| Path::new(p).exists())
+                .cloned()
+                .collect();
+            if existing.is_empty() {
+                return Err(PasteError::AllFilesMissing);
+            }
+            contents.push(ClipboardContent::Files(existing));
+        }
+    }
+
+    contents.push(ClipboardContent::Other(
+        SELF_WRITE_FORMAT.to_owned(),
+        b"1".to_vec(),
+    ));
+    Ok(contents)
 }
 
-fn bytes_to_nsdata(bytes: &[u8]) -> objc2::rc::Retained<NSData> {
-    // SAFETY: `bytes.as_ptr()` is valid for `bytes.len()` bytes; `dataWithBytes:length:` copies.
-    unsafe { NSData::dataWithBytes_length(bytes.as_ptr().cast::<c_void>(), bytes.len()) }
+/// Writes `payload` together with `SELF_WRITE_FORMAT` onto the macOS general pasteboard
+/// via `clipboard-rs`.
+pub(crate) fn write_payload_macos(payload: &ClipboardWritePayload) -> Result<(), PasteError> {
+    let contents = build_clipboard_contents(payload)?;
+    let ctx = ClipboardContext::new().map_err(|err| PasteError::Platform(err.to_string()))?;
+    ctx.set(contents)
+        .map_err(|err| PasteError::Platform(err.to_string()))
 }
 
 /// Opens macOS System Settings -> Privacy & Security -> Accessibility.

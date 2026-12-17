@@ -506,80 +506,68 @@ async fn check_files_for_ids_and_stale_file_paste_rejection() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn macos_nspasteboard_roundtrip_all_formats_with_self_write_marker() {
-    use objc2::ClassType;
-    use objc2_app_kit::{
-        NSPasteboard, NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeRTF,
-        NSPasteboardTypeString,
-    };
-    use objc2_foundation::{NSArray, NSURL};
+fn macos_clipboard_contents_all_formats_with_self_write_marker() {
+    use clipboard_rs::ClipboardContent;
 
     use super::macos::{
-        capture_frontmost_app_pid, is_accessibility_trusted, restore_focus_to_pid,
-        write_payload_to_pasteboard,
+        build_clipboard_contents, capture_frontmost_app_pid, is_accessibility_trusted,
+        restore_focus_to_pid,
     };
 
-    // Use a unique named NSPasteboard so this test never collides with parallel tests
-    // reading/writing `generalPasteboard`.
-    let pb = NSPasteboard::pasteboardWithUniqueName();
-
-    let read_types = |pb: &NSPasteboard| -> Vec<String> {
-        pb.types()
-            .map(|types| types.iter().map(|t| t.to_string()).collect())
-            .unwrap_or_default()
+    let custom_formats = |contents: &[ClipboardContent]| -> Vec<String> {
+        contents
+            .iter()
+            .filter_map(|c| match c {
+                ClipboardContent::Other(fmt, _) => Some(fmt.clone()),
+                _ => None,
+            })
+            .collect()
     };
 
     // 1. Plain text
-    write_payload_to_pasteboard(
-        &pb,
-        &ClipboardWritePayload::RichOrText {
-            plain: Some("MYCLIP_T4_你好".into()),
-            html: None,
-            rtf: None,
-        },
-    )
+    let plain = build_clipboard_contents(&ClipboardWritePayload::RichOrText {
+        plain: Some("MYCLIP_T4_你好".into()),
+        html: None,
+        rtf: None,
+    })
     .unwrap();
-    assert!(should_skip_formats(&read_types(&pb)));
-    let text = pb
-        .stringForType(unsafe { NSPasteboardTypeString })
-        .map(|s| s.to_string());
-    assert_eq!(text.as_deref(), Some("MYCLIP_T4_你好"));
+    assert!(should_skip_formats(&custom_formats(&plain)));
+    assert!(matches!(
+        plain.first(),
+        Some(ClipboardContent::Text(s)) if s == "MYCLIP_T4_你好"
+    ));
 
     // 2. Rich text (plain + HTML + RTF)
-    write_payload_to_pasteboard(
-        &pb,
-        &ClipboardWritePayload::RichOrText {
-            plain: Some("Styled".into()),
-            html: Some("<b>Styled</b>".into()),
-            rtf: Some("{\\rtf1\\ansi \\b Styled\\b0}".into()),
-        },
-    )
+    let rich = build_clipboard_contents(&ClipboardWritePayload::RichOrText {
+        plain: Some("Styled".into()),
+        html: Some("<b>Styled</b>".into()),
+        rtf: Some("{\\rtf1\\ansi \\b Styled\\b0}".into()),
+    })
     .unwrap();
-    assert!(should_skip_formats(&read_types(&pb)));
-    assert_eq!(
-        pb.stringForType(unsafe { NSPasteboardTypeString })
-            .map(|s| s.to_string())
-            .as_deref(),
-        Some("Styled")
+    assert!(should_skip_formats(&custom_formats(&rich)));
+    assert!(
+        rich.iter()
+            .any(|c| matches!(c, ClipboardContent::Text(s) if s == "Styled"))
     );
-    assert_eq!(
-        pb.stringForType(unsafe { NSPasteboardTypeHTML })
-            .map(|s| s.to_string())
-            .as_deref(),
-        Some("<b>Styled</b>")
+    assert!(
+        rich.iter()
+            .any(|c| matches!(c, ClipboardContent::Html(s) if s == "<b>Styled</b>"))
     );
-    assert!(pb.dataForType(unsafe { NSPasteboardTypeRTF }).is_some());
+    assert!(
+        rich.iter()
+            .any(|c| matches!(c, ClipboardContent::Rtf(s) if s.contains("Styled")))
+    );
 
     // 3. Image (PNG)
     let png_bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    write_payload_to_pasteboard(&pb, &ClipboardWritePayload::ImagePng(png_bytes.clone())).unwrap();
-    assert!(should_skip_formats(&read_types(&pb)));
-    let read_png = pb
-        .dataForType(unsafe { NSPasteboardTypePNG })
-        .map(|d| d.to_vec());
-    assert_eq!(read_png, Some(png_bytes));
+    let img =
+        build_clipboard_contents(&ClipboardWritePayload::ImagePng(png_bytes.clone())).unwrap();
+    assert!(should_skip_formats(&custom_formats(&img)));
+    assert!(img.iter().any(
+        |c| matches!(c, ClipboardContent::Other(fmt, bytes) if fmt == "public.png" && bytes == &png_bytes)
+    ));
 
-    // 4. Files (NSURL file URLs + self-write marker)
+    // 4. Files (existing paths + self-write marker)
     let dir = TempDir::new().unwrap();
     let f1 = dir.path().join("alpha file.txt");
     let f2 = dir.path().join("beta.md");
@@ -588,58 +576,41 @@ fn macos_nspasteboard_roundtrip_all_formats_with_self_write_marker() {
     let p1 = f1.to_string_lossy().into_owned();
     let p2 = f2.to_string_lossy().into_owned();
 
-    write_payload_to_pasteboard(
-        &pb,
-        &ClipboardWritePayload::Files(vec![p1.clone(), p2.clone()]),
-    )
+    let files = build_clipboard_contents(&ClipboardWritePayload::Files(vec![
+        p1.clone(),
+        p2.clone(),
+    ]))
     .unwrap();
-    assert!(should_skip_formats(&read_types(&pb)));
+    assert!(should_skip_formats(&custom_formats(&files)));
+    assert!(
+        files
+            .iter()
+            .any(|c| matches!(c, ClipboardContent::Files(paths) if paths == &vec![p1.clone(), p2.clone()]))
+    );
 
-    let classes = NSArray::arrayWithObject(NSURL::class());
-    let objs = unsafe { pb.readObjectsForClasses_options(&classes, None) }.unwrap();
-    let read_paths: Vec<String> = objs
-        .iter()
-        .filter_map(|obj| obj.downcast::<NSURL>().ok())
-        .filter(|url| url.isFileURL())
-        .filter_map(|url| url.path().map(|p| p.to_string()))
-        .collect();
-    assert_eq!(read_paths, vec![p1, p2]);
-
-    // Sanity check: invalid payloads do not clear existing pasteboard contents.
-    write_payload_to_pasteboard(
-        &pb,
-        &ClipboardWritePayload::RichOrText {
-            plain: Some("keep-me".into()),
+    // Sanity check: invalid or missing payloads fail before touching the clipboard.
+    assert!(matches!(
+        build_clipboard_contents(&ClipboardWritePayload::RichOrText {
+            plain: None,
             html: None,
             rtf: None,
-        },
-    )
-    .unwrap();
-    assert!(matches!(
-        write_payload_to_pasteboard(
-            &pb,
-            &ClipboardWritePayload::RichOrText {
-                plain: None,
-                html: None,
-                rtf: None,
-            },
-        ),
+        }),
         Err(PasteError::EmptyPayload)
     ));
     assert!(matches!(
-        write_payload_to_pasteboard(&pb, &ClipboardWritePayload::ImagePng(Vec::new())),
+        build_clipboard_contents(&ClipboardWritePayload::ImagePng(Vec::new())),
         Err(PasteError::EmptyPayload)
     ));
     assert!(matches!(
-        write_payload_to_pasteboard(&pb, &ClipboardWritePayload::Files(Vec::new())),
+        build_clipboard_contents(&ClipboardWritePayload::Files(Vec::new())),
         Err(PasteError::AllFilesMissing)
     ));
-    assert_eq!(
-        pb.stringForType(unsafe { NSPasteboardTypeString })
-            .map(|s| s.to_string())
-            .as_deref(),
-        Some("keep-me")
-    );
+    assert!(matches!(
+        build_clipboard_contents(&ClipboardWritePayload::Files(vec![
+            dir.path().join("missing.txt").to_string_lossy().into_owned()
+        ])),
+        Err(PasteError::AllFilesMissing)
+    ));
 
     // Sanity check macOS helper calls do not panic and non-target restore returns immediately.
     let _ = is_accessibility_trusted();

@@ -29,7 +29,6 @@ objc2-app-kit = { version = "0.3", features = [
 	"NSImage",
 	"NSImageRep",
 	"NSPasteboard",
-	"NSPasteboardItem",
 	"NSResponder",
 	"NSRunningApplication",
 	"NSView",
