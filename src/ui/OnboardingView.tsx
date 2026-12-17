@@ -9,6 +9,7 @@ import {
 	View,
 } from "nsh";
 import { Button } from "nsh/base";
+import type { ViewRef } from "nsh/types";
 import appIcon from "../../assets/icon.svg";
 import {
 	accessibilityStatus,
@@ -339,6 +340,7 @@ function OnboardingConflictText(props: { message: string }) {
 }
 
 function ShortcutStep() {
+	let rootRef: ViewRef | undefined;
 	const viewMotion = createMotion({ initial: { opacity: 0, translateX: 16 } });
 	const badgeMotion = createMotion({ initial: { opacity: 0, scale: 0.84 } });
 	const shortcutButtonMotion = createMotion();
@@ -368,7 +370,14 @@ function ShortcutStep() {
 		return startPulse(recDotOpacity, 0.25, 650);
 	});
 
+	effect(() => {
+		if (isRecordingQuickMenuShortcut()) {
+			rootRef?.focus();
+		}
+	});
+
 	cleanup(() => {
+		cancelShortcutRecording();
 		viewMotion.stop();
 		badgeMotion.stop();
 		shortcutButtonMotion.stop();
@@ -381,7 +390,12 @@ function ShortcutStep() {
 
 	return (
 		<View
+			ref={(node) => {
+				rootRef = node;
+			}}
 			testID="onboarding-shortcut-view"
+			focusable
+			captureKeys={isRecordingQuickMenuShortcut() ? "all" : "none"}
 			class="flex-1 justify-between bg-background p-6"
 			onKeyDown={handleShortcutRecordingKeyDown}
 			style={viewMotion.style}

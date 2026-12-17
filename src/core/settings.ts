@@ -2,7 +2,11 @@ import { Clipboard, computed, platform, setColorScheme, signal } from "nsh";
 import type { KeyEvent } from "nsh";
 import { Application, GlobalShortcut } from "nsh/desktop";
 import type { StoreUsage } from "../types";
-import { isWindowsSystemShortcut, setSystemShortcut } from "./hotkey";
+import {
+	isWindowsSystemShortcut,
+	recordWindowsShortcut,
+	setSystemShortcut,
+} from "./hotkey";
 import { openAccessibilitySettings } from "./paste";
 import {
 	openSystemAccessibilityAndCompact,
@@ -15,6 +19,7 @@ import {
 	formatShortcutLabel,
 	formatUsageSummary,
 	keyEventToShortcut,
+	normalizeShortcutKey,
 	readStoredSettings,
 	settingsToStoreLimits,
 	writeStoredSettings,
@@ -617,6 +622,7 @@ export const canGoForward = computed(
 let initialized = false;
 let registeredShortcut: string | null = null;
 let registeredViaSystemHook = false;
+let suspendedShortcut: string | null = null;
 let quickMenuShortcutHandler: (() => void) | null = null;
 
 function applyAppearance(value: string) {
@@ -714,9 +720,15 @@ async function applyQuickMenuShortcut(shortcut: string): Promise<boolean> {
 		}
 	}
 
-	const prevRegistered = registeredShortcut;
-	const prevViaSystemHook = registeredViaSystemHook;
-	if (prevRegistered === shortcut && prevViaSystemHook === useSystemHook) {
+	const prevRegistered = registeredShortcut ?? suspendedShortcut;
+	const prevViaSystemHook = registeredShortcut
+		? registeredViaSystemHook
+		: prevRegistered !== null && isWindowsSystemShortcut(prevRegistered);
+	suspendedShortcut = null;
+	if (
+		registeredShortcut === shortcut &&
+		registeredViaSystemHook === useSystemHook
+	) {
 		shortcutConflict.set(null);
 		return true;
 	}
@@ -787,7 +799,7 @@ export function selectSettingsPage(pageId: SettingsPageId) {
 	if (pageId === activeSettingsPage()) {
 		return;
 	}
-	recordingShortcutKey.set(null);
+	cancelShortcutRecording();
 	settingsNavDirection.set("tab");
 	const next = navHistory().slice(0, navHistoryIndex() + 1);
 	next.push(pageId);
@@ -805,7 +817,7 @@ export function goBackSettingsPage() {
 	if (!canGoBack()) {
 		return;
 	}
-	recordingShortcutKey.set(null);
+	cancelShortcutRecording();
 	settingsNavDirection.set("back");
 	navHistoryIndex.update((index) => index - 1);
 }
@@ -814,7 +826,7 @@ export function goForwardSettingsPage() {
 	if (!canGoForward()) {
 		return;
 	}
-	recordingShortcutKey.set(null);
+	cancelShortcutRecording();
 	settingsNavDirection.set("forward");
 	navHistoryIndex.update((index) => index + 1);
 }
@@ -825,11 +837,43 @@ export function toggleSidebar() {
 
 export function startShortcutRecording(key: ShortcutSettingKey) {
 	shortcutConflict.set(null);
+	if (registeredShortcut) {
+		suspendedShortcut = registeredShortcut;
+		unregisterQuickMenuShortcut();
+	}
 	recordingShortcutKey.set(key);
+	recordWindowsShortcut((captured) => {
+		handleShortcutRecordingKeyDown({
+			key: captured.key,
+			code: "",
+			modifiers: {
+				control: captured.ctrl,
+				alt: captured.alt,
+				shift: captured.shift,
+				platform: captured.win,
+				altGraph: false,
+			},
+			repeat: false,
+			defaultPrevented: false,
+			timestamp: 0,
+			cancelled: false,
+			isComposing: false,
+		});
+	});
 }
 
 export function cancelShortcutRecording() {
+	if (recordingShortcutKey() === null) {
+		return;
+	}
 	recordingShortcutKey.set(null);
+	shortcutConflict.set(null);
+	const restore = suspendedShortcut;
+	suspendedShortcut = null;
+	if (restore && quickMenuShortcutHandler) {
+		void applyQuickMenuShortcut(restore);
+	}
+	recordWindowsShortcut(null);
 }
 
 export function commitRecordedShortcut(
@@ -837,7 +881,12 @@ export function commitRecordedShortcut(
 	shortcut: string,
 ) {
 	recordingShortcutKey.set(null);
+	const unchanged = settingsValues()[key] === shortcut;
 	updateSetting(key, shortcut);
+	if (unchanged && key === "shortcutQuickMenu" && quickMenuShortcutHandler) {
+		void applyQuickMenuShortcut(shortcut);
+	}
+	recordWindowsShortcut(null);
 }
 
 export function handleShortcutRecordingKeyDown(event: KeyEvent) {
@@ -852,6 +901,8 @@ export function handleShortcutRecordingKeyDown(event: KeyEvent) {
 	const shortcut = keyEventToShortcut(event, isMacOS());
 	if (shortcut) {
 		commitRecordedShortcut(key, shortcut);
+	} else if (normalizeShortcutKey(event) !== null) {
+		shortcutConflict.set("单键仅支持 F1–F24，其他按键请搭配修饰键");
 	}
 }
 

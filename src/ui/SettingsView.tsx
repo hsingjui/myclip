@@ -20,6 +20,7 @@ import type {
 import {
 	activeSettingsNavItem,
 	activeSettingsPage,
+	cancelShortcutRecording,
 	canGoBack,
 	canGoForward,
 	goBackSettingsPage,
@@ -27,6 +28,7 @@ import {
 	handleShortcutRecordingKeyDown,
 	initSettings,
 	isMacOS,
+	recordingShortcutKey,
 	SETTINGS_NAV_GROUPS,
 	SETTINGS_PAGES,
 	selectSettingsPage,
@@ -174,7 +176,14 @@ export function SettingsView() {
 		});
 	});
 
+	effect(() => {
+		if (recordingShortcutKey()) {
+			rootRef?.focus();
+		}
+	});
+
 	cleanup(() => {
+		cancelShortcutRecording();
 		contentMotion.stop();
 		titleMotion.stop();
 	});
@@ -184,6 +193,8 @@ export function SettingsView() {
 			ref={(node) => {
 				rootRef = node;
 			}}
+			focusable
+			captureKeys={recordingShortcutKey() ? "all" : "none"}
 			class="flex-1 flex-row bg-background"
 			onKeyDown={handleShortcutRecordingKeyDown}
 		>

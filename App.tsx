@@ -29,6 +29,7 @@ import {
 import {
 	activeSettingsPage,
 	bindQuickMenuShortcutHandler,
+	cancelShortcutRecording,
 	initSettings,
 	settingsWindowOpen,
 	unregisterQuickMenuShortcut,
@@ -89,6 +90,7 @@ function App() {
 
 		cleanup(() => {
 			stopReopen();
+			cancelShortcutRecording();
 			teardownWindowsPickerHooks();
 			unregisterQuickMenuShortcut();
 		});
@@ -161,7 +163,12 @@ function App() {
 			<Window
 				id="settings"
 				open={settingsWindowOpen()}
-				onOpenChange={(event) => settingsWindowOpen.set(event.open)}
+				onOpenChange={(event) => {
+					settingsWindowOpen.set(event.open);
+					if (!event.open) {
+						cancelShortcutRecording();
+					}
+				}}
 				title="设置"
 				titleBar={{ style: "hidden", height: 48 }}
 				defaultSize={{ width: 840, height: 640 }}
@@ -176,6 +183,7 @@ function App() {
 				open={onboardingOpen()}
 				onOpenChange={(event) => {
 					if (!event.open) {
+						cancelShortcutRecording();
 						closeOnboarding();
 					}
 				}}

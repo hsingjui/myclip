@@ -194,7 +194,7 @@ const CODE_TO_KEY: Record<string, string> = {
 	Quote: "'",
 };
 
-function normalizeShortcutKey(
+export function normalizeShortcutKey(
 	event: Pick<KeyEvent, "key" | "code">,
 ): string | null {
 	if (MODIFIER_ONLY_KEYS.has(event.key)) {
@@ -209,11 +209,11 @@ function normalizeShortcutKey(
 	if (event.code in CODE_TO_KEY) {
 		return CODE_TO_KEY[event.code];
 	}
-	if (/^F([1-9]|1[0-9]|2[0-4])$/.test(event.key)) {
+	if (/^f([1-9]|1[0-9]|2[0-4])$/i.test(event.key)) {
 		return event.key.toLowerCase();
 	}
 	const lower = event.key.toLowerCase();
-	if (lower === " ") {
+	if (lower === " " || lower === "space") {
 		return "space";
 	}
 	if (lower.length === 1) {
@@ -224,19 +224,30 @@ function normalizeShortcutKey(
 		case "tab":
 		case "backspace":
 		case "delete":
-		case "arrowup":
-		case "arrowdown":
-		case "arrowleft":
-		case "arrowright":
 			return lower;
+		case "arrowup":
+		case "up":
+			return "up";
+		case "arrowdown":
+		case "down":
+			return "down";
+		case "arrowleft":
+		case "left":
+			return "left";
+		case "arrowright":
+		case "right":
+			return "right";
 		default:
 			return null;
 	}
 }
 
+const FUNCTION_KEY_PATTERN = /^f([1-9]|1[0-9]|2[0-4])$/;
+
 /**
- * Converts a keyboard event into a canonical NSH shortcut string (e.g. `"mod+shift+v"`).
- * Returns `null` if the event is modifier-only or lacks a modifier key.
+ * Converts a keyboard event into a canonical NSH shortcut string (e.g. `"mod+shift+v"` or `"f8"`).
+ * Allows single function keys (`F1`–`F24`) without modifiers; rejects modifier-only presses
+ * and bare non-function keys that would hijack normal typing globally.
  */
 export function keyEventToShortcut(
 	event: Pick<KeyEvent, "key" | "code" | "modifiers">,
@@ -247,7 +258,7 @@ export function keyEventToShortcut(
 		return null;
 	}
 	const { control, alt, shift, platform } = event.modifiers;
-	if (!control && !alt && !platform) {
+	if (!control && !alt && !platform && !FUNCTION_KEY_PATTERN.test(key)) {
 		return null;
 	}
 
@@ -271,6 +282,10 @@ const KEY_DISPLAY_NAMES: Record<string, string> = {
 	tab: "Tab",
 	backspace: "Backspace",
 	delete: "Delete",
+	up: "↑",
+	down: "↓",
+	left: "←",
+	right: "→",
 	arrowup: "↑",
 	arrowdown: "↓",
 	arrowleft: "←",
