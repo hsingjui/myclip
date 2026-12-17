@@ -1,5 +1,6 @@
 import { Store } from "myclip-core";
 import type {
+	CaptureOptions,
 	ClearOptions,
 	ClipItem,
 	ClipListQuery,
@@ -50,6 +51,13 @@ export function clearClips(opts: ClearOptions): Promise<void> {
 
 export function setStoreLimits(opts: StoreLimits): Promise<void> {
 	return Store.setLimits(opts);
+}
+
+export function setStoreCaptureOptions(opts: CaptureOptions): void {
+	const store = Store as typeof Store & {
+		setCaptureOptions?: (options: CaptureOptions) => void;
+	};
+	store.setCaptureOptions?.(opts);
 }
 
 export function setStorePaused(paused: boolean): void {

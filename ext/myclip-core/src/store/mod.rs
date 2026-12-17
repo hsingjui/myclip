@@ -20,9 +20,10 @@ use tokio::sync::{broadcast, oneshot};
 
 use self::db::{StoreEngine, StoreError};
 pub use self::types::{
-    ClearOptions, ClipFilter, ClipItem, ClipKind, ClipListQuery, ClipListResult, ClipPreview,
-    NewClip, NewClipFile, NewClipFormat, PreviewFileEntry, StoreChangeEvent, StoreChangeReason,
-    StoreEvent, StoreLimits, StoreUsage, StoredClipFile, StoredClipFormat, UpsertOutcome,
+    CaptureOptions, ClearOptions, ClipFilter, ClipItem, ClipKind, ClipListQuery, ClipListResult,
+    ClipPreview, NewClip, NewClipFile, NewClipFormat, PreviewFileEntry, StoreChangeEvent,
+    StoreChangeReason, StoreEvent, StoreLimits, StoreUsage, StoredClipFile, StoredClipFormat,
+    UpsertOutcome,
 };
 
 static GLOBAL_STORE: OnceLock<Result<Arc<StoreEngine>, String>> = OnceLock::new();
@@ -94,6 +95,13 @@ impl Store {
     pub async fn set_limits(opts: StoreLimits) -> Result<(), JsError> {
         let store = global_store()?;
         store.set_limits(opts).await.map_err(JsError::from)
+    }
+
+    /// Updates clipboard capture preferences (`saveImages`, `saveFiles`, `autoDeduplicate`).
+    pub fn set_capture_options(opts: CaptureOptions) -> Result<(), JsError> {
+        let store = global_store()?;
+        store.set_capture_options(opts);
+        Ok(())
     }
 
     /// Pauses or resumes recording new clipboard captures.

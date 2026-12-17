@@ -4,7 +4,10 @@ use std::{collections::HashSet, fs, io, path::Path, time::Duration};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{db::StoreError, types::StoreLimits};
+use super::{
+    db::StoreError,
+    types::{CaptureOptions, StoreLimits},
+};
 
 /// Milliseconds per 24-hour day for retention age calculations.
 pub const MS_PER_DAY: i64 = 86_400_000;
@@ -13,6 +16,7 @@ pub const MS_PER_DAY: i64 = 86_400_000;
 pub const DEFAULT_AGE_CLEANUP_INTERVAL: Duration = Duration::from_secs(3600);
 
 const LIMITS_FILE_NAME: &str = "limits.json";
+const CAPTURE_OPTIONS_FILE_NAME: &str = "capture.json";
 
 /// Loads persisted retention limits from `${data_dir}/limits.json`, falling back to defaults.
 pub(crate) fn load_persisted_limits(data_dir: &Path) -> StoreLimits {
@@ -68,6 +72,54 @@ pub(crate) fn save_persisted_limits(
         serde_json::to_vec(&payload).map_err(|err| StoreError::InvalidData(err.to_string()))?;
     let tmp_path = data_dir.join(format!("{LIMITS_FILE_NAME}.tmp.{}", std::process::id()));
     let final_path = data_dir.join(LIMITS_FILE_NAME);
+    fs::write(&tmp_path, bytes)?;
+    fs::rename(&tmp_path, &final_path)?;
+    Ok(())
+}
+
+/// Loads persisted capture preferences from `${data_dir}/capture.json`, falling back to defaults.
+pub(crate) fn load_persisted_capture_options(data_dir: &Path) -> CaptureOptions {
+    let path = data_dir.join(CAPTURE_OPTIONS_FILE_NAME);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return CaptureOptions::default();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return CaptureOptions::default();
+    };
+    let defaults = CaptureOptions::default();
+    CaptureOptions {
+        save_images: val
+            .get("saveImages")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.save_images),
+        save_files: val
+            .get("saveFiles")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.save_files),
+        auto_deduplicate: val
+            .get("autoDeduplicate")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.auto_deduplicate),
+    }
+}
+
+/// Atomically persists capture preferences to `${data_dir}/capture.json`.
+pub(crate) fn save_persisted_capture_options(
+    data_dir: &Path,
+    opts: &CaptureOptions,
+) -> Result<(), StoreError> {
+    let payload = serde_json::json!({
+        "saveImages": opts.save_images,
+        "saveFiles": opts.save_files,
+        "autoDeduplicate": opts.auto_deduplicate,
+    });
+    let bytes =
+        serde_json::to_vec(&payload).map_err(|err| StoreError::InvalidData(err.to_string()))?;
+    let tmp_path = data_dir.join(format!(
+        "{CAPTURE_OPTIONS_FILE_NAME}.tmp.{}",
+        std::process::id()
+    ));
+    let final_path = data_dir.join(CAPTURE_OPTIONS_FILE_NAME);
     fs::write(&tmp_path, bytes)?;
     fs::rename(&tmp_path, &final_path)?;
     Ok(())

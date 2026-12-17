@@ -14,6 +14,12 @@ export interface CopyOptions {
 	plain?: boolean;
 }
 
+export interface PasteBehaviorOptions {
+	moveToTop: boolean;
+	trimWhitespace: boolean;
+	stripTrackingParams: boolean;
+}
+
 export interface FileEntryStatus {
 	path: string;
 	name: string;
@@ -70,6 +76,13 @@ export function copyClip(
 	opts?: CopyOptions,
 ): Promise<void> {
 	return Paste.copy(id, opts);
+}
+
+export function setPasteOptions(opts: PasteBehaviorOptions): void {
+	const paste = Paste as typeof Paste & {
+		setOptions?: (options: PasteBehaviorOptions) => void;
+	};
+	paste.setOptions?.(opts);
 }
 
 export function checkClipFiles(

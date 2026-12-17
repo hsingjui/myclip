@@ -19,16 +19,17 @@ use tokio::sync::{broadcast, oneshot};
 use super::{
     cleanup::{
         DEFAULT_AGE_CLEANUP_INTERVAL, delete_clip_ids, exec_cleanup_orphans, exec_prune,
-        load_persisted_limits, save_persisted_limits,
+        load_persisted_capture_options, load_persisted_limits, save_persisted_capture_options,
+        save_persisted_limits,
     },
     schema::{
         INLINE_BLOB_THRESHOLD, configure_read_connection, configure_write_connection, migrate,
     },
     types::{
-        ClearOptions, ClipFilter, ClipItem, ClipKind, ClipListQuery, ClipListResult, ClipPreview,
-        NewClip, PreviewFileEntry, StoreChangeEvent, StoreChangeReason, StoreLimits, StoreUsage,
-        StoredClipFile, StoredClipFormat, UpsertOutcome, build_search_pinyin,
-        normalize_search_text, sha256_hex,
+        CaptureOptions, ClearOptions, ClipFilter, ClipItem, ClipKind, ClipListQuery,
+        ClipListResult, ClipPreview, NewClip, PreviewFileEntry, StoreChangeEvent,
+        StoreChangeReason, StoreLimits, StoreUsage, StoredClipFile, StoredClipFormat,
+        UpsertOutcome, build_search_pinyin, normalize_search_text, sha256_hex,
     },
 };
 
@@ -93,6 +94,7 @@ pub struct StoreEngine {
     paused: Arc<AtomicBool>,
     cleanup_deferred: Arc<AtomicBool>,
     limits: Arc<Mutex<StoreLimits>>,
+    capture_options: Arc<Mutex<CaptureOptions>>,
     changes: broadcast::Sender<StoreChangeEvent>,
 }
 
@@ -139,6 +141,7 @@ impl StoreEngine {
         let paused = Arc::new(AtomicBool::new(false));
         let cleanup_deferred = Arc::new(AtomicBool::new(false));
         let limits = Arc::new(Mutex::new(initial_limits));
+        let capture_options = Arc::new(Mutex::new(load_persisted_capture_options(&data_dir)));
         let (changes, _) = broadcast::channel(CHANGE_CHANNEL_CAPACITY);
 
         let (write_tx, write_rx) = mpsc::channel::<WriteCmd>();
@@ -148,6 +151,7 @@ impl StoreEngine {
         let writer_paused = Arc::clone(&paused);
         let writer_cleanup_deferred = Arc::clone(&cleanup_deferred);
         let writer_limits = Arc::clone(&limits);
+        let writer_capture_options = Arc::clone(&capture_options);
         let writer_changes = changes.clone();
         let writer_thread = thread::Builder::new()
             .name("myclip-store-writer".into())
@@ -158,6 +162,7 @@ impl StoreEngine {
                     writer_paused,
                     writer_cleanup_deferred,
                     writer_limits,
+                    writer_capture_options,
                     writer_changes,
                     age_cleanup_interval,
                     write_rx,
@@ -180,6 +185,7 @@ impl StoreEngine {
             paused,
             cleanup_deferred,
             limits,
+            capture_options,
             changes,
         })
     }
@@ -229,6 +235,22 @@ impl StoreEngine {
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default()
+    }
+
+    /// Returns a snapshot of the currently configured clipboard capture preferences.
+    pub fn capture_options(&self) -> CaptureOptions {
+        self.capture_options
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    /// Updates and persists clipboard capture preferences (`saveImages`, `saveFiles`, `autoDeduplicate`).
+    pub fn set_capture_options(&self, opts: CaptureOptions) {
+        if let Ok(mut guard) = self.capture_options.lock() {
+            *guard = opts.clone();
+        }
+        let _ = save_persisted_capture_options(&self.data_dir, &opts);
     }
 
     /// Subscribes to store mutation events.
@@ -464,6 +486,7 @@ fn run_writer(
     paused: Arc<AtomicBool>,
     cleanup_deferred: Arc<AtomicBool>,
     limits: Arc<Mutex<StoreLimits>>,
+    capture_options: Arc<Mutex<CaptureOptions>>,
     changes: broadcast::Sender<StoreChangeEvent>,
     age_cleanup_interval: Duration,
     rx: mpsc::Receiver<WriteCmd>,
@@ -503,12 +526,17 @@ fn run_writer(
         match cmd {
             WriteCmd::Upsert { clip, reply } => {
                 let current_limits = limits.lock().map(|guard| guard.clone()).unwrap_or_default();
+                let auto_deduplicate = capture_options
+                    .lock()
+                    .map(|guard| guard.auto_deduplicate)
+                    .unwrap_or(true);
                 let defer = cleanup_deferred.load(Ordering::SeqCst);
                 let res = exec_upsert(
                     &mut conn,
                     &data_dir,
                     paused.load(Ordering::SeqCst),
                     &current_limits,
+                    auto_deduplicate,
                     defer,
                     clip,
                 );
@@ -525,12 +553,17 @@ fn run_writer(
             }
             WriteCmd::UpsertBlocking { clip, reply } => {
                 let current_limits = limits.lock().map(|guard| guard.clone()).unwrap_or_default();
+                let auto_deduplicate = capture_options
+                    .lock()
+                    .map(|guard| guard.auto_deduplicate)
+                    .unwrap_or(true);
                 let defer = cleanup_deferred.load(Ordering::SeqCst);
                 let res = exec_upsert(
                     &mut conn,
                     &data_dir,
                     paused.load(Ordering::SeqCst),
                     &current_limits,
+                    auto_deduplicate,
                     defer,
                     clip,
                 );
@@ -614,7 +647,7 @@ fn run_writer(
                     && *changed
                 {
                     let _ = changes.send(StoreChangeEvent {
-                        reason: StoreChangeReason::Upsert,
+                        reason: StoreChangeReason::Touch,
                         clip_id: Some(id),
                     });
                 }
@@ -1086,6 +1119,7 @@ fn exec_upsert(
     data_dir: &Path,
     paused: bool,
     limits: &StoreLimits,
+    auto_deduplicate: bool,
     defer_prune: bool,
     clip: NewClip,
 ) -> Result<UpsertOutcome, StoreError> {
@@ -1110,25 +1144,27 @@ fn exec_upsert(
     let now_ms = clip.timestamp_ms.unwrap_or_else(now_epoch_ms);
 
     // Since writes are serialized on a single writer thread, check for an existing
-    // duplicate before hashing or writing any blob files to disk.
-    let existing_id: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM clips WHERE hash = ?1",
-            params![clip.hash],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(id) = existing_id {
-        // File metadata (size, icon) can change between copies of the same paths.
-        let refreshed_meta = clip
-            .meta
-            .as_deref()
-            .filter(|_| clip.kind == ClipKind::Files);
-        conn.execute(
-            "UPDATE clips SET last_used_at = ?1, source_app = COALESCE(?2, source_app), meta = COALESCE(?3, meta) WHERE id = ?4",
-            params![now_ms, clip.source_app, refreshed_meta, id],
-        )?;
-        return Ok(UpsertOutcome::Deduplicated(id));
+    // duplicate before writing any blob files to disk when deduplication is enabled.
+    if auto_deduplicate {
+        let existing_id: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM clips WHERE hash = ?1 ORDER BY last_used_at DESC, id DESC LIMIT 1",
+                params![clip.hash],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = existing_id {
+            // File metadata (size, icon) can change between copies of the same paths.
+            let refreshed_meta = clip
+                .meta
+                .as_deref()
+                .filter(|_| clip.kind == ClipKind::Files);
+            conn.execute(
+                "UPDATE clips SET last_used_at = ?1, source_app = COALESCE(?2, source_app), meta = COALESCE(?3, meta) WHERE id = ?4",
+                params![now_ms, clip.source_app, refreshed_meta, id],
+            )?;
+            return Ok(UpsertOutcome::Deduplicated(id));
+        }
     }
 
     let search_text = normalize_search_text(&clip.search_text);

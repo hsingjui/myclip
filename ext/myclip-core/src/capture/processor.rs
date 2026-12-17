@@ -57,6 +57,8 @@ pub enum CaptureOutcome {
     SkippedMarker,
     /// Clipboard contained no supported non-empty content.
     SkippedEmpty,
+    /// Content kind is disabled in capture preferences (e.g. `saveImages` or `saveFiles` is `false`).
+    SkippedDisabled,
     /// Image exceeded `StoreLimits::max_image_bytes` (default 20 MB).
     SkippedOversized,
 }
@@ -219,12 +221,16 @@ pub fn capture_once(
     }
 
     let source_app = source.source_app();
+    let capture_opts = store.capture_options();
 
     // Priority: files > image > rich > text
     if source.has(ContentFormat::Files)
         && let Some(raw_files) = source.get_files()
         && let Some(mut clip) = build_files_clip(&raw_files)
     {
+        if !capture_opts.save_files {
+            return Ok(CaptureOutcome::SkippedDisabled);
+        }
         clip.source_app = source_app;
         let first = clip.files.first();
         let thumb = first.and_then(|file| build_file_thumbnail(file, store.data_dir()));
@@ -236,17 +242,22 @@ pub fn capture_once(
         return upsert_and_map(store, clip, created_thumb.as_deref());
     }
 
-    if source.has(ContentFormat::Image)
-        && let Some(png_bytes) = source.get_image_png()
-        && !png_bytes.is_empty()
-    {
-        let max_image_bytes = store.limits().max_image_bytes;
-        if max_image_bytes > 0 && (png_bytes.len() as u64) > max_image_bytes {
-            return Ok(CaptureOutcome::SkippedOversized);
+    if source.has(ContentFormat::Image) {
+        if !capture_opts.save_images {
+            return Ok(CaptureOutcome::SkippedDisabled);
         }
-        if let Some((mut clip, created_thumb)) = build_image_clip(png_bytes, store.data_dir())? {
-            clip.source_app = source_app;
-            return upsert_and_map(store, clip, created_thumb.as_deref());
+        if let Some(png_bytes) = source.get_image_png()
+            && !png_bytes.is_empty()
+        {
+            let max_image_bytes = store.limits().max_image_bytes;
+            if max_image_bytes > 0 && (png_bytes.len() as u64) > max_image_bytes {
+                return Ok(CaptureOutcome::SkippedOversized);
+            }
+            if let Some((mut clip, created_thumb)) = build_image_clip(png_bytes, store.data_dir())?
+            {
+                clip.source_app = source_app;
+                return upsert_and_map(store, clip, created_thumb.as_deref());
+            }
         }
     }
 

@@ -637,3 +637,61 @@ fn macos_clipboard_contents_all_formats_with_self_write_marker() {
     let _ = hash_text("x");
     let _ = hash_image(&[1, 2, 3]);
 }
+
+#[test]
+fn apply_text_transforms_trims_and_strips_tracking_params() {
+    use super::{apply_text_transforms, strip_tracking_params_in_text};
+
+    assert_eq!(
+        strip_tracking_params_in_text(
+            "Check https://example.com/item?id=42&utm_source=x&fbclid=abc#top, ok?"
+        ),
+        "Check https://example.com/item?id=42#top, ok?"
+    );
+    assert_eq!(
+        strip_tracking_params_in_text("https://example.com/page?utm_medium=social&si=123"),
+        "https://example.com/page"
+    );
+    assert_eq!(
+        strip_tracking_params_in_text("plain text without url ?utm_source=1"),
+        "plain text without url ?utm_source=1"
+    );
+
+    // Modifying a rich payload clears stale HTML/RTF so the cleaned plain text is pasted.
+    let modified = apply_text_transforms(
+        ClipboardWritePayload::RichOrText {
+            plain: Some("  https://example.com/?a=1&utm_campaign=test  ".into()),
+            html: Some("<a href='https://example.com/?a=1&utm_campaign=test'>link</a>".into()),
+            rtf: Some("{\\rtf1 link}".into()),
+        },
+        true,
+        true,
+    );
+    assert_eq!(
+        modified,
+        ClipboardWritePayload::RichOrText {
+            plain: Some("https://example.com/?a=1".into()),
+            html: None,
+            rtf: None,
+        }
+    );
+
+    // Unchanged rich payload preserves HTML and RTF.
+    let preserved = apply_text_transforms(
+        ClipboardWritePayload::RichOrText {
+            plain: Some("clean text".into()),
+            html: Some("<b>clean text</b>".into()),
+            rtf: Some("{\\rtf1 clean text}".into()),
+        },
+        true,
+        true,
+    );
+    assert_eq!(
+        preserved,
+        ClipboardWritePayload::RichOrText {
+            plain: Some("clean text".into()),
+            html: Some("<b>clean text</b>".into()),
+            rtf: Some("{\\rtf1 clean text}".into()),
+        }
+    );
+}

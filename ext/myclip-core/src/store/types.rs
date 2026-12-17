@@ -140,6 +140,27 @@ impl Default for StoreLimits {
     }
 }
 
+/// Clipboard capture preferences configured via `Store.setCaptureOptions`.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct CaptureOptions {
+    /// Whether image clips are captured and saved.
+    pub save_images: bool,
+    /// Whether file/folder clips are captured and saved.
+    pub save_files: bool,
+    /// Whether identical clips are merged by bumping the existing entry instead of inserting duplicates.
+    pub auto_deduplicate: bool,
+}
+
+impl Default for CaptureOptions {
+    fn default() -> Self {
+        Self {
+            save_images: true,
+            save_files: true,
+            auto_deduplicate: true,
+        }
+    }
+}
+
 /// File entry included in a clip preview payload.
 #[derive(Debug, Clone, PartialEq, Eq, JsObject)]
 pub struct PreviewFileEntry {
@@ -211,6 +232,8 @@ pub enum StoreChangeReason {
     /// A clip was inserted or deduplicated to the top.
     #[default]
     Upsert,
+    /// An existing clip's usage timestamp/count was updated without a new clipboard capture.
+    Touch,
     /// A clip was removed.
     Remove,
     /// A clip's pinned state changed.

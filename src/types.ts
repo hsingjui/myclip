@@ -40,12 +40,24 @@ export interface StoreLimits {
 	maxImageBytes: number;
 }
 
+export interface CaptureOptions {
+	saveImages: boolean;
+	saveFiles: boolean;
+	autoDeduplicate: boolean;
+}
+
 export interface StoreUsage {
 	count: number;
 	bytes: number;
 }
 
-export type StoreChangeReason = "upsert" | "remove" | "pin" | "clear" | "prune";
+export type StoreChangeReason =
+	| "upsert"
+	| "touch"
+	| "remove"
+	| "pin"
+	| "clear"
+	| "prune";
 
 export interface StoreChangeEvent {
 	reason: StoreChangeReason;

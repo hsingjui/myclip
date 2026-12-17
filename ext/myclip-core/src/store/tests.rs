@@ -1183,3 +1183,63 @@ async fn blocking_upsert_respects_deferred_cleanup_while_picker_open() {
     let _ = engine.flush_deferred_cleanup().await.unwrap();
     assert_eq!(engine.usage().await.unwrap().count, 1);
 }
+
+#[tokio::test]
+async fn capture_options_persist_control_dedup_and_touch_emits_touch_reason() {
+    use super::CaptureOptions;
+
+    let dir = TempDir::new().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    let clip_id = {
+        let engine = StoreEngine::open(dir.path()).unwrap();
+        let mut rx = engine.subscribe_changes();
+
+        engine.set_capture_options(CaptureOptions {
+            save_images: false,
+            save_files: false,
+            auto_deduplicate: false,
+        });
+
+        let UpsertOutcome::Inserted(id1) = engine
+            .upsert_clip(text_clip("duplicate text", now))
+            .await
+            .unwrap()
+        else {
+            panic!("expected first Inserted");
+        };
+        let UpsertOutcome::Inserted(id2) = engine
+            .upsert_clip(text_clip("duplicate text", now + 10))
+            .await
+            .unwrap()
+        else {
+            panic!("expected second Inserted when auto_deduplicate is false");
+        };
+        assert_ne!(id1, id2);
+        assert_eq!(engine.usage().await.unwrap().count, 2);
+
+        // Drain the two Upsert events, then verify touch_used emits Touch rather than Upsert.
+        assert_eq!(rx.recv().await.unwrap().reason, StoreChangeReason::Upsert);
+        assert_eq!(rx.recv().await.unwrap().reason, StoreChangeReason::Upsert);
+        engine.touch_used(id1, Some(now + 20)).await.unwrap();
+        let touch_event = rx.recv().await.unwrap();
+        assert_eq!(touch_event.reason, StoreChangeReason::Touch);
+        assert_eq!(touch_event.clip_id, Some(id1));
+        id1
+    };
+
+    // Reopening preserves persisted capture options.
+    let reopened = StoreEngine::open(dir.path()).unwrap();
+    assert_eq!(
+        reopened.capture_options(),
+        CaptureOptions {
+            save_images: false,
+            save_files: false,
+            auto_deduplicate: false,
+        }
+    );
+    assert!(reopened.get_clip(clip_id).await.unwrap().is_some());
+}
