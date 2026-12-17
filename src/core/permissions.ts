@@ -1,4 +1,12 @@
-import { batch, Clipboard, computed, platform, signal, Storage } from "nsh";
+import {
+	batch,
+	Clipboard,
+	computed,
+	platform,
+	reduceMotion,
+	signal,
+	Storage,
+} from "nsh";
 import { displays, isAvailable, Window } from "nsh/desktop";
 import type { Bounds } from "nsh/types";
 import {
@@ -143,7 +151,7 @@ export function computeCompactOnboardingBounds(
 	};
 }
 
-function applyOnboardingWindowLayout(compact: boolean): void {
+function applyOnboardingWindowLayout(compact: boolean, animated = false): void {
 	if (!isAvailable) {
 		return;
 	}
@@ -151,9 +159,13 @@ function applyOnboardingWindowLayout(compact: boolean): void {
 	if (!win) {
 		return;
 	}
+	const shouldAnimate = animated && !reduceMotion();
 	const primary = displays().find((d) => d.primary) ?? displays()[0];
 	if (compact) {
-		win.setBounds(computeCompactOnboardingBounds(primary?.visibleBounds));
+		win.setBounds({
+			...computeCompactOnboardingBounds(primary?.visibleBounds),
+			animated: shouldAnimate,
+		});
 	} else if (primary) {
 		const vb = primary.visibleBounds;
 		win.setBounds({
@@ -166,6 +178,7 @@ function applyOnboardingWindowLayout(compact: boolean): void {
 				),
 			},
 			size: { ...ONBOARDING_FULL_SIZE },
+			animated: shouldAnimate,
 		});
 	}
 }
@@ -242,7 +255,7 @@ export async function refreshAccessibilityStatus(): Promise<AccessibilityStatus>
 					onboardingCompact.set(false);
 					onboardingStep.set("shortcut");
 				});
-				applyOnboardingWindowLayout(false);
+				applyOnboardingWindowLayout(false, true);
 			} else {
 				batch(() => {
 					onboardingCompact.set(false);
@@ -327,13 +340,13 @@ export function openSystemAccessibilityAndCompact(): void {
 		return;
 	}
 	onboardingCompact.set(true);
-	applyOnboardingWindowLayout(true);
+	applyOnboardingWindowLayout(true, true);
 	startAccessibilityPolling();
 }
 
 export function expandOnboarding(): void {
 	onboardingCompact.set(false);
-	applyOnboardingWindowLayout(false);
+	applyOnboardingWindowLayout(false, true);
 }
 
 export function triggerAppIconDrag(): void {
