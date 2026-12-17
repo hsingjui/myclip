@@ -109,7 +109,12 @@ export const targetAppName = signal<string | null>(null);
 const pickerOrigin = signal<Point>({ x: 0, y: 0 });
 export const recordingPaused = signal(false);
 export const shortcutConflict = signal<string | null>(null);
-export const contextMenuOpen = signal(false);
+export const rowContextMenu = signal<{
+	position: Point;
+	actions: { id: string; label: string; run: () => void }[];
+} | null>(null);
+export const rowContextMenuIndex = signal(-1);
+const contextMenuOpen = computed(() => rowContextMenu() !== null);
 const pickerHovered = signal(false);
 const pickerFooterClosing = signal(false);
 export const lastPickerAction = signal<PickerActionRecord | null>(null);
@@ -117,7 +122,6 @@ export const lastPickerAction = signal<PickerActionRecord | null>(null);
 export const pickerFooterExpanded = computed(
 	() =>
 		pickerHovered() ||
-		contextMenuOpen() ||
 		pasteFallbackNotice() !== null ||
 		isAccessibilityDenied(),
 );
@@ -823,11 +827,6 @@ export function togglePreview(): void {
 	}
 }
 
-export function closePreview(): void {
-	cancelHoverPreview();
-	setActivePreview(null);
-}
-
 function clearPickerHoverLeaveTimer(): void {
 	if (pickerHoverLeaveTimer !== null) {
 		clearTimeout(pickerHoverLeaveTimer);
@@ -878,6 +877,7 @@ export function hidePicker(): void {
 	previewWindowShown = false;
 	batch(() => {
 		pickerVisible.set(false);
+		closeRowContextMenu();
 		pickerHovered.set(false);
 		pickerFooterClosing.set(false);
 		searchInputFocused.set(false);
@@ -929,6 +929,7 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 	}
 
 	batch(() => {
+		closeRowContextMenu();
 		searchQuery.set("");
 		searchCursor.set(0);
 		searchActive.set(false);
@@ -1028,9 +1029,74 @@ export function togglePicker(options?: { trayBounds?: Bounds | null }): void {
 }
 
 export function handlePickerFocusChange(focused: boolean): void {
-	if (!focused && pickerVisible() && !contextMenuOpen()) {
+	if (!focused && pickerVisible()) {
 		hidePicker();
 	}
+}
+
+export function openRowContextMenu(
+	item: ClipItem,
+	position: Point,
+	fromKeyboard: boolean,
+): void {
+	cancelHoverPreview();
+	batch(() => {
+		setActivePreview(null);
+		rowContextMenuIndex.set(fromKeyboard ? 0 : -1);
+		rowContextMenu.set({
+			position,
+			actions: [
+				{
+					id: "paste",
+					label: "粘贴",
+					run: () => void pasteClip(item, { plain: false }),
+				},
+				{
+					id: "paste-plain",
+					label: item.kind === "files" ? "粘贴为路径文本" : "纯文本粘贴",
+					run: () => void pasteClip(item, { plain: true }),
+				},
+				{ id: "copy", label: "复制", run: () => void copyClip(item) },
+				{
+					id: "pin",
+					label: item.pinned ? "取消收藏" : "收藏",
+					run: () => void togglePinClip(item),
+				},
+				{ id: "delete", label: "删除", run: () => void deleteClip(item) },
+			],
+		});
+	});
+}
+
+export function closeRowContextMenu(): void {
+	rowContextMenu.set(null);
+}
+
+export function chooseRowContextMenuAction(index: number): void {
+	const action = rowContextMenu()?.actions[index];
+	if (action) {
+		closeRowContextMenu();
+		action.run();
+	}
+}
+
+function handleRowContextMenuKey(key: string): boolean {
+	const menu = rowContextMenu();
+	if (!menu) {
+		return false;
+	}
+	if (key === "Escape") {
+		closeRowContextMenu();
+	} else if (key === "Enter") {
+		chooseRowContextMenuAction(rowContextMenuIndex());
+	} else if (key === "ArrowUp" || key === "ArrowDown") {
+		const index = rowContextMenuIndex();
+		const count = menu.actions.length;
+		const next =
+			key === "ArrowUp" ? (index < 0 ? count - 1 : index - 1) : index + 1;
+		rowContextMenuIndex.set((next + count) % count);
+	}
+	return true;
 }
 
 export async function pasteClip(
@@ -1154,6 +1220,12 @@ export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
 	if (!pickerVisible()) {
 		return;
 	}
+	if (contextMenuOpen()) {
+		if (event.kind === "navigation") {
+			handleRowContextMenuKey(event.key);
+		}
+		return;
+	}
 	if (event.kind === "printable") {
 		if (searchActive()) {
 			insertSearchText(event.key);
@@ -1258,9 +1330,7 @@ export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
 			break;
 		}
 		case "Escape":
-			if (previewItem() !== null) {
-				closePreview();
-			} else if (searchActive()) {
+			if (searchActive()) {
 				clearSearch();
 			} else {
 				hidePicker();
@@ -1303,13 +1373,12 @@ export function syncWindowsPickerHooks(os: string = platform.os): void {
 		return;
 	}
 	const visible = pickerVisible();
-	const menuOpen = contextMenuOpen();
 
 	if (visible) {
 		if (!stopOutsidePress) {
 			try {
 				stopOutsidePress = onOutsidePickerPress(() => {
-					if (pickerVisible() && !contextMenuOpen()) {
+					if (pickerVisible()) {
 						hidePicker();
 					}
 				});
@@ -1327,8 +1396,7 @@ export function syncWindowsPickerHooks(os: string = platform.os): void {
 		}
 	}
 
-	const shouldCaptureKeys = visible && !menuOpen;
-	if (shouldCaptureKeys) {
+	if (visible) {
 		if (!browseKeysCaptured) {
 			try {
 				captureBrowseKeys(handleCapturedBrowseKey);
@@ -1373,7 +1441,7 @@ export function teardownWindowsPickerHooks(): void {
  * `<Input>` actually receives focus (structured shortcuts are bound via `bindPickerKeymap`).
  */
 export function handlePickerKeyDown(e: KeyEvent): boolean {
-	if (!pickerVisible() || e.isComposing) {
+	if (!pickerVisible() || e.isComposing || contextMenuOpen()) {
 		return false;
 	}
 	if (!searchActive()) {
@@ -1405,42 +1473,44 @@ export function handlePickerKeyDown(e: KeyEvent): boolean {
 	return false;
 }
 
+function canBrowse(): boolean {
+	return pickerVisible() && !contextMenuOpen();
+}
+
 export function bindPickerKeymap(): void {
 	const alwaysBindings: Record<string, () => void> = {
 		escape: () => {
-			if (!pickerVisible()) return;
-			if (previewItem() !== null) {
-				closePreview();
-			} else if (searchActive()) {
+			if (!pickerVisible() || handleRowContextMenuKey("Escape")) return;
+			if (searchActive()) {
 				clearSearch();
 			} else {
 				hidePicker();
 			}
 		},
 		tab: () => {
-			if (!pickerVisible()) return;
+			if (!canBrowse()) return;
 			nextPage();
 		},
 		"shift+tab": () => {
-			if (!pickerVisible()) return;
+			if (!canBrowse()) return;
 			prevPage();
 		},
 		enter: () => {
-			if (!pickerVisible()) return;
+			if (!pickerVisible() || handleRowContextMenuKey("Enter")) return;
 			const item = selectedClip();
 			if (item) {
 				void activateClip(item);
 			}
 		},
 		"shift+enter": () => {
-			if (!pickerVisible()) return;
+			if (!canBrowse()) return;
 			const item = selectedClip();
 			if (item) {
 				void activateClip(item, { invertPlain: true });
 			}
 		},
 		"mod+f": () => {
-			if (!pickerVisible()) return;
+			if (!canBrowse()) return;
 			openSearch();
 		},
 	};
@@ -1448,11 +1518,11 @@ export function bindPickerKeymap(): void {
 	for (let digit = 0; digit <= 9; digit += 1) {
 		const rowIdx = digitToRowIndex(digit);
 		alwaysBindings[`alt+${digit}`] = () => {
-			if (!pickerVisible()) return;
+			if (!canBrowse()) return;
 			selectIndex(rowIdx);
 		};
 		alwaysBindings[`mod+${digit}`] = () => {
-			if (!pickerVisible()) return;
+			if (!canBrowse()) return;
 			const item = clipItems()[rowIdx];
 			if (item) {
 				void activateClip(item);
@@ -1469,11 +1539,11 @@ export function bindPickerKeymap(): void {
 	keymap.bind(
 		{
 			up: () => {
-				if (!pickerVisible()) return;
+				if (!pickerVisible() || handleRowContextMenuKey("ArrowUp")) return;
 				moveSelection(-1);
 			},
 			down: () => {
-				if (!pickerVisible()) return;
+				if (!pickerVisible() || handleRowContextMenuKey("ArrowDown")) return;
 				moveSelection(1);
 			},
 		},
@@ -1487,40 +1557,40 @@ export function bindPickerKeymap(): void {
 
 	const browseBindings: Record<string, () => void> = {
 		"mod+c": () => {
-			if (!pickerVisible()) return;
+			if (!canBrowse()) return;
 			const item = selectedClip();
 			if (item) {
 				void copyClip(item);
 			}
 		},
 		"mod+p": () => {
-			if (!pickerVisible()) return;
+			if (!canBrowse()) return;
 			const item = selectedClip();
 			if (item) {
 				void togglePinClip(item);
 			}
 		},
 		delete: () => {
-			if (!pickerVisible()) return;
+			if (!canBrowse()) return;
 			const item = selectedClip();
 			if (item) {
 				void deleteClip(item);
 			}
 		},
 		space: () => {
-			if (!pickerVisible()) return;
+			if (!canBrowse()) return;
 			if (searchQuery().length === 0) {
 				togglePreview();
 			}
 		},
 		left: () => {
-			if (!pickerVisible()) return;
+			if (!canBrowse()) return;
 			if (searchQuery().length === 0) {
 				shiftCategory(-1);
 			}
 		},
 		right: () => {
-			if (!pickerVisible()) return;
+			if (!canBrowse()) return;
 			if (searchQuery().length === 0) {
 				shiftCategory(1);
 			}
@@ -1529,7 +1599,7 @@ export function bindPickerKeymap(): void {
 
 	if (platform.os === "macos") {
 		browseBindings["ctrl+f"] = () => {
-			if (!pickerVisible()) return;
+			if (!canBrowse()) return;
 			openSearch();
 		};
 	}
@@ -1537,7 +1607,7 @@ export function bindPickerKeymap(): void {
 	for (let digit = 0; digit <= 9; digit += 1) {
 		const rowIdx = digitToRowIndex(digit);
 		browseBindings[String(digit)] = () => {
-			if (!pickerVisible() || searchActive()) return;
+			if (!canBrowse() || searchActive()) return;
 			const item = clipItems()[rowIdx];
 			if (item) {
 				void activateClip(item);

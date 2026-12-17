@@ -2,12 +2,15 @@ import { describe, expect, open, test } from "nsh/test";
 import type { KeyEvent } from "nsh/types";
 import {
 	clearSearch,
+	clipItems,
 	handleCapturedBrowseKey,
 	handlePickerKeyDown,
 	pickerVisible,
+	previewItem,
 	searchActive,
 	searchCursor,
 	searchQuery,
+	selectedIndex,
 	setSearchInputFocused,
 	syncWindowsPickerHooks,
 	teardownWindowsPickerHooks,
@@ -437,6 +440,34 @@ describe("picker window & interactions", () => {
 		expect(app.accessibility("id:category-all")?.selected).toBe(true);
 	});
 
+	test("closes picker and preview on single Escape or focus loss", async () => {
+		const stub = createStoreStub(makeSampleClips());
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			modules: stub.modules,
+		});
+		await app.reopen();
+
+		await app.keyboard.press("space");
+		expect(app.shows("id:picker-preview")).toBe(true);
+
+		await app.keyboard.press("escape");
+		expect(app.window("picker").state()?.visible).toBe(false);
+		expect(app.shows("id:picker-preview")).toBe(false);
+
+		await app.reopen();
+		await app.keyboard.press("space");
+		expect(app.shows("id:picker-preview")).toBe(true);
+
+		// Focusing another window blurs the picker and closes both picker and preview.
+		await app.hover("id:picker-root");
+		await app.waitFor("id:footer-settings");
+		await app.press("id:footer-settings");
+		expect(app.window("settings").state()?.visible).toBe(true);
+		expect(app.window("picker").state()?.visible).toBe(false);
+		expect(app.shows("id:picker-preview")).toBe(false);
+	});
+
 	test("filters by category and debounces search with two-step Escape", async () => {
 		const stub = createStoreStub(makeSampleClips());
 		const app = await open("./App.tsx", {
@@ -539,18 +570,21 @@ describe("picker window & interactions", () => {
 		await app.reopen();
 
 		await app.rightClick("id:clip-row-0");
-		const menuLabels = (app.menu() ?? []).map((entry) => entry.label);
-		expect(menuLabels).toContain("粘贴");
-		expect(menuLabels).toContain("纯文本粘贴");
-		expect(menuLabels).toContain("复制");
-		expect(menuLabels).toContain("收藏");
-		expect(menuLabels).toContain("删除");
+		expect(app.shows("id:clip-row-menu")).toBe(true);
+		const texts = app.texts();
+		expect(texts).toContain("粘贴");
+		expect(texts).toContain("纯文本粘贴");
+		expect(texts).toContain("复制");
+		expect(texts).toContain("收藏");
+		expect(texts).toContain("删除");
 
-		await app.chooseMenuItem("收藏");
+		await app.press("id:clip-row-menu-pin");
 		expect(stub.pinnedCalls).toEqual([{ id: 1, pinned: true }]);
+		expect(app.shows("id:clip-row-menu")).toBe(false);
 
 		await app.rightClick("id:clip-row-0");
-		await app.chooseMenuItem("删除");
+		expect(app.shows("id:clip-row-menu")).toBe(true);
+		await app.press("id:clip-row-menu-delete");
 		expect(stub.removedIds).toEqual([1]);
 		expect(app.texts()).not.toContain("剪贴板条目 0");
 	});
@@ -920,11 +954,22 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 		expect(captureKeysCalls).toBe(1);
 	});
 
+	test("Windows captured Escape closes both preview and picker in a single press", () => {
+		clipItems.set(makeSampleClips());
+		selectedIndex.set(0);
+		pickerVisible.set(true);
+		clearSearch();
+
+		captureBrowseKey("navigation", " ");
+		expect(previewItem()?.id).toBe(1);
+
+		captureBrowseKey("navigation", "Escape");
+		expect(pickerVisible()).toBe(false);
+		expect(previewItem()).toBeNull();
+	});
+
 	test("pastes without stealing or restoring focus on Windows", async () => {
 		const events: string[] = [];
-		const captured: { listener: ((event: CapturedKeyEvent) => void) | null } = {
-			listener: null,
-		};
 
 		const stub = createStoreStub(makeSampleClips());
 		const modules = {
@@ -948,9 +993,7 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 					events.push(`paste:${id}`);
 					return stub.modules["myclip-core"]["Paste.paste"](id, opts);
 				},
-				"Hotkey.captureKeys": (listener: typeof captured.listener) => {
-					captured.listener = listener;
-				},
+				"Hotkey.captureKeys": () => {},
 				"Hotkey.onOutsidePress": () => () => {},
 				"Hotkey.setSystemShortcut": () => true,
 			},
@@ -974,23 +1017,16 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 			opts: { plain: true, restoreFocus: false },
 		});
 
-		// 2. Search mode Enter via captured hook keeps picker unfocused
+		// 2. Search mode keeps picker unfocused and pastes without restoring focus
 		events.length = 0;
 		await app.reopen();
 		await app.hover("id:picker-root");
 		await app.waitFor("id:footer-search");
 		await app.press("id:footer-search");
 		await app.clock?.runFor(10);
+		expect(app.shows("id:picker-search-input")).toBe(true);
 		expect(app.window("picker").state()?.focused).not.toBe(true);
-		captured.listener?.({
-			kind: "navigation",
-			key: "Enter",
-			vkCode: 0x0d,
-			scanCode: 0x1c,
-			shift: false,
-			ctrl: false,
-			alt: false,
-		});
+		await app.press("id:clip-row-0");
 		await app.clock?.runFor(20);
 		expect(events).toEqual(["hidePicker", "paste:1"]);
 		expect(stub.pasteCalls[1]).toEqual({

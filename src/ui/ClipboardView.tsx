@@ -18,12 +18,10 @@ import {
 	View,
 } from "nsh";
 import { Input } from "nsh/base";
-import { isAvailable, Menu, Window } from "nsh/desktop";
 import type {
 	InputRef,
 	MacOsBackdrop,
 	MacOsBackdropMaterial,
-	Point,
 	ViewRef,
 	WindowsBackdrop,
 } from "nsh/types";
@@ -34,14 +32,13 @@ import {
 	CLIP_IMAGE_ROW_HEIGHT,
 	CLIP_ROW_HEIGHT,
 	cancelHoverPreview,
+	chooseRowContextMenuAction,
 	clearSearch,
 	clipItems,
 	clipListHeight,
 	clipRowBoundsVersion,
 	clipRowGap,
-	contextMenuOpen,
-	copyClip,
-	deleteClip,
+	closeRowContextMenu,
 	getClipRowBounds,
 	handlePickerKeyDown,
 	hasImageThumbnail,
@@ -49,16 +46,20 @@ import {
 	listTransitionDirection,
 	listTransitionVersion,
 	nextPage,
+	openRowContextMenu,
 	openSearch,
 	PICKER_CATEGORIES,
 	type PickerCategory,
 	pageIndex,
 	pasteClip,
+	pickerBounds,
 	pickerFooterExpanded,
 	pickerFooterVisible,
 	pickerShowVersion,
 	pickerVisible,
 	prevPage,
+	rowContextMenu,
+	rowContextMenuIndex,
 	rowIndexToDigit,
 	scheduleHoverPreview,
 	searchActive,
@@ -73,7 +74,6 @@ import {
 	setPickerHovered,
 	setSearchInput,
 	setSearchInputFocused,
-	togglePinClip,
 	totalPages,
 } from "../core/clipboard";
 import {
@@ -431,52 +431,102 @@ function rowBadgeText(item: ClipItem, meta: ClipMetaInfo): string | null {
 	return null;
 }
 
-async function openRowContextMenu(item: ClipItem, at: Point): Promise<void> {
-	contextMenuOpen.set(true);
-	try {
-		await Menu.popup(
-			[
-				{
-					label: "粘贴",
-					onSelect: () => {
-						void pasteClip(item, { plain: false });
-					},
-				},
-				{
-					label: item.kind === "files" ? "粘贴为路径文本" : "纯文本粘贴",
-					onSelect: () => {
-						void pasteClip(item, { plain: true });
-					},
-				},
-				{
-					label: "复制",
-					onSelect: () => {
-						void copyClip(item);
-					},
-				},
-				{ type: "separator" },
-				{
-					label: item.pinned ? "取消收藏" : "收藏",
-					onSelect: () => {
-						void togglePinClip(item);
-					},
-				},
-				{
-					label: "删除",
-					destructive: true,
-					onSelect: () => {
-						void deleteClip(item);
-					},
-				},
-			],
-			at,
-		);
-	} finally {
-		contextMenuOpen.set(false);
-		if (isAvailable && pickerVisible() && platform.os === "macos") {
-			Window.get("picker")?.focus();
-		}
-	}
+const ROW_MENU_WIDTH = 168;
+const ROW_MENU_ITEM_HEIGHT = 32;
+const ROW_MENU_SEPARATOR_HEIGHT = 9;
+const ROW_MENU_MARGIN = 8;
+const ROW_MENU_PADDING = 4;
+
+function fitMenuAxis(at: number, menuSize: number, windowSize: number): number {
+	const max = windowSize - menuSize - ROW_MENU_MARGIN;
+	const start = at > max ? at - menuSize : at;
+	return Math.max(ROW_MENU_MARGIN, Math.min(start, max));
+}
+
+function ClipRowMenu() {
+	return (
+		<If when={rowContextMenu()}>
+			{(menu) => {
+				const height = () =>
+					menu().actions.length * ROW_MENU_ITEM_HEIGHT +
+					ROW_MENU_SEPARATOR_HEIGHT +
+					2 * (ROW_MENU_PADDING + 1);
+				return (
+					<View class="absolute inset-0" style={{ zIndex: 1 }}>
+						<View
+							class="absolute inset-0"
+							focusable={false}
+							onPress={closeRowContextMenu}
+							onContextMenu={closeRowContextMenu}
+						/>
+						<View
+							testID="clip-row-menu"
+							role="menu"
+							accessibilityLabel="剪贴板项操作"
+							class="absolute rounded-[12px] border border-border bg-popover"
+							style={{
+								left: fitMenuAxis(
+									menu().position.x,
+									ROW_MENU_WIDTH,
+									pickerBounds().size.width,
+								),
+								top: fitMenuAxis(
+									menu().position.y,
+									height(),
+									pickerBounds().size.height,
+								),
+								width: ROW_MENU_WIDTH,
+								height: height(),
+								padding: ROW_MENU_PADDING,
+							}}
+						>
+							<Each of={menu().actions} key={(action) => action.id}>
+								{(action, index) => (
+									<>
+										<If when={action().id === "pin"}>
+											<View
+												class="shrink-0 justify-center"
+												style={{ height: ROW_MENU_SEPARATOR_HEIGHT }}
+											>
+												<View class="h-px bg-border" />
+											</View>
+										</If>
+										<View
+											accessible
+											role="menuitem"
+											focusable={false}
+											testID={`clip-row-menu-${action().id}`}
+											accessibilityLabel={action().label}
+											accessibilityState={{
+												selected: rowContextMenuIndex() === index(),
+											}}
+											onMouseEnter={() => rowContextMenuIndex.set(index())}
+											onPress={() => chooseRowContextMenuAction(index())}
+											class="shrink-0 justify-center rounded-[8px] px-[8px]"
+											classList={{
+												"bg-muted": rowContextMenuIndex() === index(),
+											}}
+											style={{ height: ROW_MENU_ITEM_HEIGHT }}
+										>
+											<Text
+												class="text-[14px] leading-[20px]"
+												classList={{
+													"text-destructive": action().id === "delete",
+													"text-popover-foreground": action().id !== "delete",
+												}}
+											>
+												{action().label}
+											</Text>
+										</View>
+									</>
+								)}
+							</Each>
+						</View>
+					</View>
+				);
+			}}
+		</If>
+	);
 }
 
 function IconButton(props: {
@@ -821,8 +871,12 @@ function FloatingSearchBar() {
 									onBlur={() => {
 										setSearchInputFocused(false);
 									}}
-									onChange={(e) => setSearchInput(e.value)}
+									onChange={(e) => {
+										closeRowContextMenu();
+										setSearchInput(e.value);
+									}}
 									onSubmit={() => {
+										if (rowContextMenu()) return;
 										const item = selectedClip();
 										if (item) {
 											void activateClip(item);
@@ -919,7 +973,7 @@ function ClipRow(props: {
 			}}
 			onContextMenu={(e) => {
 				selectIndex(props.index);
-				void openRowContextMenu(props.item, e.pagePosition);
+				openRowContextMenu(props.item, e.pagePosition, e.pointerType === null);
 			}}
 			class="flex-row items-center gap-[8px] rounded-[8px] px-[10px]"
 			style={{
@@ -1737,6 +1791,7 @@ export function ClipboardView() {
 				</View>
 
 				<PickerBottomSection drawerY={drawerY} drawerOpacity={drawerOpacity} />
+				<ClipRowMenu />
 			</View>
 		</View>
 	);

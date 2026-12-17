@@ -529,13 +529,13 @@ pub fn inject_win_mask_key_up() {
 }
 
 pub fn raise_picker() {
-    let picker = find_tool_window("MyClip", true);
+    let picker = find_tool_window(PICKER_WINDOW_TITLE, true);
     if picker.is_invalid() {
         return;
     }
     raise_topmost_noactivate(picker);
     // Keep the preview popup above the picker so its speech-bubble arrow can cross the picker border.
-    let preview = find_tool_window("MyClip Preview", false);
+    let preview = find_tool_window(PREVIEW_WINDOW_TITLE, false);
     if !preview.is_invalid() {
         raise_topmost_noactivate(preview);
     }
@@ -552,32 +552,50 @@ fn raise_topmost_noactivate(hwnd: HWND) {
     }
 }
 
+const PICKER_WINDOW_TITLE: &str = "MyClip";
+const PREVIEW_WINDOW_TITLE: &str = "MyClip Preview";
+
+fn is_tool_window_with_title(
+    hwnd: HWND,
+    own_pid: u32,
+    require_visible: bool,
+    matches_title: impl FnOnce(&[u16]) -> bool,
+) -> bool {
+    if require_visible
+        && (!unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool())
+    {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid != own_pid {
+        return false;
+    }
+    let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    if ex_style & WS_EX_TOOLWINDOW.0 == 0 || ex_style & WS_EX_TRANSPARENT.0 != 0 {
+        return false;
+    }
+    let mut title = [0u16; 32];
+    let len = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
+    matches_title(&title[..len])
+}
+
+fn is_picker_or_preview_title(title: &[u16]) -> bool {
+    title.iter().copied().eq(PICKER_WINDOW_TITLE.encode_utf16())
+        || title
+            .iter()
+            .copied()
+            .eq(PREVIEW_WINDOW_TITLE.encode_utf16())
+}
+
 fn find_tool_window(expected_title: &str, require_visible: bool) -> HWND {
     let own_pid = std::process::id();
     let mut found = HWND::default();
 
     enum_windows(|hwnd| {
-        if require_visible
-            && (!unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool())
-        {
-            return true;
-        }
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid != own_pid {
-            return true;
-        }
-        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-        if ex_style & WS_EX_TOOLWINDOW.0 == 0 || ex_style & WS_EX_TRANSPARENT.0 != 0 {
-            return true;
-        }
-        let mut title = [0; 32];
-        let len = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
-        if !title[..len]
-            .iter()
-            .copied()
-            .eq(expected_title.encode_utf16())
-        {
+        if !is_tool_window_with_title(hwnd, own_pid, require_visible, |title| {
+            title.iter().copied().eq(expected_title.encode_utf16())
+        }) {
             return true;
         }
         found = hwnd;
@@ -758,7 +776,7 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
         ) {
             let ms = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-            if is_point_outside_own_process(ms.pt) {
+            if is_point_outside_picker(ms.pt) {
                 let dpi = dpi_for_point(ms.pt);
                 let logical =
                     physical_point_to_logical(f64::from(ms.pt.x), f64::from(ms.pt.y), dpi);
@@ -772,33 +790,22 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
     unsafe { CallNextHookEx(Some(HHOOK::default()), code, wparam, lparam) }
 }
 
-fn is_point_outside_own_process(pt: POINT) -> bool {
+fn is_point_outside_picker(pt: POINT) -> bool {
     let own_pid = std::process::id();
     let hwnd = unsafe { WindowFromPoint(pt) };
     if !hwnd.is_invalid() {
         let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
         let target = if root.is_invalid() { hwnd } else { root };
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(target, Some(&mut pid)) };
-        if pid == own_pid {
+        if is_tool_window_with_title(target, own_pid, true, is_picker_or_preview_title) {
             return false;
         }
     }
 
-    // Also check visible non-click-through window rects belonging to our process:
+    // Also check visible picker/preview rects:
     // `WindowFromPoint` can miss transparent/layered DirectComposition popup windows.
     let mut inside = false;
     enum_windows(|hwnd| {
-        if !unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool() {
-            return true;
-        }
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid != own_pid {
-            return true;
-        }
-        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-        if (ex_style & WS_EX_TRANSPARENT.0) != 0 {
+        if !is_tool_window_with_title(hwnd, own_pid, true, is_picker_or_preview_title) {
             return true;
         }
         let mut rect = RECT::default();
@@ -993,5 +1000,14 @@ mod tests {
                 ..Default::default()
             }
         ));
+    }
+
+    #[test]
+    fn matches_only_picker_and_preview_window_titles() {
+        let to_utf16 = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        assert!(is_picker_or_preview_title(&to_utf16("MyClip")));
+        assert!(is_picker_or_preview_title(&to_utf16("MyClip Preview")));
+        assert!(!is_picker_or_preview_title(&to_utf16("设置")));
+        assert!(!is_picker_or_preview_title(&to_utf16("")));
     }
 }
