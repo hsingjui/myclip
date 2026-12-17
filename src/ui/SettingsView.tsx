@@ -16,6 +16,7 @@ import type {
 	SettingsIconName,
 	SettingsPageId,
 	SettingsSectionDef,
+	SettingsValues,
 } from "../core/settings";
 import {
 	activeSettingsNavItem,
@@ -28,11 +29,13 @@ import {
 	handleShortcutRecordingKeyDown,
 	initSettings,
 	isMacOS,
+	QUICK_MENU_MATERIAL_OPTIONS_MACOS,
 	recordingShortcutKey,
 	SETTINGS_NAV_GROUPS,
 	SETTINGS_PAGES,
 	selectSettingsPage,
 	settingsNavDirection,
+	settingsValues,
 	sidebarOpen,
 	toggleSidebar,
 } from "../core/settings";
@@ -53,11 +56,8 @@ const NAV_ICON_COLORS: Record<SettingsPageId, { light: string; dark: string }> =
 	{
 		general: { light: "#5c667a", dark: "#94a0b8" },
 		permissions: { light: "#148a78", dark: "#42c2ae" },
-		shortcuts: { light: "#6258cc", dark: "#938aeb" },
 		"quick-menu": { light: "#1f6fe0", dark: "#5a9eff" },
-		"paste-format": { light: "#8456c4", dark: "#b089e8" },
-		lists: { light: "#2f8f5b", dark: "#5bc289" },
-		rules: { light: "#c75060", dark: "#e87c8a" },
+		paste: { light: "#8456c4", dark: "#b089e8" },
 		storage: { light: "#5c667a", dark: "#94a0b8" },
 	};
 
@@ -111,16 +111,63 @@ function isMacOnlyRow(row: SettingRowDef): boolean {
 	);
 }
 
+function resolveSettingRow(
+	row: SettingRowDef,
+	mac: boolean,
+	values: SettingsValues,
+): SettingRowDef | null {
+	if (!mac && isMacOnlyRow(row)) {
+		return null;
+	}
+	if (
+		row.kind === "select" &&
+		row.key === "quickMenuFallbackPosition" &&
+		values.quickMenuPopupPosition !== "caret"
+	) {
+		return null;
+	}
+	if (
+		row.kind === "number" &&
+		row.key === "quickMenuHoverPreviewDelay" &&
+		!values.quickMenuHoverPreview
+	) {
+		return null;
+	}
+	if (
+		row.kind === "slider" &&
+		row.key === "quickMenuBackdropOpacity" &&
+		values.quickMenuBackdropMaterial === "solid"
+	) {
+		return null;
+	}
+	if (
+		row.kind === "select" &&
+		row.key === "storageMaxImageBytes" &&
+		!values.storageSaveImages
+	) {
+		return null;
+	}
+	if (mac && row.kind === "select" && row.key === "quickMenuBackdropMaterial") {
+		return { ...row, options: QUICK_MENU_MATERIAL_OPTIONS_MACOS };
+	}
+	return row;
+}
+
 function currentSections(): readonly SettingsSectionDef[] {
 	const sections = SETTINGS_PAGES[activeSettingsPage()];
-	if (isMacOS()) {
-		return sections;
-	}
+	const mac = isMacOS();
+	const values = settingsValues();
 	const filtered: SettingsSectionDef[] = [];
 	for (const section of sections) {
 		const groups: SettingsSectionDef["groups"][number][] = [];
 		for (const group of section.groups) {
-			const rows = group.filter((row) => !isMacOnlyRow(row));
+			const rows: SettingRowDef[] = [];
+			for (const row of group) {
+				const resolved = resolveSettingRow(row, mac, values);
+				if (resolved) {
+					rows.push(resolved);
+				}
+			}
 			if (rows.length > 0) {
 				groups.push(rows);
 			}

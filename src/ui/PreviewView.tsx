@@ -1,11 +1,11 @@
 import {
 	cleanup,
 	colorScheme,
+	computed,
 	createAnimatedValue,
 	createMotion,
 	effect,
 	Image,
-	platform,
 	Scroll,
 	signal,
 	Text,
@@ -14,9 +14,9 @@ import {
 } from "nsh";
 import type { ScrollRef } from "nsh/types";
 import {
+	activateClip,
 	isImagePreview,
 	PREVIEW_FOOTER_HEIGHT,
-	pasteClip,
 	previewDetail,
 	previewItem,
 	previewLayout,
@@ -24,9 +24,11 @@ import {
 	targetAppName,
 } from "../core/clipboard";
 import { PREVIEW_ARROW_WIDTH, type PreviewLayout } from "../core/positioning";
+import { settingsValues } from "../core/settings";
 import type { ClipItem, ClipPreview, PreviewFileEntry } from "../types";
 import {
 	formatByteSize,
+	quickMenuSurface,
 	resolveDataFileUrl,
 	resolveThumbnailUrl,
 } from "./ClipboardView";
@@ -41,8 +43,6 @@ import {
 
 const PREVIEW_PALETTE = {
 	light: {
-		surfaceBg: "rgba(255, 255, 255, 0.68)",
-		surfaceBorder: "rgba(0, 0, 0, 0.1)",
 		sourceText: "#3a3d45",
 		pasteText: "#3a3d45",
 		fileIconTint: "#5a5f6d",
@@ -50,8 +50,6 @@ const PREVIEW_PALETTE = {
 		missingText: "#b91c1c",
 	},
 	dark: {
-		surfaceBg: "rgba(24, 24, 28, 0.68)",
-		surfaceBorder: "rgba(255, 255, 255, 0.14)",
 		sourceText: "#d1d3dc",
 		pasteText: "#d1d3dc",
 		fileIconTint: "#c7cad4",
@@ -62,11 +60,6 @@ const PREVIEW_PALETTE = {
 
 function palette() {
 	return PREVIEW_PALETTE[colorScheme()];
-}
-
-function surfaceBg(): string {
-	// macOS NSVisualEffectView already tints the popover; Windows blur needs a translucent fill.
-	return platform.os === "macos" ? "transparent" : palette().surfaceBg;
 }
 
 function pad2(value: number): string {
@@ -315,6 +308,9 @@ function FilesPreviewBody(props: {
 }
 
 function pasteLabel(): string {
+	if (settingsValues().quickMenuDefaultAction === "copy-only") {
+		return "复制";
+	}
 	const target = targetAppName();
 	return target ? `粘贴到 ${target}` : "粘贴";
 }
@@ -432,7 +428,7 @@ function PreviewFooter(props: { item: ClipItem; detail: ClipPreview }) {
 				onPress={() => {
 					const item = previewItem();
 					if (item) {
-						void pasteClip(item, { plain: false });
+						void activateClip(item);
 					}
 				}}
 				class="h-[32px] shrink-0 flex-row items-center gap-[8px] rounded-[8px] pl-[8px] pr-[4px] transition-all duration-100 hover:bg-muted active:scale-[0.97] motion-reduce:active:scale-100"
@@ -532,6 +528,7 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 	});
 
 	const isRightSide = () => props.state().layout.side === "right";
+	const surface = computed(() => quickMenuSurface());
 
 	return (
 		<View
@@ -544,22 +541,15 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 		>
 			<View
 				testID="picker-preview"
-				macos={{
-					backdrop: {
-						material: "popover",
-						blending: "behindWindow",
-						state: "active",
-					},
-				}}
-				windows={{
-					backdrop: {
-						material: "blur",
-					},
-				}}
+				macos={{ backdrop: surface().macosBackdrop }}
+				windows={{ backdrop: surface().windowsBackdrop }}
 				class="min-h-0 flex-1 overflow-hidden rounded-[12px] border"
 				style={{
-					backgroundColor: surfaceBg(),
-					borderColor: palette().surfaceBorder,
+					glassEffect: surface().glassEffect,
+					glassTintColor: surface().glassTintColor,
+					backdropFilter: surface().backdropFilter,
+					backgroundColor: surface().backgroundColor,
+					borderColor: surface().borderColor,
 				}}
 			>
 				<View class="min-h-0 flex-1" style={bodyMotion.style}>
@@ -624,19 +614,19 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 						height: 14,
 						rotate: "45deg",
 						borderRadius: 4,
-						backgroundColor: palette().surfaceBg,
+						backgroundColor: surface().backgroundColor,
 						...(isRightSide()
 							? {
 									borderLeftWidth: 1,
 									borderBottomWidth: 1,
-									borderLeftColor: palette().surfaceBorder,
-									borderBottomColor: palette().surfaceBorder,
+									borderLeftColor: surface().borderColor,
+									borderBottomColor: surface().borderColor,
 								}
 							: {
 									borderTopWidth: 1,
 									borderRightWidth: 1,
-									borderTopColor: palette().surfaceBorder,
-									borderRightColor: palette().surfaceBorder,
+									borderTopColor: surface().borderColor,
+									borderRightColor: surface().borderColor,
 								}),
 					}}
 				/>

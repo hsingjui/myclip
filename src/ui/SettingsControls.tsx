@@ -215,48 +215,56 @@ function SettingNumber(props: {
 	min: number;
 	max: number;
 	step: number;
+	unit?: string;
 	onChange: (value: number) => void;
 }) {
 	return (
-		<NumberInput
-			value={props.value}
-			min={props.min}
-			max={props.max}
-			step={props.step}
-			controlsRight
-			accessibilityLabel={props.label}
-			onChange={(event) => {
-				if (event.value !== null) {
-					props.onChange(event.value);
+		<View class="flex-row items-center gap-2">
+			<NumberInput
+				value={props.value}
+				min={props.min}
+				max={props.max}
+				step={props.step}
+				controlsRight
+				accessibilityLabel={props.label}
+				onChange={(event) => {
+					if (event.value !== null) {
+						props.onChange(event.value);
+					}
+				}}
+				class="h-8 flex-row items-center gap-1 rounded-[8px] border border-border/80 bg-card pr-1 pl-2 transition-colors duration-150 hover:border-border focus-within:border-primary"
+				style={{
+					...easeStyle(),
+					boxShadow: controlPalette().controlShadow,
+				}}
+				inputClass="w-14 text-right text-[14px] leading-5 font-medium tabular-nums text-foreground"
+				controlsClass="h-7 w-5 items-center justify-center opacity-50 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
+				controlsStyle={easeStyle()}
+				incrementButtonClass="h-3.5 w-5 items-center justify-center rounded-[4px] transition-all duration-100 hover:bg-secondary active:scale-90 disabled:opacity-30 disabled:active:scale-100 motion-reduce:active:scale-100"
+				decrementButtonClass="h-3.5 w-5 items-center justify-center rounded-[4px] transition-all duration-100 hover:bg-secondary active:scale-90 disabled:opacity-30 disabled:active:scale-100 motion-reduce:active:scale-100"
+				incrementButton={
+					<Reicon
+						name="chevron-up"
+						color={token("muted-foreground")}
+						size={11}
+						boxClass="h-3.5 w-5"
+					/>
 				}
-			}}
-			class="h-8 flex-row items-center gap-1 rounded-[8px] border border-border/80 bg-card pr-1 pl-2 transition-colors duration-150 hover:border-border focus-within:border-primary"
-			style={{
-				...easeStyle(),
-				boxShadow: controlPalette().controlShadow,
-			}}
-			inputClass="w-14 text-right text-[14px] leading-5 font-medium tabular-nums text-foreground"
-			controlsClass="h-7 w-5 items-center justify-center opacity-50 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
-			controlsStyle={easeStyle()}
-			incrementButtonClass="h-3.5 w-5 items-center justify-center rounded-[4px] transition-all duration-100 hover:bg-secondary active:scale-90 disabled:opacity-30 disabled:active:scale-100 motion-reduce:active:scale-100"
-			decrementButtonClass="h-3.5 w-5 items-center justify-center rounded-[4px] transition-all duration-100 hover:bg-secondary active:scale-90 disabled:opacity-30 disabled:active:scale-100 motion-reduce:active:scale-100"
-			incrementButton={
-				<Reicon
-					name="chevron-up"
-					color={token("muted-foreground")}
-					size={11}
-					boxClass="h-3.5 w-5"
-				/>
-			}
-			decrementButton={
-				<Reicon
-					name="chevron-down"
-					color={token("muted-foreground")}
-					size={11}
-					boxClass="h-3.5 w-5"
-				/>
-			}
-		/>
+				decrementButton={
+					<Reicon
+						name="chevron-down"
+						color={token("muted-foreground")}
+						size={11}
+						boxClass="h-3.5 w-5"
+					/>
+				}
+			/>
+			<If when={props.unit}>
+				<Text class="-translate-y-[0.5px] text-[13px] leading-5 text-muted-foreground">
+					{props.unit}
+				</Text>
+			</If>
+		</View>
 	);
 }
 
@@ -267,6 +275,7 @@ function SettingSlider(props: {
 	max: number;
 	step: number;
 	stops?: number;
+	unit?: string;
 	onChange: (value: number) => void;
 }) {
 	const ticks = () => Array.from({ length: props.stops ?? 0 }, (_, idx) => idx);
@@ -302,8 +311,14 @@ function SettingSlider(props: {
 					</View>
 				</If>
 			</View>
-			<Text class="-translate-y-[0.5px] w-4 text-right text-[14px] leading-5 font-normal tabular-nums text-muted-foreground">
-				{String(props.value)}
+			<Text
+				class="-translate-y-[0.5px] text-right text-[14px] leading-5 font-normal tabular-nums text-muted-foreground"
+				classList={{
+					"w-10": Boolean(props.unit),
+					"w-4": !props.unit,
+				}}
+			>
+				{`${props.value}${props.unit ?? ""}`}
 			</Text>
 		</View>
 	);
@@ -703,6 +718,7 @@ export function SettingRow(props: { row: SettingRowDef }) {
 					min={row.min}
 					max={row.max}
 					step={row.step}
+					unit={row.unit}
 					onChange={(value) => updateSetting(row.key, value)}
 				/>
 			)}
@@ -715,6 +731,7 @@ export function SettingRow(props: { row: SettingRowDef }) {
 					max={row.max}
 					step={row.step}
 					stops={row.stops}
+					unit={row.unit}
 					onChange={(value) => updateSetting(row.key, value)}
 				/>
 			)}

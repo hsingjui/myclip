@@ -123,6 +123,17 @@ function createStoreStub(initialItems: ClipItem[]) {
 		opts?: { plain?: boolean; restoreFocus?: boolean };
 	}> = [];
 	const copyCalls: number[] = [];
+	const copyOpts: Array<{ id: number; opts?: { plain?: boolean } }> = [];
+	const captureOptionCalls: Array<{
+		saveImages: boolean;
+		saveFiles: boolean;
+		autoDeduplicate: boolean;
+	}> = [];
+	const pasteOptionCalls: Array<{
+		moveToTop: boolean;
+		trimWhitespace: boolean;
+		stripTrackingParams: boolean;
+	}> = [];
 	let captureCalls = 0;
 
 	function filterItems(query: ClipListQuery): ClipItem[] {
@@ -167,8 +178,22 @@ function createStoreStub(initialItems: ClipItem[]) {
 				cleanupDeferredCalls.push(deferred);
 			},
 			"Store.setLimits": () => {},
+			"Store.setCaptureOptions": (opts: {
+				saveImages: boolean;
+				saveFiles: boolean;
+				autoDeduplicate: boolean;
+			}) => {
+				captureOptionCalls.push(opts);
+			},
 			"Store.usage": () => ({ count: items.length, bytes: items.length * 32 }),
 			"Store.on": () => () => {},
+			"Paste.setOptions": (opts: {
+				moveToTop: boolean;
+				trimWhitespace: boolean;
+				stripTrackingParams: boolean;
+			}) => {
+				pasteOptionCalls.push(opts);
+			},
 			"Paste.captureTarget": () => {
 				captureCalls += 1;
 				return {
@@ -184,8 +209,9 @@ function createStoreStub(initialItems: ClipItem[]) {
 				pasteCalls.push({ id, opts });
 				return "pasted";
 			},
-			"Paste.copy": (id: number) => {
+			"Paste.copy": (id: number, opts?: { plain?: boolean }) => {
 				copyCalls.push(id);
+				copyOpts.push({ id, opts });
 			},
 		},
 	};
@@ -198,6 +224,9 @@ function createStoreStub(initialItems: ClipItem[]) {
 		cleanupDeferredCalls,
 		pasteCalls,
 		copyCalls,
+		copyOpts,
+		captureOptionCalls,
+		pasteOptionCalls,
 		getCaptureCalls: () => captureCalls,
 	};
 }
@@ -1080,5 +1109,105 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 		clearSearch();
 		teardownWindowsPickerHooks();
 		pickerVisible.set(false);
+	});
+});
+
+describe("settings pages & runtime wiring", () => {
+	test("exposes reorganized 5-page navigation without Rules and gates dependent rows", async () => {
+		const stub = createStoreStub(makeSampleClips());
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			modules: stub.modules,
+			storage: {
+				"myclip:settings:v1": JSON.stringify({
+					quickMenuPopupPosition: "mouse",
+					quickMenuHoverPreview: false,
+					quickMenuBackdropMaterial: "solid",
+					storageSaveImages: false,
+				}),
+			},
+		});
+
+		await app.reopen();
+		await app.hover("id:picker-root");
+		await app.waitFor("id:footer-settings");
+		await app.press("id:footer-settings");
+
+		const generalTexts = app.texts();
+		expect(generalTexts).toContain("常规");
+		expect(generalTexts).toContain("权限");
+		expect(generalTexts).toContain("快捷菜单");
+		expect(generalTexts).toContain("粘贴");
+		expect(generalTexts).toContain("存储");
+		expect(generalTexts).not.toContain("规则");
+		expect(generalTexts).not.toContain("列表");
+		expect(generalTexts).not.toContain("粘贴格式");
+		expect(generalTexts).toContain("唤起快捷菜单");
+
+		// Dependent rows on 快捷菜单 are hidden when their parent option makes them inert.
+		await app.press("label:快捷菜单");
+		const quickMenuTexts = app.texts();
+		expect(quickMenuTexts).toContain("弹出位置");
+		expect(quickMenuTexts).not.toContain("备用位置");
+		expect(quickMenuTexts).toContain("鼠标悬停时自动预览");
+		expect(quickMenuTexts).not.toContain("悬停预览延迟");
+		expect(quickMenuTexts).toContain("显示快速选择序号");
+		expect(quickMenuTexts).not.toContain("背景不透明度");
+
+		// 粘贴 groups default action, move-to-top, and text format toggles together.
+		await app.press("label:粘贴");
+		const pasteTexts = app.texts();
+		expect(pasteTexts).toContain("默认行为");
+		expect(pasteTexts).toContain("使用后移至顶部");
+		expect(pasteTexts).toContain("默认纯文本粘贴");
+		expect(pasteTexts).toContain("去除首尾空白字符");
+		expect(pasteTexts).toContain("清理链接追踪参数");
+
+		// 存储 hides 单张图片上限 when 记录图片 is turned off, and syncs native capture/paste options.
+		await app.press("label:存储");
+		const storageTexts = app.texts();
+		expect(storageTexts).toContain("自动合并重复记录");
+		expect(storageTexts).toContain("记录图片");
+		expect(storageTexts).toContain("记录文件");
+		expect(storageTexts).not.toContain("单张图片上限");
+		expect(stub.captureOptionCalls.at(-1)).toEqual({
+			saveImages: false,
+			saveFiles: true,
+			autoDeduplicate: true,
+		});
+		expect(stub.pasteOptionCalls.at(-1)).toEqual({
+			moveToTop: true,
+			trimWhitespace: false,
+			stripTrackingParams: true,
+		});
+	});
+
+	test("applies listShowItemIndex, quickMenuDefaultAction, and pasteAsPlainTextDefault in picker", async () => {
+		const stub = createStoreStub(makeSampleClips());
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			modules: stub.modules,
+			storage: {
+				"myclip:settings:v1": JSON.stringify({
+					listShowItemIndex: false,
+					quickMenuDefaultAction: "copy-only",
+					pasteAsPlainTextDefault: true,
+				}),
+			},
+		});
+
+		await app.reopen();
+		expect(app.shows("id:clip-row-index-0")).toBe(false);
+
+		// Clicking a row honors copy-only + pasteAsPlainTextDefault.
+		await app.press("id:clip-row-0");
+		expect(stub.pasteCalls).toHaveLength(0);
+		expect(stub.copyOpts).toEqual([{ id: 1, opts: { plain: true } }]);
+
+		// Shift+Enter inverts pasteAsPlainTextDefault while still respecting copy-only.
+		await app.reopen();
+		await app.keyboard.press("shift+enter");
+		expect(stub.pasteCalls).toHaveLength(0);
+		expect(stub.copyOpts[1]).toEqual({ id: 1, opts: { plain: false } });
 	});
 });

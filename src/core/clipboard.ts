@@ -24,8 +24,11 @@ import {
 	computePickerPositionFromTray,
 	computePreviewLayout,
 	findDisplayForPoint,
+	type PickerFallbackPosition,
+	type PickerPopupPosition,
 	type PreviewLayout,
 } from "./positioning";
+import { settingsValues } from "./settings";
 import {
 	getClipPreview,
 	listClips,
@@ -43,6 +46,7 @@ export const DEFAULT_SUMMON_SHORTCUT = "mod+shift+v";
 export const CLIP_ROW_HEIGHT = 34;
 export const CLIP_IMAGE_ROW_HEIGHT = 48;
 const IMAGE_ROW_EXTRA_HEIGHT = CLIP_IMAGE_ROW_HEIGHT - CLIP_ROW_HEIGHT;
+const BASE_LIST_HEIGHT = PAGE_SIZE * CLIP_ROW_HEIGHT + 12;
 const FOOTER_EXTRA_HEIGHT = 38;
 const HOVER_LEAVE_DELAY_MS = 80;
 const FOOTER_COLLAPSE_SETTLE_MS = 200;
@@ -163,13 +167,21 @@ const imageRowsCount = computed(() => {
 	return count;
 });
 
+export const clipRowGap = computed(() =>
+	Math.max(0, Math.min(5, Math.round(settingsValues().quickMenuRowSpacing))),
+);
+
 export const clipListHeight = computed(
-	() => 352 + imageRowsCount() * IMAGE_ROW_EXTRA_HEIGHT,
+	() =>
+		BASE_LIST_HEIGHT +
+		Math.max(0, clipItems().length - 1) * clipRowGap() +
+		imageRowsCount() * IMAGE_ROW_EXTRA_HEIGHT,
 );
 
 export const pickerSize = computed<Size>(() => {
 	const extra =
-		imageRowsCount() * IMAGE_ROW_EXTRA_HEIGHT +
+		clipListHeight() -
+		BASE_LIST_HEIGHT +
 		(pickerFooterVisible() ? FOOTER_EXTRA_HEIGHT : 0);
 	return {
 		width: PICKER_SIZE.width,
@@ -349,12 +361,18 @@ export function scheduleHoverPreview(index: number): void {
 	if (selectedIndex() !== index) {
 		selectedIndex.set(index);
 	}
+	const { quickMenuHoverPreview, quickMenuHoverPreviewDelay } =
+		settingsValues();
+	if (!quickMenuHoverPreview) {
+		return;
+	}
 	if (previewItem() !== null) {
 		if (previewItem()?.id !== item.id) {
 			setActivePreview(item);
 		}
 		return;
 	}
+	const delayMs = Math.max(0, Math.round(quickMenuHoverPreviewDelay));
 	hoverPreviewTimer = setTimeout(() => {
 		hoverPreviewTimer = null;
 		if (!pickerVisible() || contextMenuOpen()) {
@@ -365,7 +383,7 @@ export function scheduleHoverPreview(index: number): void {
 			return;
 		}
 		setActivePreview(current);
-	}, HOVER_PREVIEW_DELAY_MS);
+	}, delayMs);
 }
 
 export function setClipListOffsetY(y: number): void {
@@ -467,9 +485,12 @@ const previewAnchorRowCenterY = computed<number>(() => {
 	if (measured) {
 		return clipListOffsetY() + measured.y + measured.height / 2;
 	}
+	const gap = clipRowGap();
 	let y = 8;
 	for (let i = 0; i < resolvedIdx && i < items.length; i += 1) {
-		y += hasImageThumbnail(items[i]) ? CLIP_IMAGE_ROW_HEIGHT : CLIP_ROW_HEIGHT;
+		y +=
+			(hasImageThumbnail(items[i]) ? CLIP_IMAGE_ROW_HEIGHT : CLIP_ROW_HEIGHT) +
+			gap;
 	}
 	const rowH =
 		items[resolvedIdx] && hasImageThumbnail(items[resolvedIdx])
@@ -936,6 +957,15 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 		targetAppName.set(null);
 	}
 
+	const { quickMenuPopupPosition, quickMenuFallbackPosition } =
+		settingsValues();
+	const position: PickerPopupPosition =
+		quickMenuPopupPosition === "mouse" || quickMenuPopupPosition === "center"
+			? quickMenuPopupPosition
+			: "caret";
+	const fallbackPosition: PickerFallbackPosition =
+		quickMenuFallbackPosition === "center" ? "center" : "mouse";
+
 	if (options?.trayBounds) {
 		origin = computePickerPositionFromTray(
 			options.trayBounds,
@@ -949,6 +979,8 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 			cursor: target.cursor,
 			windowSize: size,
 			displays: currentDisplays,
+			position,
+			fallbackPosition,
 		});
 	} else {
 		origin = computePickerPosition({
@@ -956,6 +988,8 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 			cursor: { x: 0, y: 0 },
 			windowSize: size,
 			displays: currentDisplays,
+			position,
+			fallbackPosition,
 		});
 	}
 
@@ -1006,7 +1040,7 @@ export async function pasteClip(
 	if (!pickerVisible()) {
 		return;
 	}
-	const plain = Boolean(opts?.plain);
+	const plain = opts?.plain ?? settingsValues().pasteAsPlainTextDefault;
 	lastPickerAction.set({ type: "paste", id: item.id, plain });
 	hidePicker();
 	try {
@@ -1028,20 +1062,42 @@ export async function pasteClip(
 	}
 }
 
-export async function copyClip(item: ClipItem): Promise<void> {
+export async function copyClip(
+	item: ClipItem,
+	opts?: { plain?: boolean },
+): Promise<void> {
 	if (!pickerVisible()) {
 		return;
 	}
-	lastPickerAction.set({ type: "copy", id: item.id });
+	const plain = opts?.plain ?? settingsValues().pasteAsPlainTextDefault;
+	lastPickerAction.set({ type: "copy", id: item.id, plain });
 	hidePicker();
 	try {
-		await nativeCopyClip(item.id);
+		await nativeCopyClip(
+			item.id,
+			opts?.plain !== undefined || plain ? { plain } : undefined,
+		);
 	} catch {
 		try {
 			await Clipboard.writeText(item.preview);
 		} catch {
 			// Ignore clipboard errors in environments without clipboard capability.
 		}
+	}
+}
+
+export async function activateClip(
+	item: ClipItem,
+	opts?: { plain?: boolean; invertPlain?: boolean },
+): Promise<void> {
+	const { quickMenuDefaultAction, pasteAsPlainTextDefault } = settingsValues();
+	const plain =
+		opts?.plain ??
+		(opts?.invertPlain ? !pasteAsPlainTextDefault : pasteAsPlainTextDefault);
+	if (quickMenuDefaultAction === "copy-only") {
+		await copyClip(item, { plain });
+	} else {
+		await pasteClip(item, { plain });
 	}
 }
 
@@ -1137,7 +1193,7 @@ export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
 		if (!event.shift && key.length === 1 && key >= "0" && key <= "9") {
 			const item = clipItems()[digitToRowIndex(Number(key))];
 			if (item) {
-				void pasteClip(item, { plain: false });
+				void activateClip(item);
 			}
 			return;
 		}
@@ -1197,7 +1253,7 @@ export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
 		case "Enter": {
 			const item = selectedClip();
 			if (item) {
-				void pasteClip(item, { plain: event.shift });
+				void activateClip(item, { invertPlain: event.shift });
 			}
 			break;
 		}
@@ -1234,7 +1290,7 @@ export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
 				} else {
 					const item = clipItems()[digitToRowIndex(Number(key))];
 					if (item) {
-						void pasteClip(item, { plain: false });
+						void activateClip(item);
 					}
 				}
 			}
@@ -1373,14 +1429,14 @@ export function bindPickerKeymap(): void {
 			if (!pickerVisible()) return;
 			const item = selectedClip();
 			if (item) {
-				void pasteClip(item, { plain: false });
+				void activateClip(item);
 			}
 		},
 		"shift+enter": () => {
 			if (!pickerVisible()) return;
 			const item = selectedClip();
 			if (item) {
-				void pasteClip(item, { plain: true });
+				void activateClip(item, { invertPlain: true });
 			}
 		},
 		"mod+f": () => {
@@ -1399,7 +1455,7 @@ export function bindPickerKeymap(): void {
 			if (!pickerVisible()) return;
 			const item = clipItems()[rowIdx];
 			if (item) {
-				void pasteClip(item, { plain: false });
+				void activateClip(item);
 			}
 		};
 	}
@@ -1484,7 +1540,7 @@ export function bindPickerKeymap(): void {
 			if (!pickerVisible() || searchActive()) return;
 			const item = clipItems()[rowIdx];
 			if (item) {
-				void pasteClip(item, { plain: false });
+				void activateClip(item);
 			}
 		};
 	}

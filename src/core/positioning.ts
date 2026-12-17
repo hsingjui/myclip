@@ -14,12 +14,17 @@ export interface ScreenRect {
 
 export type DisplayLike = Pick<Display, "bounds" | "visibleBounds" | "primary">;
 
+export type PickerPopupPosition = "caret" | "mouse" | "center";
+export type PickerFallbackPosition = "mouse" | "center";
+
 export interface PickerPositionInput {
 	caret: ScreenRect | null;
 	focusedInput?: ScreenRect | null;
 	cursor: Point;
 	windowSize: Size;
 	displays: readonly DisplayLike[];
+	position?: PickerPopupPosition;
+	fallbackPosition?: PickerFallbackPosition;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -117,17 +122,65 @@ export function findDisplayForPoint(
 	return nearest;
 }
 
+function computeCenteredOrigin(
+	cursor: Point,
+	windowSize: Size,
+	displays: readonly DisplayLike[],
+): Point {
+	const display =
+		findDisplayForPoint(cursor, displays) ??
+		displays.find((d) => d.primary) ??
+		displays[0] ??
+		null;
+	if (!display) {
+		return { x: 0, y: 0 };
+	}
+	const { origin, size } = display.visibleBounds;
+	const minX = origin.x;
+	const maxX = origin.x + size.width - windowSize.width;
+	const minY = origin.y;
+	const maxY = origin.y + size.height - windowSize.height;
+	return {
+		x: Math.round(
+			clamp(origin.x + (size.width - windowSize.width) / 2, minX, maxX),
+		),
+		y: Math.round(
+			clamp(origin.y + (size.height - windowSize.height) / 2, minY, maxY),
+		),
+	};
+}
+
 /**
- * Computes the picker window's top-left origin in NSH screen coordinates:
- * Anchors to the text caret, the focused input, or finally the mouse cursor.
+ * Computes the picker window's top-left origin in NSH screen coordinates according
+ * to the configured popup/fallback position preference.
  */
 export function computePickerPosition(input: PickerPositionInput): Point {
-	const { caret, focusedInput, cursor, windowSize, displays } = input;
-	const textAnchor = isValidCaretRect(caret, displays)
-		? caret
-		: isValidAnchorRect(focusedInput, displays) && focusedInput.width > 0
-			? focusedInput
+	const {
+		caret,
+		focusedInput,
+		cursor,
+		windowSize,
+		displays,
+		position = "caret",
+		fallbackPosition = "mouse",
+	} = input;
+
+	if (position === "center") {
+		return computeCenteredOrigin(cursor, windowSize, displays);
+	}
+
+	const textAnchor =
+		position === "caret"
+			? isValidCaretRect(caret, displays)
+				? caret
+				: isValidAnchorRect(focusedInput, displays) && focusedInput.width > 0
+					? focusedInput
+					: null
 			: null;
+
+	if (position === "caret" && !textAnchor && fallbackPosition === "center") {
+		return computeCenteredOrigin(cursor, windowSize, displays);
+	}
 	const { x, y, width, height } = textAnchor ?? {
 		...cursor,
 		width: 0,

@@ -1,4 +1,11 @@
-import { Clipboard, computed, platform, setColorScheme, signal } from "nsh";
+import {
+	Clipboard,
+	computed,
+	platform,
+	Sound,
+	setColorScheme,
+	signal,
+} from "nsh";
 import type { KeyEvent } from "nsh";
 import { Application, GlobalShortcut } from "nsh/desktop";
 import type { StoreUsage } from "../types";
@@ -7,7 +14,7 @@ import {
 	recordWindowsShortcut,
 	setSystemShortcut,
 } from "./hotkey";
-import { openAccessibilitySettings } from "./paste";
+import { openAccessibilitySettings, setPasteOptions } from "./paste";
 import {
 	openSystemAccessibilityAndCompact,
 	refreshAccessibilityStatus,
@@ -29,27 +36,22 @@ import {
 	getStoreUsage,
 	listClips,
 	onStoreChange,
+	setStoreCaptureOptions,
 	setStoreLimits,
 } from "./store";
 
 export type SettingsPageId =
 	| "general"
 	| "permissions"
-	| "shortcuts"
 	| "quick-menu"
-	| "paste-format"
-	| "lists"
-	| "rules"
+	| "paste"
 	| "storage";
 
 export type SettingsIconName =
 	| "settings"
 	| "shield"
-	| "keyboard"
 	| "quick-menu"
 	| "format"
-	| "list"
-	| "rules"
 	| "storage"
 	| "chevron-left"
 	| "chevron-right"
@@ -70,15 +72,10 @@ export const SETTINGS_NAV_GROUPS: readonly (readonly SettingsNavItem[])[] = [
 	[
 		{ id: "general", label: "常规", icon: "settings" },
 		{ id: "permissions", label: "权限", icon: "shield" },
-		{ id: "shortcuts", label: "快捷键", icon: "keyboard" },
 	],
 	[
 		{ id: "quick-menu", label: "快捷菜单", icon: "quick-menu" },
-		{ id: "paste-format", label: "粘贴格式", icon: "format" },
-		{ id: "lists", label: "列表", icon: "list" },
-	],
-	[
-		{ id: "rules", label: "规则", icon: "rules" },
+		{ id: "paste", label: "粘贴", icon: "format" },
 		{ id: "storage", label: "存储", icon: "storage" },
 	],
 ];
@@ -92,32 +89,24 @@ export interface SettingsValues {
 	quickMenuHoverPreviewDelay: number;
 	quickMenuMoveToTopAfterUse: boolean;
 	quickMenuRowSpacing: number;
+	quickMenuBackdropMaterial: string;
+	quickMenuBackdropOpacity: number;
+	listShowItemIndex: boolean;
 
 	// 常规
 	launchAtLogin: boolean;
 	showMenuBarIcon: boolean;
 	playCopySound: boolean;
-	language: string;
 	appearance: string;
-
-	// 快捷键
 	shortcutQuickMenu: string;
 
-	// 粘贴格式
+	// 粘贴
 	pasteAsPlainTextDefault: boolean;
 	trimWhitespace: boolean;
 	stripTrackingParams: boolean;
 
-	// 列表
+	// 存储与记录
 	listAutoDeduplicate: boolean;
-	listShowItemIndex: boolean;
-
-	// 规则
-	rulesIgnorePasswords: boolean;
-	rulesIgnoreConcealed: boolean;
-	rulesIgnoreTransient: boolean;
-
-	// 存储
 	storageRetentionDays: string;
 	storageMaxItems: string;
 	storageMaxBytes: string;
@@ -135,35 +124,27 @@ export const DEFAULT_SETTINGS: SettingsValues = {
 	quickMenuFallbackPosition: "mouse",
 	quickMenuDefaultAction: "auto-paste",
 	quickMenuHoverPreview: true,
-	quickMenuHoverPreviewDelay: 1000,
+	quickMenuHoverPreviewDelay: 400,
 	quickMenuMoveToTopAfterUse: true,
 	quickMenuRowSpacing: 4,
+	quickMenuBackdropMaterial: "solid",
+	quickMenuBackdropOpacity: 70,
+	listShowItemIndex: true,
 
 	// 常规（默认值对齐 docs/technical-design.md §5）
 	launchAtLogin: false,
 	showMenuBarIcon: true,
 	playCopySound: false,
-	language: "zh-CN",
 	appearance: "system",
-
-	// 快捷键（默认值对齐 docs/technical-design.md §3.2 / §5）
 	shortcutQuickMenu: "mod+shift+v",
 
-	// 粘贴格式
+	// 粘贴
 	pasteAsPlainTextDefault: false,
 	trimWhitespace: false,
 	stripTrackingParams: true,
 
-	// 列表
+	// 存储与记录（默认值对齐 docs/technical-design.md §2.5 / §5）
 	listAutoDeduplicate: true,
-	listShowItemIndex: true,
-
-	// 规则
-	rulesIgnorePasswords: true,
-	rulesIgnoreConcealed: true,
-	rulesIgnoreTransient: true,
-
-	// 存储（默认值对齐 docs/technical-design.md §2.5 / §5）
 	storageRetentionDays: "30",
 	storageMaxItems: "1000",
 	storageMaxBytes: String(GB),
@@ -180,6 +161,18 @@ export interface SelectOption {
 export type SettingKey = keyof SettingsValues;
 
 export type ShortcutSettingKey = "shortcutQuickMenu";
+
+export const QUICK_MENU_MATERIAL_OPTIONS_WINDOWS: readonly SelectOption[] = [
+	{ value: "solid", title: "纯色" },
+	{ value: "blur", title: "毛玻璃" },
+];
+
+export const QUICK_MENU_MATERIAL_OPTIONS_MACOS: readonly SelectOption[] = [
+	{ value: "solid", title: "纯色" },
+	{ value: "popover", title: "毛玻璃" },
+	{ value: "hudWindow", title: "悬浮毛玻璃" },
+	{ value: "glass", title: "液态玻璃" },
+];
 
 export const CLEAR_HISTORY_RANGE_OPTIONS: readonly SelectOption[] = [
 	{ value: "1h", title: "最近 1 小时" },
@@ -224,6 +217,7 @@ export type SettingRowDef =
 			max: number;
 			step: number;
 			stops?: number;
+			unit?: string;
 	  }
 	| {
 			kind: "shortcut";
@@ -263,84 +257,9 @@ export const SETTINGS_PAGES: Record<
 	SettingsPageId,
 	readonly SettingsSectionDef[]
 > = {
-	"quick-menu": [
-		{
-			title: "通用",
-			groups: [
-				[
-					{
-						kind: "select",
-						key: "quickMenuPopupPosition",
-						label: "弹出位置",
-						options: [
-							{ value: "caret", title: "文字光标" },
-							{ value: "mouse", title: "鼠标光标" },
-							{ value: "center", title: "屏幕中央" },
-						],
-					},
-					{
-						kind: "select",
-						key: "quickMenuFallbackPosition",
-						label: "备用位置",
-						options: [
-							{ value: "mouse", title: "鼠标光标" },
-							{ value: "center", title: "屏幕中央" },
-						],
-					},
-				],
-				[
-					{
-						kind: "select",
-						key: "quickMenuDefaultAction",
-						label: "默认行为",
-						options: [
-							{ value: "auto-paste", title: "自动粘贴" },
-							{ value: "copy-only", title: "仅复制" },
-						],
-					},
-					{
-						kind: "switch",
-						key: "quickMenuHoverPreview",
-						label: "鼠标悬停时自动预览",
-					},
-					{
-						kind: "number",
-						key: "quickMenuHoverPreviewDelay",
-						label: "悬停预览延迟",
-						min: 0,
-						max: 5000,
-						step: 100,
-					},
-				],
-				[
-					{
-						kind: "switch",
-						key: "quickMenuMoveToTopAfterUse",
-						label: "使用后移至顶部",
-					},
-				],
-			],
-		},
-		{
-			title: "外观",
-			groups: [
-				[
-					{
-						kind: "slider",
-						key: "quickMenuRowSpacing",
-						label: "行间距",
-						min: 0,
-						max: 5,
-						step: 1,
-						stops: 6,
-					},
-				],
-			],
-		},
-	],
 	general: [
 		{
-			title: "启动与菜单栏",
+			title: "系统",
 			groups: [
 				[
 					{ kind: "switch", key: "launchAtLogin", label: "开机自动启动" },
@@ -350,18 +269,21 @@ export const SETTINGS_PAGES: Record<
 			],
 		},
 		{
-			title: "语言与外观",
+			title: "快捷键",
 			groups: [
 				[
 					{
-						kind: "select",
-						key: "language",
-						label: "界面语言",
-						options: [
-							{ value: "zh-CN", title: "简体中文" },
-							{ value: "en-US", title: "English" },
-						],
+						kind: "shortcut",
+						key: "shortcutQuickMenu",
+						label: "唤起快捷菜单",
 					},
+				],
+			],
+		},
+		{
+			title: "外观",
+			groups: [
+				[
 					{
 						kind: "select",
 						key: "appearance",
@@ -409,23 +331,115 @@ export const SETTINGS_PAGES: Record<
 			],
 		},
 	],
-	shortcuts: [
+	"quick-menu": [
 		{
-			title: "全局快捷键",
+			title: "弹出位置",
 			groups: [
 				[
 					{
-						kind: "shortcut",
-						key: "shortcutQuickMenu",
-						label: "唤起快捷菜单",
+						kind: "select",
+						key: "quickMenuPopupPosition",
+						label: "弹出位置",
+						options: [
+							{ value: "caret", title: "文字光标" },
+							{ value: "mouse", title: "鼠标光标" },
+							{ value: "center", title: "屏幕中央" },
+						],
+					},
+					{
+						kind: "select",
+						key: "quickMenuFallbackPosition",
+						label: "备用位置",
+						options: [
+							{ value: "mouse", title: "鼠标光标" },
+							{ value: "center", title: "屏幕中央" },
+						],
+					},
+				],
+			],
+		},
+		{
+			title: "预览",
+			groups: [
+				[
+					{
+						kind: "switch",
+						key: "quickMenuHoverPreview",
+						label: "鼠标悬停时自动预览",
+					},
+					{
+						kind: "number",
+						key: "quickMenuHoverPreviewDelay",
+						label: "悬停预览延迟",
+						min: 0,
+						max: 5000,
+						step: 100,
+						unit: "ms",
+					},
+				],
+			],
+		},
+		{
+			title: "外观",
+			groups: [
+				[
+					{
+						kind: "switch",
+						key: "listShowItemIndex",
+						label: "显示快速选择序号",
+					},
+					{
+						kind: "slider",
+						key: "quickMenuRowSpacing",
+						label: "行间距",
+						min: 0,
+						max: 5,
+						step: 1,
+						stops: 6,
+					},
+					{
+						kind: "select",
+						key: "quickMenuBackdropMaterial",
+						label: "背景材质",
+						options: QUICK_MENU_MATERIAL_OPTIONS_WINDOWS,
+					},
+					{
+						kind: "slider",
+						key: "quickMenuBackdropOpacity",
+						label: "背景不透明度",
+						min: 20,
+						max: 95,
+						step: 5,
+						unit: "%",
 					},
 				],
 			],
 		},
 	],
-	"paste-format": [
+	paste: [
 		{
-			title: "文本处理",
+			title: "行为",
+			groups: [
+				[
+					{
+						kind: "select",
+						key: "quickMenuDefaultAction",
+						label: "默认行为",
+						options: [
+							{ value: "auto-paste", title: "自动粘贴" },
+							{ value: "copy-only", title: "仅复制" },
+						],
+					},
+					{
+						kind: "switch",
+						key: "quickMenuMoveToTopAfterUse",
+						label: "使用后移至顶部",
+					},
+				],
+			],
+		},
+		{
+			title: "文本格式",
 			groups: [
 				[
 					{
@@ -447,9 +461,9 @@ export const SETTINGS_PAGES: Record<
 			],
 		},
 	],
-	lists: [
+	storage: [
 		{
-			title: "历史列表",
+			title: "记录内容",
 			groups: [
 				[
 					{
@@ -457,40 +471,11 @@ export const SETTINGS_PAGES: Record<
 						key: "listAutoDeduplicate",
 						label: "自动合并重复记录",
 					},
-					{
-						kind: "switch",
-						key: "listShowItemIndex",
-						label: "显示快速选择序号",
-					},
+					{ kind: "switch", key: "storageSaveImages", label: "记录图片" },
+					{ kind: "switch", key: "storageSaveFiles", label: "记录文件" },
 				],
 			],
 		},
-	],
-	rules: [
-		{
-			title: "隐私过滤",
-			groups: [
-				[
-					{
-						kind: "switch",
-						key: "rulesIgnorePasswords",
-						label: "忽略密码管理器内容",
-					},
-					{
-						kind: "switch",
-						key: "rulesIgnoreConcealed",
-						label: "忽略隐藏剪贴板类型",
-					},
-					{
-						kind: "switch",
-						key: "rulesIgnoreTransient",
-						label: "忽略临时剪贴板类型",
-					},
-				],
-			],
-		},
-	],
-	storage: [
 		{
 			title: "自动清理",
 			groups: [
@@ -544,10 +529,6 @@ export const SETTINGS_PAGES: Record<
 						],
 					},
 				],
-				[
-					{ kind: "switch", key: "storageSaveImages", label: "记录图片" },
-					{ kind: "switch", key: "storageSaveFiles", label: "记录文件" },
-				],
 			],
 		},
 		{
@@ -575,6 +556,18 @@ const STORAGE_LIMIT_KEYS = new Set<SettingKey>([
 	"storageMaxImageBytes",
 ]);
 
+const CAPTURE_OPTION_KEYS = new Set<SettingKey>([
+	"listAutoDeduplicate",
+	"storageSaveImages",
+	"storageSaveFiles",
+]);
+
+const PASTE_BEHAVIOR_KEYS = new Set<SettingKey>([
+	"quickMenuMoveToTopAfterUse",
+	"trimWhitespace",
+	"stripTrackingParams",
+]);
+
 // shortcut: open on launch for direct UI preview; set to false once launched only from tray/button
 export const settingsWindowOpen = signal(true);
 
@@ -595,11 +588,11 @@ let clearHistoryCompletedTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const storeUsageLabel = computed(() => formatUsageSummary(storeUsage()));
 
-const navHistory = signal<SettingsPageId[]>(["storage"]);
+const navHistory = signal<SettingsPageId[]>(["general"]);
 const navHistoryIndex = signal(0);
 
 export const activeSettingsPage = computed<SettingsPageId>(
-	() => navHistory()[navHistoryIndex()] ?? "storage",
+	() => navHistory()[navHistoryIndex()] ?? "general",
 );
 
 export const activeSettingsNavItem = computed<SettingsNavItem>(() => {
@@ -657,6 +650,106 @@ export async function syncStoreLimits(
 	} catch {
 		// Ignore store errors in non-native environments.
 	}
+}
+
+export function syncCaptureOptions(
+	values: SettingsValues = settingsValues(),
+): void {
+	try {
+		setStoreCaptureOptions({
+			saveImages: values.storageSaveImages,
+			saveFiles: values.storageSaveFiles,
+			autoDeduplicate: values.listAutoDeduplicate,
+		});
+	} catch {
+		// Ignore store errors in non-native environments.
+	}
+}
+
+export function syncPasteBehavior(
+	values: SettingsValues = settingsValues(),
+): void {
+	try {
+		setPasteOptions({
+			moveToTop: values.quickMenuMoveToTopAfterUse,
+			trimWhitespace: values.trimWhitespace,
+			stripTrackingParams: values.stripTrackingParams,
+		});
+	} catch {
+		// Ignore native paste errors in non-native environments.
+	}
+}
+
+let copyCueSound: Sound | null = null;
+let copyCueLoading: Promise<Sound | null> | null = null;
+
+function buildCopyCueWav(): Uint8Array {
+	const sampleRate = 22050;
+	const numSamples = Math.floor(sampleRate * 0.055);
+	const dataBytes = numSamples * 2;
+	const buffer = new ArrayBuffer(44 + dataBytes);
+	const view = new DataView(buffer);
+
+	const writeAscii = (offset: number, str: string) => {
+		for (let i = 0; i < str.length; i += 1) {
+			view.setUint8(offset + i, str.charCodeAt(i));
+		}
+	};
+
+	writeAscii(0, "RIFF");
+	view.setUint32(4, 36 + dataBytes, true);
+	writeAscii(8, "WAVE");
+	writeAscii(12, "fmt ");
+	view.setUint32(16, 16, true);
+	view.setUint16(20, 1, true);
+	view.setUint16(22, 1, true);
+	view.setUint32(24, sampleRate, true);
+	view.setUint32(28, sampleRate * 2, true);
+	view.setUint16(32, 2, true);
+	view.setUint16(34, 16, true);
+	writeAscii(36, "data");
+	view.setUint32(40, dataBytes, true);
+
+	for (let i = 0; i < numSamples; i += 1) {
+		const t = i / sampleRate;
+		const progress = i / numSamples;
+		const attack = Math.min(1, t / 0.003);
+		const decay = Math.exp(-progress * 6.5);
+		const freq = 1046.5 + 272 * progress;
+		const sample = Math.sin(2 * Math.PI * freq * t) * attack * decay * 0.65;
+		view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
+	}
+
+	return new Uint8Array(buffer);
+}
+
+function playCopyFeedbackSound(): void {
+	if (copyCueSound) {
+		try {
+			copyCueSound.play({ volume: 0.35 });
+		} catch {
+			// Ignore audio playback errors.
+		}
+		return;
+	}
+	if (!copyCueLoading) {
+		copyCueLoading = Sound.load(buildCopyCueWav())
+			.then((sound) => {
+				copyCueSound = sound;
+				return sound;
+			})
+			.catch(() => null);
+	}
+	void copyCueLoading.then((sound) => {
+		if (!sound) {
+			return;
+		}
+		try {
+			sound.play({ volume: 0.35 });
+		} catch {
+			// Ignore audio playback errors.
+		}
+	});
 }
 
 /**
@@ -776,8 +869,11 @@ export async function initSettings(): Promise<void> {
 	initialized = true;
 
 	try {
-		onStoreChange(() => {
+		onStoreChange((event) => {
 			void refreshStoreUsage();
+			if (event.reason === "upsert" && settingsValues().playCopySound) {
+				playCopyFeedbackSound();
+			}
 		});
 	} catch {
 		// Ignore if native store event loop is unavailable.
@@ -792,6 +888,8 @@ export async function initSettings(): Promise<void> {
 
 	settingsValues.set(loaded);
 	applyAppearance(loaded.appearance);
+	syncCaptureOptions(loaded);
+	syncPasteBehavior(loaded);
 	await syncStoreLimits(loaded);
 }
 
@@ -920,6 +1018,12 @@ export function updateSetting<K extends SettingKey>(
 
 	if (STORAGE_LIMIT_KEYS.has(key)) {
 		void syncStoreLimits(next);
+	}
+	if (CAPTURE_OPTION_KEYS.has(key)) {
+		syncCaptureOptions(next);
+	}
+	if (PASTE_BEHAVIOR_KEYS.has(key)) {
+		syncPasteBehavior(next);
 	}
 	if (key === "appearance" && typeof value === "string") {
 		applyAppearance(value);

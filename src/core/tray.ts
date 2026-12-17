@@ -26,9 +26,14 @@ export function setupTray(): void {
 	}
 
 	effect(() => {
+		const settings = settingsValues();
+		if (!settings.showMenuBarIcon) {
+			Tray.set(null);
+			return;
+		}
 		const paused = recordingPaused();
 		const conflict = settingsShortcutConflict()
-			? settingsValues().shortcutQuickMenu
+			? settings.shortcutQuickMenu
 			: null;
 		const tooltip = conflict
 			? `MyClip（快捷键 ${conflict} 被占用）`

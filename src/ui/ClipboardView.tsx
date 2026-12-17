@@ -19,9 +19,17 @@ import {
 } from "nsh";
 import { Input } from "nsh/base";
 import { isAvailable, Menu, Window } from "nsh/desktop";
-import type { InputRef, Point, ViewRef } from "nsh/types";
+import type {
+	InputRef,
+	MacOsBackdrop,
+	MacOsBackdropMaterial,
+	Point,
+	ViewRef,
+	WindowsBackdrop,
+} from "nsh/types";
 import {
 	activeCategory,
+	activateClip,
 	bindPickerKeymap,
 	CLIP_IMAGE_ROW_HEIGHT,
 	CLIP_ROW_HEIGHT,
@@ -30,6 +38,7 @@ import {
 	clipItems,
 	clipListHeight,
 	clipRowBoundsVersion,
+	clipRowGap,
 	contextMenuOpen,
 	copyClip,
 	deleteClip,
@@ -73,6 +82,7 @@ import {
 	openOnboarding,
 	pasteFallbackNotice,
 } from "../core/permissions";
+import { settingsValues } from "../core/settings";
 import { openSettingsWindow } from "../core/tray";
 import type { ClipItem } from "../types";
 import type { IconName } from "./Icon";
@@ -174,8 +184,6 @@ const CATEGORY_SWATCH: Record<
 
 const PICKER_PALETTE = {
 	light: {
-		surfaceBg: "rgba(255, 255, 255, 0.68)",
-		surfaceBorder: "rgba(0, 0, 0, 0.1)",
 		rowText: "#181818",
 		rowTextSelected: "#ffffff",
 		selectedIndex: "rgba(255, 255, 255, 0.85)",
@@ -187,13 +195,12 @@ const PICKER_PALETTE = {
 		fileIconTint: "#5a5f6d",
 		footerPillBg: "#eaedfb",
 		footerPillIcon: "#5f667a",
+		footerPillHoverOverlay: "rgba(40, 52, 120, 0.1)",
 		toolbarIcon: "#2c2c2e",
 		pinDot: "#f59e0b",
 		unselectedTab: "#181818cc",
 	},
 	dark: {
-		surfaceBg: "rgba(24, 24, 28, 0.68)",
-		surfaceBorder: "rgba(255, 255, 255, 0.14)",
 		rowText: "#f5f5f7",
 		rowTextSelected: "#ffffff",
 		selectedIndex: "rgba(255, 255, 255, 0.85)",
@@ -205,6 +212,7 @@ const PICKER_PALETTE = {
 		fileIconTint: "#c7cad4",
 		footerPillBg: "#2c2e3b",
 		footerPillIcon: "#a4a8be",
+		footerPillHoverOverlay: "rgba(255, 255, 255, 0.1)",
 		toolbarIcon: "#d1d1d6",
 		pinDot: "#fbbf24",
 		unselectedTab: "#f5f5f7cc",
@@ -215,23 +223,88 @@ function currentPalette() {
 	return PICKER_PALETTE[colorScheme()];
 }
 
-const SURFACE_MACOS_BACKDROP = {
-	backdrop: {
-		material: "popover",
-		blending: "behindWindow",
-		state: "active",
-	},
-} as const;
+const MACOS_BACKDROP_MATERIALS = new Set<MacOsBackdropMaterial>([
+	"popover",
+	"hudWindow",
+]);
 
-const SURFACE_WINDOWS_BACKDROP = {
-	backdrop: {
-		material: "blur",
-	},
-} as const;
+export interface QuickMenuSurface {
+	macosBackdrop: MacOsBackdrop | undefined;
+	windowsBackdrop: WindowsBackdrop | undefined;
+	glassEffect: "none" | "regular" | "clear";
+	glassTintColor: string | undefined;
+	backdropFilter: string | undefined;
+	backgroundColor: string;
+	borderColor: string;
+}
 
-function surfaceBg(): string {
-	// macOS NSVisualEffectView already tints the popover; Windows blur needs a translucent fill.
-	return platform.os === "macos" ? "transparent" : currentPalette().surfaceBg;
+export function quickMenuSurface(): QuickMenuSurface {
+	const { quickMenuBackdropMaterial, quickMenuBackdropOpacity } =
+		settingsValues();
+	if (quickMenuBackdropMaterial === "solid") {
+		return {
+			macosBackdrop: undefined,
+			windowsBackdrop: undefined,
+			glassEffect: "none",
+			glassTintColor: undefined,
+			backdropFilter: undefined,
+			backgroundColor: token("background"),
+			borderColor: token("border"),
+		};
+	}
+
+	const dark = colorScheme() === "dark";
+	const opacity = Math.min(95, Math.max(20, quickMenuBackdropOpacity));
+	const rgb = dark ? "24, 24, 28" : "255, 255, 255";
+	const borderColor = dark ? "rgba(255, 255, 255, 0.14)" : "rgba(0, 0, 0, 0.1)";
+
+	if (platform.os === "macos") {
+		// NSVisualEffectView / NSGlassEffectView already tint natively; layer extra tint progressively above 20%.
+		const t = (opacity - 20) / 75;
+		const tintAlpha = Math.round(t * t * 55) / 100;
+		const tintColor = tintAlpha > 0 ? `rgba(${rgb}, ${tintAlpha})` : undefined;
+
+		if (quickMenuBackdropMaterial === "glass") {
+			return {
+				macosBackdrop: undefined,
+				windowsBackdrop: undefined,
+				glassEffect: "regular",
+				glassTintColor: tintColor,
+				backdropFilter: "blur(20px)",
+				backgroundColor: "transparent",
+				borderColor,
+			};
+		}
+
+		const material: MacOsBackdropMaterial = MACOS_BACKDROP_MATERIALS.has(
+			quickMenuBackdropMaterial as MacOsBackdropMaterial,
+		)
+			? (quickMenuBackdropMaterial as MacOsBackdropMaterial)
+			: "popover";
+		return {
+			macosBackdrop: {
+				material,
+				blending: "behindWindow",
+				state: "active",
+			},
+			windowsBackdrop: undefined,
+			glassEffect: "none",
+			glassTintColor: undefined,
+			backdropFilter: undefined,
+			backgroundColor: tintColor ?? "transparent",
+			borderColor,
+		};
+	}
+
+	return {
+		macosBackdrop: undefined,
+		windowsBackdrop: { material: "blur" },
+		glassEffect: "none",
+		glassTintColor: undefined,
+		backdropFilter: undefined,
+		backgroundColor: `rgba(${rgb}, ${Math.round(opacity) / 100})`,
+		borderColor,
+	};
 }
 
 function isDarkScheme(): boolean {
@@ -752,7 +825,7 @@ function FloatingSearchBar() {
 									onSubmit={() => {
 										const item = selectedClip();
 										if (item) {
-											void pasteClip(item, { plain: false });
+											void activateClip(item);
 										}
 									}}
 									class="min-w-0 flex-1 bg-transparent text-[13px] leading-[18px] font-medium text-foreground"
@@ -772,9 +845,12 @@ function fallbackRowGeometry(
 	items: readonly ClipItem[],
 	index: number,
 ): { y: number; height: number } {
+	const gap = clipRowGap();
 	let y = 0;
 	for (let i = 0; i < index && i < items.length; i += 1) {
-		y += hasImageThumbnail(items[i]) ? CLIP_IMAGE_ROW_HEIGHT : CLIP_ROW_HEIGHT;
+		y +=
+			(hasImageThumbnail(items[i]) ? CLIP_IMAGE_ROW_HEIGHT : CLIP_ROW_HEIGHT) +
+			gap;
 	}
 	const current = items[index];
 	const height =
@@ -817,11 +893,15 @@ function ClipRow(props: {
 			accessible
 			role="button"
 			testID={`clip-row-${props.index}`}
-			accessibilityLabel={`${displayDigit()} ${props.item.preview}`}
+			accessibilityLabel={
+				settingsValues().listShowItemIndex
+					? `${displayDigit()} ${props.item.preview}`
+					: props.item.preview
+			}
 			accessibilityState={{ selected: isSelected() }}
 			onPress={() => {
 				selectIndex(props.index);
-				void pasteClip(props.item, { plain: false });
+				void activateClip(props.item);
 			}}
 			onMouseEnter={() => scheduleHoverPreview(props.index)}
 			onMouseLeave={() => cancelHoverPreview()}
@@ -846,17 +926,20 @@ function ClipRow(props: {
 				height: isImageWithThumb() ? CLIP_IMAGE_ROW_HEIGHT : CLIP_ROW_HEIGHT,
 			}}
 		>
-			<Text
-				class="w-[16px] text-center text-[13px] leading-[18px] font-normal tabular-nums"
-				style={{
-					color: syncColor(
-						currentPalette().unselectedIndex,
-						currentPalette().selectedIndex,
-					),
-				}}
-			>
-				{displayDigit()}
-			</Text>
+			<If when={settingsValues().listShowItemIndex}>
+				<Text
+					testID={`clip-row-index-${props.index}`}
+					class="w-[16px] text-center text-[13px] leading-[18px] font-normal tabular-nums"
+					style={{
+						color: syncColor(
+							currentPalette().unselectedIndex,
+							currentPalette().selectedIndex,
+						),
+					}}
+				>
+					{displayDigit()}
+				</Text>
+			</If>
 
 			<If when={thumbUrl()}>
 				{(src) => (
@@ -1110,7 +1193,7 @@ function ClipList() {
 						syncListOffsetY();
 					}}
 					class="relative"
-					style={listMotion.style}
+					style={{ ...listMotion.style, rowGap: clipRowGap() }}
 				>
 					<View
 						ref={(node) => {
@@ -1335,13 +1418,20 @@ function PageButton(props: {
 			testID={props.testID}
 			accessibilityLabel={props.label}
 			onPress={props.onPress}
-			class="h-[26px] flex-row items-center gap-[5px] rounded-[6px] px-[3px] transition-all duration-100 hover:bg-muted/70 active:scale-[0.95] motion-reduce:active:scale-100"
+			class="group h-[26px] flex-row items-center gap-[5px] px-[3px] transition-all duration-100 active:scale-[0.95] motion-reduce:active:scale-100"
 			style={easeStyle()}
 		>
 			<View
-				class="h-[22px] flex-row items-center justify-center gap-[2px] rounded-[5px] px-[6px]"
+				class="relative h-[22px] flex-row items-center justify-center gap-[2px] overflow-hidden rounded-[5px] px-[6px]"
 				style={{ backgroundColor: currentPalette().footerPillBg }}
 			>
+				<View
+					class="absolute inset-0 opacity-0 transition-opacity duration-100 group-hover:opacity-100"
+					style={{
+						backgroundColor: currentPalette().footerPillHoverOverlay,
+						pointerEvents: "none",
+					}}
+				/>
 				<If when={props.direction === "prev"}>
 					<Reicon
 						name="key-shift"
@@ -1359,9 +1449,9 @@ function PageButton(props: {
 			</View>
 			<Reicon
 				name={props.direction === "prev" ? "chevron-up" : "chevron-down"}
-				size={12}
-				boxClass="h-[12px] w-[12px]"
-				color={token("muted-foreground")}
+				size={16}
+				boxClass="h-[16px] w-[16px]"
+				color={currentPalette().toolbarIcon}
 			/>
 		</View>
 	);
@@ -1400,7 +1490,7 @@ const FOOTER_DRAWER_HEIGHT = 38;
 const LOWER_CAP_HEIGHT = CATEGORY_TABS_HEIGHT + 1;
 const LOWER_EXPANDED_HEIGHT = LOWER_CAP_HEIGHT + FOOTER_DRAWER_HEIGHT;
 
-function PickerBottomSection() {
+function createFooterDrawer() {
 	const initialExpanded = pickerFooterExpanded();
 	const drawerY = createAnimatedValue(
 		initialExpanded ? 0 : -FOOTER_DRAWER_HEIGHT,
@@ -1448,6 +1538,62 @@ function PickerBottomSection() {
 		void drawerOpacity.stop();
 	});
 
+	return { drawerY, drawerOpacity };
+}
+
+const SURFACE_RADIUS = 12;
+const overhang = () => (pickerFooterVisible() ? 0 : FOOTER_DRAWER_HEIGHT);
+
+function PickerSurface(props: { drawerY: AnimatedValue }) {
+	const surface = computed(() => quickMenuSurface());
+
+	return (
+		<View class="absolute inset-0" style={{ pointerEvents: "none" }}>
+			<View class="absolute inset-0 overflow-hidden rounded-t-[12px]">
+				{/* Single unbroken rounded bottom shell slides with drawerY at full opacity so corners stay rounded on every frame. */}
+				<View
+					macos={{ backdrop: surface().macosBackdrop }}
+					windows={{ backdrop: surface().windowsBackdrop }}
+					class="absolute right-0 left-0 rounded-b-[12px]"
+					style={{
+						top: 0,
+						bottom: -overhang(),
+						glassEffect: surface().glassEffect,
+						glassTintColor: surface().glassTintColor,
+						backdropFilter: surface().backdropFilter,
+						backgroundColor: surface().backgroundColor,
+						transform: [{ translateY: props.drawerY }],
+					}}
+				/>
+			</View>
+			<View
+				class="absolute top-0 right-0 left-0 rounded-t-[12px] border-x border-t"
+				style={{ height: SURFACE_RADIUS, borderColor: surface().borderColor }}
+			/>
+			<View
+				class="absolute right-0 bottom-0 left-0 overflow-hidden"
+				style={{ top: SURFACE_RADIUS }}
+			>
+				<View
+					class="absolute right-0 left-0 rounded-b-[12px] border-x border-b"
+					style={{
+						top: -SURFACE_RADIUS,
+						bottom: -overhang(),
+						borderColor: surface().borderColor,
+						transform: [{ translateY: props.drawerY }],
+					}}
+				/>
+			</View>
+		</View>
+	);
+}
+
+function PickerBottomSection(props: {
+	drawerY: AnimatedValue;
+	drawerOpacity: AnimatedValue;
+}) {
+	const surface = computed(() => quickMenuSurface());
+
 	return (
 		<View
 			class="relative w-full shrink-0 overflow-hidden"
@@ -1457,18 +1603,6 @@ function PickerBottomSection() {
 					: LOWER_CAP_HEIGHT,
 			}}
 		>
-			{/* Single unbroken rounded bottom shell slides with drawerY at full opacity so corners stay rounded on every frame. */}
-			<View
-				macos={SURFACE_MACOS_BACKDROP}
-				windows={SURFACE_WINDOWS_BACKDROP}
-				class="h-[73px] w-full shrink-0 rounded-b-[12px] border-x border-b"
-				style={{
-					backgroundColor: surfaceBg(),
-					borderColor: currentPalette().surfaceBorder,
-					transform: [{ translateY: drawerY }],
-				}}
-			/>
-
 			<View
 				style={{
 					position: "absolute",
@@ -1496,9 +1630,9 @@ function PickerBottomSection() {
 					testID="picker-footer"
 					class="h-[38px] flex-row items-center gap-1.5 border-t px-[9px]"
 					style={{
-						borderTopColor: currentPalette().surfaceBorder,
-						opacity: drawerOpacity,
-						transform: [{ translateY: drawerY }],
+						borderTopColor: surface().borderColor,
+						opacity: props.drawerOpacity,
+						transform: [{ translateY: props.drawerY }],
 					}}
 				>
 					<PickerPager />
@@ -1553,6 +1687,7 @@ export function ClipboardView() {
 	let prevShowVer = pickerShowVersion();
 
 	bindPickerKeymap();
+	const { drawerY, drawerOpacity } = createFooterDrawer();
 
 	cleanup(() => {
 		surfaceMotion.stop();
@@ -1589,23 +1724,19 @@ export function ClipboardView() {
 				onMouseEnter={() => setPickerHovered(true)}
 				onMouseLeave={() => setPickerHovered(false)}
 				onKeyDown={(e) => handlePickerKeyDown(e)}
-				class="w-full"
+				class="relative w-full"
 				style={surfaceMotion.style}
 			>
+				<PickerSurface drawerY={drawerY} />
 				<View
-					macos={SURFACE_MACOS_BACKDROP}
-					windows={SURFACE_WINDOWS_BACKDROP}
 					class="relative w-full overflow-hidden rounded-t-[12px] border-x border-t"
-					style={{
-						backgroundColor: surfaceBg(),
-						borderColor: currentPalette().surfaceBorder,
-					}}
+					style={{ borderColor: "transparent" }}
 				>
 					<ClipList />
 					<FloatingSearchBar />
 				</View>
 
-				<PickerBottomSection />
+				<PickerBottomSection drawerY={drawerY} drawerOpacity={drawerOpacity} />
 			</View>
 		</View>
 	);
