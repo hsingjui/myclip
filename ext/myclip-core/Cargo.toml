@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 clipboard-rs = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
-nsh-core = "0.9.0"
+nsh-core = "0.10.0"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -20,12 +20,14 @@ dispatch2 = "0.3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
 	"NSApplication",
+	"NSBitmapImageRep",
 	"NSDragging",
 	"NSDraggingItem",
 	"NSDraggingSession",
 	"NSEvent",
 	"NSGraphicsContext",
 	"NSImage",
+	"NSImageRep",
 	"NSPasteboard",
 	"NSPasteboardItem",
 	"NSResponder",
@@ -43,6 +45,7 @@ objc2-foundation = { version = "0.3", features = [
 	"NSArray",
 	"NSBundle",
 	"NSData",
+	"NSDictionary",
 	"NSGeometry",
 	"NSObject",
 	"NSString",

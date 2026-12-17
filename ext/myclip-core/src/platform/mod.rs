@@ -9,6 +9,8 @@ pub mod windows_target;
 #[cfg(all(test, target_os = "windows"))]
 mod windows_tests;
 
+use std::path::Path;
+
 use nsh_core::prelude::*;
 
 /// Maximum plausible text caret height in logical points (Stage 0 V4 validation rule).
@@ -41,10 +43,14 @@ pub struct ScreenRect {
 pub struct CaptureTarget {
     /// Focused text caret rectangle in screen coordinates, or `null` when unavailable.
     pub caret: Option<ScreenRect>,
+    /// Focused text input bounds on macOS when the text caret is unavailable.
+    pub focused_input: Option<ScreenRect>,
     /// Current mouse cursor position in screen coordinates.
     pub cursor: ScreenPoint,
     /// Frontmost application identifier (macOS bundle ID / Windows exe name), or `null`.
     pub app: Option<String>,
+    /// Human-readable display name of the frontmost application (e.g. `"Pilo"`), or `null`.
+    pub app_name: Option<String>,
 }
 
 /// Returns `true` when `rect` represents a plausible, non-degenerate text caret rectangle.
@@ -135,10 +141,71 @@ pub fn capture_target() -> CaptureTarget {
     {
         CaptureTarget {
             caret: None,
+            focused_input: None,
             cursor: ScreenPoint { x: 0.0, y: 0.0 },
             app: None,
+            app_name: None,
         }
     }
+}
+
+/// Returns the identifier of the current frontmost non-self application
+/// (bundle ID on macOS, executable name on Windows), or `None`.
+pub fn frontmost_app_id() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_target::frontmost_app_id()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_target::frontmost_app_id()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+/// Resolves an application identifier (`source_app`) into `(display_name, cached_icon_rel_path)`
+/// where any extracted icon is cached under `data_dir/app-icons/`.
+pub fn resolve_app_info(app_id: &str, data_dir: &Path) -> (Option<String>, Option<String>) {
+    let trimmed = app_id.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        macos_target::resolve_app_info(trimmed, data_dir)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = data_dir;
+        windows_target::resolve_app_info(trimmed)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = data_dir;
+        (Some(fallback_app_display_name(trimmed)), None)
+    }
+}
+
+/// Best-effort human-readable fallback name when OS app metadata is unavailable.
+pub fn fallback_app_display_name(app_id: &str) -> String {
+    let trimmed = app_id.trim();
+    if let Some(stem) = trimmed
+        .strip_suffix(".exe")
+        .or_else(|| trimmed.strip_suffix(".EXE"))
+        .filter(|s| !s.is_empty())
+    {
+        return stem.to_owned();
+    }
+    if trimmed.contains('.')
+        && let Some(last) = trimmed.rsplit('.').next().filter(|s| !s.is_empty())
+    {
+        return last.to_owned();
+    }
+    trimmed.to_owned()
 }
 
 #[cfg(test)]

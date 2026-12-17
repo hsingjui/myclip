@@ -170,11 +170,11 @@ CREATE VIRTUAL TABLE clips_fts USING fts5(
 
 1. 快捷键默认 `mod+shift+v`，可在设置里改。普通组合键用 `GlobalShortcut.register`，返回 `false`（被占用）时提示。
 2. **Windows 支持设为 Win+V**：系统剪贴板历史占用它，`RegisterHotKey` 会失败。录到 Win+V（以及其他系统保留的 Win 组合）时改由 Rust 的低级键盘钩子（`WH_KEYBOARD_LL`）拦截并吞掉按键，并在吞掉 `V` 时注入一次未分配虚拟键的 key-up（`VK 0xFF`，带自定义 `dwExtraInfo` 标记）使系统不将松开 Win 键识别为单独按下，从而不弹出开始菜单。不改注册表、不重启资源管理器。（Windows 实测通过，见 7.1 V3。）
-3. 触发后先调 Rust `captureTarget()`，一次返回：文本光标矩形（macOS 辅助功能 API 取焦点元素的选区范围，Windows 先 `GetGUIThreadInfo` 的 caret、再 UIA；取不到为 `null`）、鼠标坐标和当前前台应用 / 窗口句柄。坐标都换算成 NSH 的屏幕坐标（主显示器左上角为原点、单位为点）。必须在显示窗口之前调用。
-4. 定位与 CleanClip 一致：**优先贴文本光标，取不到再用鼠标位置**。有文本光标时窗口左上角放在光标矩形下方 4 pt、左对齐；否则放在鼠标右下方 8 pt。TS 用 `displays()` 找到锚点所在显示器，超出 `visibleBounds` 时向左 / 向上翻转并夹紧（向上翻转时放在光标矩形上方，不遮住当前行）。不少应用（部分 Electron、终端、自绘编辑器）不暴露文本光标，会落到鼠标位置。
+3. 触发后先调 Rust `captureTarget()`，返回文本光标矩形、鼠标坐标和当前前台应用 / 窗口句柄。macOS 通过辅助功能 API 取选区矩形，取不到时尝试读取焦点文本输入框的边界；Windows 先 `GetGUIThreadInfo`，再 UIA。坐标都换算成 NSH 的屏幕坐标（主显示器左上角为原点、单位为点）。必须在显示窗口之前调用。
+4. 定位优先级是**文字光标 → 焦点输入框（macOS）→ 鼠标**。文字锚点优先放下方 4 pt，靠近屏幕底部时改放上方；上下都放不下时尝试侧边，仍放不下就用空间更大的一侧。鼠标定位默认右下方 8 pt，碰到边缘时翻转。TS 按锚点所在显示器的 `visibleBounds` 限制面板位置。
 5. 重置状态：清空搜索、选中第一条、回到第一页；然后 `show()`。macOS 上需紧接着调用 `Window.get("picker")?.focus()` 让非激活面板成为 key window（已实测不会激活本应用）；Windows 浏览态不调用 `focus()`。
 6. 再按一次快捷键、Esc、点击窗口外都关闭（`hide`）。
-7. macOS 未授权辅助功能时取不到文本光标，直接用鼠标位置。
+7. macOS 未授权辅助功能时，或前台应用既未提供光标也未暴露输入框时，直接用鼠标位置。
 
 ### 3.3 焦点模型
 
@@ -253,7 +253,7 @@ CREATE VIRTUAL TABLE clips_fts USING fts5(
 
 **没有开发者签名的影响**
 
-- 系统按代码签名识别应用。`nsh package` 不带 `--sign` 时是 ad hoc 签名，每次构建签名都不同，**每次更新后授权失效**：列表里仍显示已勾选但实际不生效，需要先移除再重新添加。
+- 系统按代码签名识别应用。从 NSH 0.10 起，`nsh package` 不带 `--sign` 时不签名；显式传 `--sign -` 才会使用 ad hoc 签名。这种签名随构建变化，**每次更新后授权失效**：列表里仍显示已勾选但实际不生效，需要先移除再重新添加。
 - 解决：用钥匙串生成一个自签名的代码签名证书（免费），每次都 `nsh package --target macos --sign "<证书名>"`，签名身份固定，更新后授权保留。已在 macOS 26.6.2 实测通过：Hardened Runtime 与时间戳均正常生成，重新打包后辅助功能授权保留（详见 7.2 V6）。
 - 检测到「列表里已勾选但 `AXIsProcessTrusted()` 为 false」的情况时，引导改为提示先移除旧条目（或执行 `tccutil reset Accessibility <bundle id>`）再重新拖入。
 - 自签名解决不了 Gatekeeper：没有 Developer ID 和公证，用户首次打开会被拦，要到「系统设置 → 隐私与安全性」点「仍要打开」。这与辅助功能授权无关。
@@ -284,7 +284,7 @@ Store.setPaused(paused: boolean): void
 Store.usage(): Promise<{ count: number; bytes: number }>                      // 设置页显示占用
 Store.on("change", listener): () => void
 
-Paste.captureTarget(): { caret: Rect | null; cursor: Point; app: string | null }
+Paste.captureTarget(): { caret: Rect | null; focusedInput: Rect | null; cursor: Point; app: string | null }
 Paste.paste(id, opts: { plain?: boolean; restoreFocus?: boolean }): Promise<"pasted" | "copiedOnly">
 Paste.copy(id): Promise<void>                                                 // mod+C：只写剪贴板
 Paste.accessibility(): "granted" | "denied" | "notNeeded"

@@ -139,6 +139,54 @@ impl Default for StoreLimits {
     }
 }
 
+/// File entry included in a clip preview payload.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct PreviewFileEntry {
+    /// Full filesystem path.
+    pub path: String,
+    /// Display file or folder name.
+    pub name: String,
+    /// Whether the entry was recorded as a directory.
+    pub is_dir: bool,
+    /// File size in bytes when recorded, or `null` for directories/unknown.
+    pub size: Option<i64>,
+    /// Whether the path currently exists on disk.
+    pub exists: bool,
+}
+
+/// Detailed preview payload returned by `Store.getPreview`.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct ClipPreview {
+    /// Database row identifier.
+    pub id: i64,
+    /// Clip category (`"text" | "rich" | "image" | "files"`).
+    pub kind: ClipKind,
+    /// Total stored payload size in bytes.
+    pub byte_size: i64,
+    /// Full (capped for display) plain text for `text`/`rich` clips, or `null`.
+    pub text: Option<String>,
+    /// Whether `text` was truncated for preview display.
+    pub text_truncated: bool,
+    /// Total line count of the full text content, or `null` for non-text clips.
+    pub line_count: Option<u32>,
+    /// Total character count of the full text content, or `null` for non-text clips.
+    pub char_count: Option<u32>,
+    /// Relative path under `data_dir` to the full image blob for `image` clips, or `null`.
+    pub image_path: Option<String>,
+    /// Image width in pixels for `image` clips, or `null`.
+    pub image_width: Option<u32>,
+    /// Image height in pixels for `image` clips, or `null`.
+    pub image_height: Option<u32>,
+    /// File entries for `files` clips (empty for other kinds).
+    pub files: Vec<PreviewFileEntry>,
+    /// Raw source application identifier, or `null`.
+    pub source_app: Option<String>,
+    /// Resolved human-readable source application display name, or `null`.
+    pub source_app_name: Option<String>,
+    /// Relative path under `data_dir` to the cached source app PNG icon, or `null`.
+    pub source_app_icon_path: Option<String>,
+}
+
 /// Current storage usage summary returned by `Store.usage`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
 pub struct StoreUsage {

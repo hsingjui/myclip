@@ -16,6 +16,7 @@ export type DisplayLike = Pick<Display, "bounds" | "visibleBounds" | "primary">;
 
 export interface PickerPositionInput {
 	caret: ScreenRect | null;
+	focusedInput?: ScreenRect | null;
 	cursor: Point;
 	windowSize: Size;
 	displays: readonly DisplayLike[];
@@ -57,6 +58,13 @@ export function isValidCaretRect(
 	rect: ScreenRect | null | undefined,
 	displays: readonly DisplayLike[],
 ): rect is ScreenRect {
+	return isValidAnchorRect(rect, displays) && rect.height < MAX_CARET_HEIGHT;
+}
+
+function isValidAnchorRect(
+	rect: ScreenRect | null | undefined,
+	displays: readonly DisplayLike[],
+): rect is ScreenRect {
 	if (!rect) {
 		return false;
 	}
@@ -68,7 +76,7 @@ export function isValidCaretRect(
 	) {
 		return false;
 	}
-	if (rect.width < 0 || rect.height <= 0 || rect.height >= MAX_CARET_HEIGHT) {
+	if (rect.width < 0 || rect.height <= 0) {
 		return false;
 	}
 	if (displays.length > 0) {
@@ -111,30 +119,27 @@ export function findDisplayForPoint(
 
 /**
  * Computes the picker window's top-left origin in NSH screen coordinates:
- * - Prefers valid text caret: below caret by 4 pt, left-aligned; flips above caret
- *   when overflowing bottom, flips left when overflowing right, then clamps to visibleBounds.
- * - Falls back to mouse cursor: right and below cursor by 8 pt; flips left/above when
- *   overflowing visibleBounds, then clamps.
+ * Anchors to the text caret, the focused input, or finally the mouse cursor.
  */
 export function computePickerPosition(input: PickerPositionInput): Point {
-	const { caret, cursor, windowSize, displays } = input;
-	const validCaret = isValidCaretRect(caret, displays) ? caret : null;
-	const anchor: Point = validCaret
-		? { x: validCaret.x, y: validCaret.y + validCaret.height / 2 }
-		: cursor;
-	const display = findDisplayForPoint(anchor, displays);
+	const { caret, focusedInput, cursor, windowSize, displays } = input;
+	const textAnchor = isValidCaretRect(caret, displays)
+		? caret
+		: isValidAnchorRect(focusedInput, displays) && focusedInput.width > 0
+			? focusedInput
+			: null;
+	const { x, y, width, height } = textAnchor ?? {
+		...cursor,
+		width: 0,
+		height: 0,
+	};
+	const gap = textAnchor ? CARET_VERTICAL_GAP : CURSOR_OFFSET;
+	const below = y + height + gap;
+	const right = x + width + gap;
+	const display = findDisplayForPoint({ x, y: y + height / 2 }, displays);
 
 	if (!display) {
-		if (validCaret) {
-			return {
-				x: Math.round(validCaret.x),
-				y: Math.round(validCaret.y + validCaret.height + CARET_VERTICAL_GAP),
-			};
-		}
-		return {
-			x: Math.round(cursor.x + CURSOR_OFFSET),
-			y: Math.round(cursor.y + CURSOR_OFFSET),
-		};
+		return { x: Math.round(textAnchor ? x : right), y: Math.round(below) };
 	}
 
 	const { origin, size } = display.visibleBounds;
@@ -143,32 +148,26 @@ export function computePickerPosition(input: PickerPositionInput): Point {
 	const minY = origin.y;
 	const maxY = origin.y + size.height - windowSize.height;
 
-	let x: number;
-	let y: number;
+	const above = y - gap - windowSize.height;
+	const left = x - gap - windowSize.width;
+	const side = right <= maxX || right - maxX <= minX - left ? right : left;
+	let pickerX = textAnchor ? x : side;
+	let pickerY = below <= maxY || below - maxY <= minY - above ? below : above;
 
-	if (validCaret) {
-		x = validCaret.x;
-		if (x + windowSize.width > origin.x + size.width) {
-			x = validCaret.x + validCaret.width - windowSize.width;
-		}
-		y = validCaret.y + validCaret.height + CARET_VERTICAL_GAP;
-		if (y + windowSize.height > origin.y + size.height) {
-			y = validCaret.y - CARET_VERTICAL_GAP - windowSize.height;
-		}
-	} else {
-		x = cursor.x + CURSOR_OFFSET;
-		if (x + windowSize.width > origin.x + size.width) {
-			x = cursor.x - CURSOR_OFFSET - windowSize.width;
-		}
-		y = cursor.y + CURSOR_OFFSET;
-		if (y + windowSize.height > origin.y + size.height) {
-			y = cursor.y - CURSOR_OFFSET - windowSize.height;
-		}
+	// Use a side before clamping a vertically overflowing panel over the text.
+	if (
+		textAnchor &&
+		below > maxY &&
+		above < minY &&
+		(right <= maxX || left >= minX)
+	) {
+		pickerX = side;
+		pickerY = y;
 	}
 
 	return {
-		x: Math.round(clamp(x, minX, maxX)),
-		y: Math.round(clamp(y, minY, maxY)),
+		x: Math.round(clamp(pickerX, minX, maxX)),
+		y: Math.round(clamp(pickerY, minY, maxY)),
 	};
 }
 
@@ -209,5 +208,120 @@ export function computePickerPositionFromTray(
 	return {
 		x: Math.round(clamp(x, minX, maxX)),
 		y: Math.round(clamp(y, minY, maxY)),
+	};
+}
+
+export const PREVIEW_WINDOW_PAD = 0;
+export const PREVIEW_ARROW_WIDTH = 8;
+export const PREVIEW_GAP = 4;
+
+export type PreviewSide = "left" | "right";
+
+export interface PreviewLayoutInput {
+	pickerBounds: Bounds;
+	rowCenterY: number;
+	cardSize: Size;
+	displays: readonly DisplayLike[];
+}
+
+export interface PreviewLayout {
+	side: PreviewSide;
+	windowBounds: Bounds;
+	cardSize: Size;
+	/** Vertical center of the speech-bubble arrow, relative to the card top edge. */
+	arrowCenterY: number;
+}
+
+/**
+ * Places the floating preview popover beside the picker window (preferring right,
+ * flipping left when near the right display edge) and aligns its arrow vertically
+ * to `rowCenterY` even when the card is clamped against display bounds.
+ */
+export function computePreviewLayout(input: PreviewLayoutInput): PreviewLayout {
+	const { pickerBounds, rowCenterY, cardSize, displays } = input;
+	const pickerCenter: Point = {
+		x: pickerBounds.origin.x + pickerBounds.size.width / 2,
+		y: pickerBounds.origin.y + pickerBounds.size.height / 2,
+	};
+	const display = findDisplayForPoint(pickerCenter, displays);
+	const anchorY = pickerBounds.origin.y + rowCenterY;
+	const windowSize: Size = {
+		width: Math.round(cardSize.width + PREVIEW_ARROW_WIDTH),
+		height: Math.round(cardSize.height),
+	};
+
+	const offsetFromPicker = PREVIEW_GAP + PREVIEW_ARROW_WIDTH;
+	const rightCardX =
+		pickerBounds.origin.x + pickerBounds.size.width + offsetFromPicker;
+	const leftCardX = pickerBounds.origin.x - offsetFromPicker - cardSize.width;
+	const arrowEdgeInset = 25;
+
+	if (!display) {
+		const cardY = Math.round(anchorY - cardSize.height / 2);
+		return {
+			side: "right",
+			cardSize,
+			windowBounds: {
+				origin: {
+					x: Math.round(rightCardX - PREVIEW_ARROW_WIDTH),
+					y: Math.round(cardY),
+				},
+				size: windowSize,
+			},
+			arrowCenterY: Math.round(
+				clamp(
+					anchorY - cardY,
+					arrowEdgeInset,
+					Math.max(arrowEdgeInset, cardSize.height - arrowEdgeInset),
+				),
+			),
+		};
+	}
+
+	const { origin: visOrigin, size: visSize } = display.visibleBounds;
+	const margin = 8;
+	const rightSpace = visOrigin.x + visSize.width - margin - rightCardX;
+	const leftSpace =
+		pickerBounds.origin.x - offsetFromPicker - (visOrigin.x + margin);
+
+	const side: PreviewSide =
+		rightSpace >= cardSize.width
+			? "right"
+			: leftSpace >= cardSize.width
+				? "left"
+				: leftSpace > rightSpace
+					? "left"
+					: "right";
+
+	const rawCardX = side === "right" ? rightCardX : leftCardX;
+	const minCardX = visOrigin.x + margin;
+	const maxCardX = visOrigin.x + visSize.width - margin - cardSize.width;
+	const cardX = Math.round(clamp(rawCardX, minCardX, maxCardX));
+
+	const minCardY = visOrigin.y + margin;
+	const maxCardY = visOrigin.y + visSize.height - margin - cardSize.height;
+	const cardY = Math.round(
+		clamp(anchorY - cardSize.height / 2, minCardY, maxCardY),
+	);
+
+	const arrowCenterY = Math.round(
+		clamp(
+			anchorY - cardY,
+			arrowEdgeInset,
+			Math.max(arrowEdgeInset, cardSize.height - arrowEdgeInset),
+		),
+	);
+
+	return {
+		side,
+		cardSize,
+		windowBounds: {
+			origin: {
+				x: side === "right" ? cardX - PREVIEW_ARROW_WIDTH : cardX,
+				y: cardY,
+			},
+			size: windowSize,
+		},
+		arrowCenterY,
 	};
 }

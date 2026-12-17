@@ -25,14 +25,15 @@ use super::{
         INLINE_BLOB_THRESHOLD, configure_read_connection, configure_write_connection, migrate,
     },
     types::{
-        ClearOptions, ClipFilter, ClipItem, ClipKind, ClipListQuery, ClipListResult, NewClip,
-        StoreChangeEvent, StoreChangeReason, StoreLimits, StoreUsage, StoredClipFile,
-        StoredClipFormat, UpsertOutcome, normalize_search_text, sha256_hex,
+        ClearOptions, ClipFilter, ClipItem, ClipKind, ClipListQuery, ClipListResult, ClipPreview,
+        NewClip, PreviewFileEntry, StoreChangeEvent, StoreChangeReason, StoreLimits, StoreUsage,
+        StoredClipFile, StoredClipFormat, UpsertOutcome, normalize_search_text, sha256_hex,
     },
 };
 
 const MAX_LIST_LIMIT: u32 = 1000;
 const CHANGE_CHANNEL_CAPACITY: usize = 64;
+const MAX_PREVIEW_DISPLAY_CHARS: usize = 20_000;
 
 /// Errors returned by [`StoreEngine`].
 #[derive(Debug)]
@@ -249,6 +250,12 @@ impl StoreEngine {
         self.send_read(|reply| ReadCmd::GetClip { id, reply }).await
     }
 
+    /// Loads detailed preview content, stats, and resolved source-app metadata for a clip.
+    pub async fn get_preview(&self, id: i64) -> Result<Option<ClipPreview>, StoreError> {
+        self.send_read(|reply| ReadCmd::GetPreview { id, reply })
+            .await
+    }
+
     /// Loads all stored formats (including blob payloads from disk) for a clip.
     pub async fn get_formats(&self, clip_id: i64) -> Result<Vec<StoredClipFormat>, StoreError> {
         self.send_read(|reply| ReadCmd::GetFormats { clip_id, reply })
@@ -367,6 +374,10 @@ enum ReadCmd {
         id: i64,
         reply: oneshot::Sender<Result<Option<ClipItem>, StoreError>>,
     },
+    GetPreview {
+        id: i64,
+        reply: oneshot::Sender<Result<Option<ClipPreview>, StoreError>>,
+    },
     GetFormats {
         clip_id: i64,
         reply: oneshot::Sender<Result<Vec<StoredClipFormat>, StoreError>>,
@@ -431,6 +442,9 @@ fn run_reader(conn: Connection, data_dir: PathBuf, rx: mpsc::Receiver<ReadCmd>) 
             }
             ReadCmd::GetClip { id, reply } => {
                 let _ = reply.send(exec_get_clip(&conn, id));
+            }
+            ReadCmd::GetPreview { id, reply } => {
+                let _ = reply.send(exec_get_preview(&conn, &data_dir, id));
             }
             ReadCmd::GetFormats { clip_id, reply } => {
                 let _ = reply.send(exec_get_formats(&conn, &data_dir, clip_id));
@@ -841,6 +855,131 @@ fn exec_get_clip(conn: &Connection, id: i64) -> Result<Option<ClipItem>, StoreEr
     )
     .optional()
     .map_err(StoreError::from)
+}
+
+fn exec_get_preview(
+    conn: &Connection,
+    data_dir: &Path,
+    id: i64,
+) -> Result<Option<ClipPreview>, StoreError> {
+    let Some(clip) = exec_get_clip(conn, id)? else {
+        return Ok(None);
+    };
+
+    let (source_app_name, source_app_icon_path) = match clip.source_app.as_deref() {
+        Some(app_id) => crate::platform::resolve_app_info(app_id, data_dir),
+        None => (None, None),
+    };
+
+    let mut text = None;
+    let mut text_truncated = false;
+    let mut line_count = None;
+    let mut char_count = None;
+    let mut image_path = None;
+    let mut image_width = None;
+    let mut image_height = None;
+    let mut files = Vec::new();
+
+    match clip.kind {
+        ClipKind::Text | ClipKind::Rich => {
+            let raw_row: Option<(Option<Vec<u8>>, Option<String>)> = conn
+                .query_row(
+                    "SELECT data, blob_path FROM clip_formats WHERE clip_id = ?1 AND format = 'text/plain'",
+                    params![id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+
+            let full_text = match raw_row {
+                Some((Some(bytes), _)) => String::from_utf8_lossy(&bytes).into_owned(),
+                Some((None, Some(rel))) => fs::read(data_dir.join(rel))
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_else(|_| clip.preview.clone()),
+                _ => clip.preview.clone(),
+            };
+
+            let total_chars = full_text.chars().count();
+            let total_lines = full_text.lines().count().max(1);
+            char_count = Some(u32::try_from(total_chars).unwrap_or(u32::MAX));
+            line_count = Some(u32::try_from(total_lines).unwrap_or(u32::MAX));
+
+            if total_chars > MAX_PREVIEW_DISPLAY_CHARS {
+                let end_byte = full_text
+                    .char_indices()
+                    .nth(MAX_PREVIEW_DISPLAY_CHARS)
+                    .map_or(full_text.len(), |(idx, _)| idx);
+                text = Some(full_text[..end_byte].to_owned());
+                text_truncated = true;
+            } else {
+                text = Some(full_text);
+            }
+        }
+        ClipKind::Image => {
+            let blob_path: Option<String> = conn
+                .query_row(
+                    "SELECT blob_path FROM clip_formats WHERE clip_id = ?1 AND format = 'image/png'",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+
+            let mut meta_thumb = None;
+            if let Some(meta_raw) = clip.meta.as_deref()
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(meta_raw)
+            {
+                image_width = val
+                    .get("width")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u32::try_from(n).ok());
+                image_height = val
+                    .get("height")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u32::try_from(n).ok());
+                meta_thumb = val
+                    .get("thumbPath")
+                    .or_else(|| val.get("thumb_path"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+            }
+            image_path = blob_path
+                .filter(|rel| data_dir.join(rel).exists())
+                .or(meta_thumb);
+        }
+        ClipKind::Files => {
+            let stored = exec_get_files(conn, id)?;
+            files = stored
+                .into_iter()
+                .map(|entry| {
+                    let exists = Path::new(&entry.path).exists();
+                    PreviewFileEntry {
+                        path: entry.path,
+                        name: entry.name,
+                        is_dir: entry.is_dir,
+                        size: entry.size,
+                        exists,
+                    }
+                })
+                .collect();
+        }
+    }
+
+    Ok(Some(ClipPreview {
+        id: clip.id,
+        kind: clip.kind,
+        byte_size: clip.byte_size,
+        text,
+        text_truncated,
+        line_count,
+        char_count,
+        image_path,
+        image_width,
+        image_height,
+        files,
+        source_app: clip.source_app,
+        source_app_name,
+        source_app_icon_path,
+    }))
 }
 
 fn exec_get_formats(

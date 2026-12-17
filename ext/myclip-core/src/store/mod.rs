@@ -20,9 +20,9 @@ use tokio::sync::{broadcast, oneshot};
 
 use self::db::{StoreEngine, StoreError};
 pub use self::types::{
-    ClearOptions, ClipFilter, ClipItem, ClipKind, ClipListQuery, ClipListResult, NewClip,
-    NewClipFile, NewClipFormat, StoreChangeEvent, StoreChangeReason, StoreEvent, StoreLimits,
-    StoreUsage, StoredClipFile, StoredClipFormat, UpsertOutcome,
+    ClearOptions, ClipFilter, ClipItem, ClipKind, ClipListQuery, ClipListResult, ClipPreview,
+    NewClip, NewClipFile, NewClipFormat, PreviewFileEntry, StoreChangeEvent, StoreChangeReason,
+    StoreEvent, StoreLimits, StoreUsage, StoredClipFile, StoredClipFormat, UpsertOutcome,
 };
 
 static GLOBAL_STORE: OnceLock<Result<Arc<StoreEngine>, String>> = OnceLock::new();
@@ -64,6 +64,12 @@ impl Store {
     pub async fn list(query: ClipListQuery) -> Result<ClipListResult, JsError> {
         let store = global_store()?;
         store.list(query).await.map_err(JsError::from)
+    }
+
+    /// Loads detailed preview content, stats, and resolved source-app metadata for a clip.
+    pub async fn get_preview(id: i64) -> Result<Option<ClipPreview>, JsError> {
+        let store = global_store()?;
+        store.get_preview(id).await.map_err(JsError::from)
     }
 
     /// Removes a single clip by id, cascading formats, file references, and FTS entries.

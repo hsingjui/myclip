@@ -44,12 +44,14 @@ export interface TargetRect {
 
 export interface CapturedTarget {
 	caret?: TargetRect | null;
+	focusedInput?: TargetRect | null;
 	cursor: TargetPoint;
 	app?: string | null;
+	appName?: string | null;
 }
 
 export function captureTarget(): CapturedTarget {
-	return Paste.captureTarget();
+	return Paste.captureTarget() as CapturedTarget;
 }
 
 export function restoreTargetFocus(): boolean {

@@ -49,7 +49,8 @@ use windows::{
 };
 
 use super::{
-    CaptureTarget, ScreenPoint, ScreenRect, physical_point_to_logical, physical_rect_to_logical,
+    CaptureTarget, ScreenPoint, ScreenRect, fallback_app_display_name, physical_point_to_logical,
+    physical_rect_to_logical,
 };
 
 static DPI_INIT: Once = Once::new();
@@ -107,7 +108,35 @@ pub fn capture_target() -> CaptureTarget {
         None
     };
 
-    CaptureTarget { caret, cursor, app }
+    let app_name = app.as_deref().map(fallback_app_display_name);
+
+    CaptureTarget {
+        caret,
+        focused_input: None,
+        cursor,
+        app,
+        app_name,
+    }
+}
+
+/// Returns the executable filename of the current foreground non-self Windows process.
+pub fn frontmost_app_id() -> Option<String> {
+    let fg_hwnd = unsafe { GetForegroundWindow() };
+    if fg_hwnd.is_invalid() {
+        return None;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(fg_hwnd, Some(&mut pid)) };
+    if pid == 0 || pid == std::process::id() {
+        return None;
+    }
+    query_process_exe_name(pid)
+}
+
+/// Resolves a Windows executable name into a display name.
+pub fn resolve_app_info(app_id: &str) -> (Option<String>, Option<String>) {
+    // shortcut: Windows app icon extraction not yet implemented, displays app name only.
+    (Some(fallback_app_display_name(app_id)), None)
 }
 
 /// Returns the current mouse cursor position in logical screen points.

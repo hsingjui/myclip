@@ -74,6 +74,10 @@ pub trait ClipboardSource: Send {
     fn get_files(&self) -> Option<Vec<String>>;
     /// Reads image data encoded as PNG bytes if available.
     fn get_image_png(&self) -> Option<Vec<u8>>;
+    /// Returns the identifier of the frontmost app that wrote to the clipboard, if known.
+    fn source_app(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Live OS clipboard adapter backed by `clipboard-rs`.
@@ -140,6 +144,10 @@ impl ClipboardSource for SystemClipboard {
         let bytes = buf.get_bytes().to_vec();
         if bytes.is_empty() { None } else { Some(bytes) }
     }
+
+    fn source_app(&self) -> Option<String> {
+        crate::platform::frontmost_app_id()
+    }
 }
 
 /// Returns `true` if any format in `formats` is a self-write or concealed/transient marker.
@@ -204,11 +212,14 @@ pub fn capture_once(
         return Ok(CaptureOutcome::SkippedMarker);
     }
 
+    let source_app = source.source_app();
+
     // Priority: files > image > rich > text
     if source.has(ContentFormat::Files)
         && let Some(raw_files) = source.get_files()
-        && let Some(clip) = build_files_clip(&raw_files)
+        && let Some(mut clip) = build_files_clip(&raw_files)
     {
+        clip.source_app = source_app;
         return upsert_and_map(store, clip, None);
     }
 
@@ -220,7 +231,8 @@ pub fn capture_once(
         if max_image_bytes > 0 && (png_bytes.len() as u64) > max_image_bytes {
             return Ok(CaptureOutcome::SkippedOversized);
         }
-        if let Some((clip, created_thumb)) = build_image_clip(png_bytes, store.data_dir())? {
+        if let Some((mut clip, created_thumb)) = build_image_clip(png_bytes, store.data_dir())? {
+            clip.source_app = source_app;
             return upsert_and_map(store, clip, created_thumb.as_deref());
         }
     }
@@ -228,15 +240,17 @@ pub fn capture_once(
     let has_html = source.has(ContentFormat::Html);
     let has_rtf = source.has(ContentFormat::Rtf);
     if (has_html || has_rtf)
-        && let Some(clip) = build_rich_clip(source, has_html, has_rtf)
+        && let Some(mut clip) = build_rich_clip(source, has_html, has_rtf)
     {
+        clip.source_app = source_app;
         return upsert_and_map(store, clip, None);
     }
 
     if source.has(ContentFormat::Text)
         && let Some(text) = source.get_text()
-        && let Some(clip) = build_text_clip(text)
+        && let Some(mut clip) = build_text_clip(text)
     {
+        clip.source_app = source_app;
         return upsert_and_map(store, clip, None);
     }
 

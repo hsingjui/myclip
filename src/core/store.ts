@@ -4,6 +4,7 @@ import type {
 	ClipItem,
 	ClipListQuery,
 	ClipListResult,
+	ClipPreview,
 	StoreChangeEvent,
 	StoreLimits,
 	StoreUsage,
@@ -18,6 +19,18 @@ export const DEFAULT_STORE_LIMITS: StoreLimits = {
 
 export function listClips(query: ClipListQuery): Promise<ClipListResult> {
 	return Store.list(query);
+}
+
+export function getClipPreview(
+	id: ClipItem["id"],
+): Promise<ClipPreview | null> {
+	const store = Store as typeof Store & {
+		getPreview?: (clipId: number) => Promise<ClipPreview | null>;
+	};
+	if (typeof store.getPreview !== "function") {
+		return Promise.resolve(null);
+	}
+	return store.getPreview(id);
 }
 
 export function removeClip(id: ClipItem["id"]): Promise<void> {

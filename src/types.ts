@@ -51,3 +51,28 @@ export interface StoreChangeEvent {
 	reason: StoreChangeReason;
 	clipId?: number | null;
 }
+
+export interface PreviewFileEntry {
+	path: string;
+	name: string;
+	isDir: boolean;
+	size?: number | null;
+	exists: boolean;
+}
+
+export interface ClipPreview {
+	id: number;
+	kind: ClipKind;
+	byteSize: number;
+	text?: string | null;
+	textTruncated: boolean;
+	lineCount?: number | null;
+	charCount?: number | null;
+	imagePath?: string | null;
+	imageWidth?: number | null;
+	imageHeight?: number | null;
+	files: PreviewFileEntry[];
+	sourceApp?: string | null;
+	sourceAppName?: string | null;
+	sourceAppIconPath?: string | null;
+}
