@@ -189,6 +189,69 @@ pub fn resolve_app_info(app_id: &str, data_dir: &Path) -> (Option<String>, Optio
     }
 }
 
+/// Extensions whose shell icon is specific to each file rather than shared by the type.
+const PER_FILE_ICON_EXTENSIONS: &[&str] = &[
+    "app",
+    "appref-ms",
+    "cpl",
+    "exe",
+    "icns",
+    "ico",
+    "lnk",
+    "msc",
+    "scr",
+    "url",
+];
+
+/// Returns the icon cache key for a file reference and whether its icon must be read
+/// from the file itself (`true`) instead of being shared by its type.
+fn file_icon_cache_key(path: &str, is_dir: bool) -> (String, bool) {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if PER_FILE_ICON_EXTENSIONS.contains(&ext.as_str()) {
+        let hash = crate::store::types::sha256_hex(path.as_bytes());
+        return (format!("file-{hash}"), true);
+    }
+    let key = if is_dir {
+        "folder".to_owned()
+    } else if ext.is_empty() {
+        "ext-none".to_owned()
+    } else if ext.len() <= 16 && ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+        format!("ext-{ext}")
+    } else {
+        format!("ext-{}", crate::store::types::sha256_hex(ext.as_bytes()))
+    };
+    (key, false)
+}
+
+/// Resolves the system shell icon for a file reference into a cached PNG under
+/// `data_dir/file-icons/`, returning its relative path.
+pub fn resolve_file_icon(path: &str, is_dir: bool, data_dir: &Path) -> Option<String> {
+    let (key, per_file) = file_icon_cache_key(path, is_dir);
+    let rel = format!("file-icons/{key}.png");
+    let full = data_dir.join(&rel);
+    if full.exists() {
+        return Some(rel);
+    }
+
+    #[cfg(target_os = "macos")]
+    let extracted = {
+        let _ = per_file;
+        macos_target::extract_file_icon(path, &full)
+    };
+    #[cfg(target_os = "windows")]
+    let extracted = windows_target::extract_file_icon(path, is_dir, per_file, &full);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let extracted = {
+        let _ = per_file;
+        false
+    };
+    extracted.then_some(rel)
+}
+
 /// Best-effort human-readable fallback name when OS app metadata is unavailable.
 pub fn fallback_app_display_name(app_id: &str) -> String {
     let trimmed = app_id.trim();
@@ -378,5 +441,34 @@ mod tests {
 
         // Zero DPI safely defaults to 1.0
         assert_eq!(dpi_scale(0), 1.0);
+    }
+
+    #[test]
+    fn file_icon_cache_key_shares_type_icons_and_isolates_per_file_icons() {
+        assert_eq!(
+            file_icon_cache_key("/tmp/a/Report.PDF", false),
+            ("ext-pdf".to_owned(), false)
+        );
+        assert_eq!(
+            file_icon_cache_key("/tmp/b/report.pdf", false),
+            ("ext-pdf".to_owned(), false)
+        );
+        assert_eq!(
+            file_icon_cache_key("/tmp/Makefile", false),
+            ("ext-none".to_owned(), false)
+        );
+        assert_eq!(
+            file_icon_cache_key("/tmp/folder", true),
+            ("folder".to_owned(), false)
+        );
+
+        let (a, a_per_file) = file_icon_cache_key("/tmp/a/tool.exe", false);
+        let (b, _) = file_icon_cache_key("/tmp/b/tool.exe", false);
+        assert!(a_per_file);
+        assert!(a.starts_with("file-"));
+        assert_ne!(a, b);
+
+        let (odd, _) = file_icon_cache_key("/tmp/x.we ird", false);
+        assert!(odd.starts_with("ext-") && !odd.contains(' '));
     }
 }

@@ -9,7 +9,7 @@ use std::{
 };
 
 use clipboard_rs::{Clipboard, ClipboardContext, ContentFormat, common::RustImage};
-use image::{GenericImageView, ImageFormat};
+use image::{DynamicImage, GenericImageView, ImageFormat};
 
 use crate::store::{
     ClipKind, NewClip, NewClipFile, NewClipFormat, UpsertOutcome,
@@ -26,6 +26,12 @@ pub const SELF_WRITE_FORMAT: &str = "com.example.myclip.self-write";
 
 /// Maximum width/height in pixels for generated PNG thumbnails under `thumbs/`.
 pub const THUMBNAIL_MAX_EDGE: u32 = 256;
+
+/// Largest image file (in bytes) decoded to build a thumbnail for a copied file.
+const FILE_THUMBNAIL_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Extensions of image files decoded into thumbnails when copied as files.
+const THUMBNAIL_FILE_EXTENSIONS: &[&str] = &["bmp", "gif", "jpeg", "jpg", "png", "webp"];
 
 /// Windows clipboard format whose `DWORD` value (`0`) opts content out of clipboard history.
 pub const WIN_CAN_INCLUDE_HISTORY_FORMAT: &str = "CanIncludeInClipboardHistory";
@@ -220,7 +226,14 @@ pub fn capture_once(
         && let Some(mut clip) = build_files_clip(&raw_files)
     {
         clip.source_app = source_app;
-        return upsert_and_map(store, clip, None);
+        let first = clip.files.first();
+        let thumb = first.and_then(|file| build_file_thumbnail(file, store.data_dir()));
+        let icon_path = first.filter(|_| thumb.is_none()).and_then(|file| {
+            crate::platform::resolve_file_icon(&file.path, file.is_dir, store.data_dir())
+        });
+        clip.meta = Some(files_meta(&clip.files, icon_path, thumb.as_ref()));
+        let created_thumb = thumb.and_then(|t| t.created);
+        return upsert_and_map(store, clip, created_thumb.as_deref());
     }
 
     if source.has(ContentFormat::Image)
@@ -321,7 +334,7 @@ fn build_files_clip(raw_files: &[String]) -> Option<NewClip> {
         search_parts.push(file.path.as_str());
     }
     let search_text = search_parts.join("\n");
-    let meta = serde_json::json!({ "fileCount": files.len() }).to_string();
+    let meta = files_meta(&files, None, None);
 
     Some(NewClip {
         kind: ClipKind::Files,
@@ -334,6 +347,73 @@ fn build_files_clip(raw_files: &[String]) -> Option<NewClip> {
         formats: Vec::new(),
         files,
     })
+}
+
+/// Thumbnail of an image file copied as a file reference.
+struct FileThumbnail {
+    rel_path: String,
+    created: Option<std::path::PathBuf>,
+    width: u32,
+    height: u32,
+}
+
+/// Decodes `file` when it is a supported image and writes its thumbnail under `thumbs/`.
+fn build_file_thumbnail(file: &NewClipFile, data_dir: &Path) -> Option<FileThumbnail> {
+    let is_image = !file.is_dir
+        && Path::new(&file.path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                THUMBNAIL_FILE_EXTENSIONS
+                    .iter()
+                    .any(|known| ext.eq_ignore_ascii_case(known))
+            });
+    if !is_image
+        || file
+            .size
+            .is_none_or(|size| size as u64 > FILE_THUMBNAIL_MAX_BYTES)
+    {
+        return None;
+    }
+    let bytes = fs::read(&file.path).ok()?;
+    let decoded = image::load_from_memory(&bytes).ok()?;
+    let (width, height) = decoded.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let content_sha = sha256_hex(&bytes);
+    let created = write_thumbnail(&decoded, &content_sha, data_dir).ok()?;
+    Some(FileThumbnail {
+        rel_path: format!("thumbs/{content_sha}.png"),
+        created,
+        width,
+        height,
+    })
+}
+
+/// Builds `files` clip metadata; `totalSize` is set only when every entry is a sized file.
+fn files_meta(
+    files: &[NewClipFile],
+    icon_path: Option<String>,
+    thumb: Option<&FileThumbnail>,
+) -> String {
+    let total_size = files
+        .iter()
+        .map(|file| file.size.filter(|_| !file.is_dir))
+        .sum::<Option<i64>>();
+    let mut meta = serde_json::json!({ "fileCount": files.len() });
+    if let Some(total) = total_size {
+        meta["totalSize"] = total.into();
+    }
+    if let Some(path) = icon_path {
+        meta["iconPath"] = path.into();
+    }
+    if let Some(thumb) = thumb {
+        meta["thumbPath"] = thumb.rel_path.clone().into();
+        meta["width"] = thumb.width.into();
+        meta["height"] = thumb.height.into();
+    }
+    meta.to_string()
 }
 
 fn inspect_file_reference(path: &str) -> NewClipFile {
@@ -442,25 +522,7 @@ fn build_image_clip(
 
     let content_sha = sha256_hex(&png_bytes);
     let thumb_rel = format!("thumbs/{content_sha}.png");
-    let thumb_full = data_dir.join(&thumb_rel);
-    let created_thumb = if !thumb_full.exists() {
-        let thumb_img = decoded.thumbnail(THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE);
-        let mut thumb_bytes = Vec::new();
-        thumb_img
-            .write_to(&mut Cursor::new(&mut thumb_bytes), ImageFormat::Png)
-            .map_err(|err| StoreError::InvalidData(format!("thumbnail encode failed: {err}")))?;
-        if let Some(parent) = thumb_full.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp_path = data_dir
-            .join("thumbs")
-            .join(format!("{content_sha}.png.tmp.{}", std::process::id()));
-        fs::write(&tmp_path, &thumb_bytes)?;
-        fs::rename(&tmp_path, &thumb_full)?;
-        Some(thumb_full)
-    } else {
-        None
-    };
+    let created_thumb = write_thumbnail(&decoded, &content_sha, data_dir)?;
 
     let hash = hash_image(&png_bytes);
     let preview = format!("{width}×{height}");
@@ -488,6 +550,32 @@ fn build_image_clip(
     };
 
     Ok(Some((clip, created_thumb)))
+}
+
+/// Writes `thumbs/{content_sha}.png` unless it already exists, returning the path it created.
+fn write_thumbnail(
+    decoded: &DynamicImage,
+    content_sha: &str,
+    data_dir: &Path,
+) -> Result<Option<std::path::PathBuf>, StoreError> {
+    let thumb_full = data_dir.join("thumbs").join(format!("{content_sha}.png"));
+    if thumb_full.exists() {
+        return Ok(None);
+    }
+    let thumb_img = decoded.thumbnail(THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE);
+    let mut thumb_bytes = Vec::new();
+    thumb_img
+        .write_to(&mut Cursor::new(&mut thumb_bytes), ImageFormat::Png)
+        .map_err(|err| StoreError::InvalidData(format!("thumbnail encode failed: {err}")))?;
+    if let Some(parent) = thumb_full.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp_path = data_dir
+        .join("thumbs")
+        .join(format!("{content_sha}.png.tmp.{}", std::process::id()));
+    fs::write(&tmp_path, &thumb_bytes)?;
+    fs::rename(&tmp_path, &thumb_full)?;
+    Ok(Some(thumb_full))
 }
 
 fn build_rich_clip(source: &dyn ClipboardSource, has_html: bool, has_rtf: bool) -> Option<NewClip> {

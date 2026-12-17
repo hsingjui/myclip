@@ -63,6 +63,30 @@ use crate::{
     store::{ClipKind, StoreChangeReason, db::StoreEngine},
 };
 
+#[test]
+fn live_windows_resolves_cached_shell_file_icons() {
+    let dir = TempDir::new().unwrap();
+    let data_dir = dir.path().join("data");
+    let exe = std::env::current_exe().unwrap();
+    let exe = exe.to_string_lossy();
+
+    for (path, is_dir) in [
+        (r"C:\not-there\notes.TXT", false),
+        (r"C:\not-there\folder", true),
+        (exe.as_ref(), false),
+    ] {
+        let rel = crate::platform::resolve_file_icon(path, is_dir, &data_dir)
+            .unwrap_or_else(|| panic!("no shell icon for {path}"));
+        assert!(rel.starts_with("file-icons/"));
+        let png = image::open(data_dir.join(&rel)).unwrap();
+        assert!(png.width() >= 16 && png.width() <= 48);
+        assert_eq!(
+            crate::platform::resolve_file_icon(path, is_dir, &data_dir),
+            Some(rel)
+        );
+    }
+}
+
 static WINDOWS_DESKTOP_LOCK: Mutex<()> = Mutex::const_new(());
 
 fn make_test_png(width: u32, height: u32) -> Vec<u8> {

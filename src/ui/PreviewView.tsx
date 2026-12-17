@@ -14,6 +14,7 @@ import {
 } from "nsh";
 import type { ScrollRef } from "nsh/types";
 import {
+	isImagePreview,
 	PREVIEW_FOOTER_HEIGHT,
 	pasteClip,
 	previewDetail,
@@ -24,7 +25,11 @@ import {
 } from "../core/clipboard";
 import { PREVIEW_ARROW_WIDTH, type PreviewLayout } from "../core/positioning";
 import type { ClipItem, ClipPreview, PreviewFileEntry } from "../types";
-import { resolveDataFileUrl, resolveThumbnailUrl } from "./ClipboardView";
+import {
+	formatByteSize,
+	resolveDataFileUrl,
+	resolveThumbnailUrl,
+} from "./ClipboardView";
 import { Reicon } from "./Icon";
 import {
 	DURATION_MICRO,
@@ -62,19 +67,6 @@ function palette() {
 function surfaceBg(): string {
 	// macOS NSVisualEffectView already tints the popover; Windows blur needs a translucent fill.
 	return platform.os === "macos" ? "transparent" : palette().surfaceBg;
-}
-
-function formatByteSize(bytes: number): string {
-	if (!Number.isFinite(bytes) || bytes < 0) {
-		return "0 B";
-	}
-	if (bytes < 1024) {
-		return `${Math.round(bytes)} B`;
-	}
-	if (bytes < 1024 * 1024) {
-		return `${Math.round(bytes / 1024)} KB`;
-	}
-	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function pad2(value: number): string {
@@ -335,13 +327,15 @@ function PreviewFooter(props: { item: ClipItem; detail: ClipPreview }) {
 
 	const statsLabel = () => {
 		const d = props.detail;
-		if (d.kind === "image") {
-			const size = formatByteSize(d.byteSize);
+		if (isImagePreview(d)) {
+			const bytes = d.kind === "files" ? d.files[0]?.size : d.byteSize;
 			const dims =
 				d.imageWidth && d.imageHeight
 					? `${d.imageWidth}×${d.imageHeight}`
 					: null;
-			return dims ? `${size} · ${dims}` : size;
+			return [typeof bytes === "number" ? formatByteSize(bytes) : null, dims]
+				.filter(Boolean)
+				.join(" · ");
 		}
 		if (d.kind === "files") {
 			const count = d.files.length;
@@ -569,7 +563,7 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 				}}
 			>
 				<View class="min-h-0 flex-1" style={bodyMotion.style}>
-					<If when={props.state().detail.kind === "image"}>
+					<If when={isImagePreview(props.state().detail)}>
 						<ImagePreviewBody
 							detail={props.state().detail}
 							fallbackThumbUrl={resolveThumbnailUrl(props.state().item.meta)}
@@ -581,7 +575,12 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 							}
 						/>
 					</If>
-					<If when={props.state().detail.kind === "files"}>
+					<If
+						when={
+							props.state().detail.kind === "files" &&
+							!isImagePreview(props.state().detail)
+						}
+					>
 						<FilesPreviewBody
 							detail={props.state().detail}
 							fallbackText={props.state().item.preview}

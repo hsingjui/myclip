@@ -930,24 +930,9 @@ fn exec_get_preview(
                 .optional()?
                 .flatten();
 
-            let mut meta_thumb = None;
-            if let Some(meta_raw) = clip.meta.as_deref()
-                && let Ok(val) = serde_json::from_str::<serde_json::Value>(meta_raw)
-            {
-                image_width = val
-                    .get("width")
-                    .and_then(|v| v.as_u64())
-                    .and_then(|n| u32::try_from(n).ok());
-                image_height = val
-                    .get("height")
-                    .and_then(|v| v.as_u64())
-                    .and_then(|n| u32::try_from(n).ok());
-                meta_thumb = val
-                    .get("thumbPath")
-                    .or_else(|| val.get("thumb_path"))
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned);
-            }
+            let (width, height, meta_thumb) = meta_image_info(clip.meta.as_deref());
+            image_width = width;
+            image_height = height;
             image_path = blob_path
                 .filter(|rel| data_dir.join(rel).exists())
                 .or(meta_thumb);
@@ -967,6 +952,18 @@ fn exec_get_preview(
                     }
                 })
                 .collect();
+            // A single copied image file previews as the image itself.
+            if let [entry] = files.as_slice()
+                && let (width, height, Some(thumb)) = meta_image_info(clip.meta.as_deref())
+            {
+                image_width = width;
+                image_height = height;
+                image_path = Some(if entry.exists {
+                    entry.path.clone()
+                } else {
+                    thumb
+                });
+            }
         }
     }
 
@@ -986,6 +983,24 @@ fn exec_get_preview(
         source_app_name,
         source_app_icon_path,
     }))
+}
+
+/// Reads `(width, height, thumbPath)` from a clip's JSON metadata.
+fn meta_image_info(meta: Option<&str>) -> (Option<u32>, Option<u32>, Option<String>) {
+    let Some(val) = meta.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok()) else {
+        return (None, None, None);
+    };
+    let dimension = |key: &str| {
+        val.get(key)
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    let thumb = val
+        .get("thumbPath")
+        .or_else(|| val.get("thumb_path"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    (dimension("width"), dimension("height"), thumb)
 }
 
 fn exec_get_formats(
@@ -1104,9 +1119,14 @@ fn exec_upsert(
         )
         .optional()?;
     if let Some(id) = existing_id {
+        // File metadata (size, icon) can change between copies of the same paths.
+        let refreshed_meta = clip
+            .meta
+            .as_deref()
+            .filter(|_| clip.kind == ClipKind::Files);
         conn.execute(
-            "UPDATE clips SET last_used_at = ?1, source_app = COALESCE(?2, source_app) WHERE id = ?3",
-            params![now_ms, clip.source_app, id],
+            "UPDATE clips SET last_used_at = ?1, source_app = COALESCE(?2, source_app), meta = COALESCE(?3, meta) WHERE id = ?4",
+            params![now_ms, clip.source_app, refreshed_meta, id],
         )?;
         return Ok(UpsertOutcome::Deduplicated(id));
     }

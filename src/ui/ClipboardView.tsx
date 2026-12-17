@@ -97,6 +97,32 @@ interface ClipMetaInfo {
 	thumbUrl: string | null;
 	dimensions: string | null;
 	fileCount: number | null;
+	fileIconUrl: string | null;
+	totalSize: number | null;
+}
+
+const EMPTY_CLIP_META: ClipMetaInfo = {
+	thumbUrl: null,
+	dimensions: null,
+	fileCount: null,
+	fileIconUrl: null,
+	totalSize: null,
+};
+
+export function formatByteSize(bytes: number): string {
+	if (!Number.isFinite(bytes) || bytes < 0) {
+		return "0 B";
+	}
+	if (bytes < 1024) {
+		return `${Math.round(bytes)} B`;
+	}
+	if (bytes < 1024 * 1024) {
+		return `${Math.round(bytes / 1024)} KB`;
+	}
+	if (bytes < 1024 * 1024 * 1024) {
+		return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+	}
+	return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
 const CATEGORY_SWATCH: Record<
@@ -266,14 +292,14 @@ export function resolveThumbnailUrl(
 	return null;
 }
 
-function parseClipMeta(item: ClipItem): ClipMetaInfo {
+export function parseClipMeta(item: ClipItem): ClipMetaInfo {
 	if (!item.meta) {
-		return { thumbUrl: null, dimensions: null, fileCount: null };
+		return EMPTY_CLIP_META;
 	}
 	try {
 		const parsed: unknown = JSON.parse(item.meta);
 		if (!parsed || typeof parsed !== "object") {
-			return { thumbUrl: null, dimensions: null, fileCount: null };
+			return EMPTY_CLIP_META;
 		}
 		const record = parsed as Record<string, unknown>;
 		const thumbUrl =
@@ -297,9 +323,18 @@ function parseClipMeta(item: ClipItem): ClipMetaInfo {
 			typeof record.fileCount === "number" && record.fileCount > 0
 				? record.fileCount
 				: null;
-		return { thumbUrl, dimensions, fileCount };
+		const fileIconUrl =
+			item.kind === "files"
+				? (resolveRawThumbPath(record.thumbPath, process.dataDir) ??
+					resolveRawThumbPath(record.iconPath, process.dataDir))
+				: null;
+		const totalSize =
+			typeof record.totalSize === "number" && record.totalSize >= 0
+				? record.totalSize
+				: null;
+		return { thumbUrl, dimensions, fileCount, fileIconUrl, totalSize };
 	} catch {
-		return { thumbUrl: null, dimensions: null, fileCount: null };
+		return EMPTY_CLIP_META;
 	}
 }
 
@@ -311,10 +346,14 @@ function rowBadgeText(item: ClipItem, meta: ClipMetaInfo): string | null {
 		return meta.thumbUrl ? item.preview : null;
 	}
 	if (item.kind === "files") {
+		const parts: string[] = [];
 		if (meta.fileCount !== null && meta.fileCount > 1) {
-			return `${meta.fileCount} 项`;
+			parts.push(`${meta.fileCount} 项`);
 		}
-		return null;
+		if (meta.totalSize !== null) {
+			parts.push(formatByteSize(meta.totalSize));
+		}
+		return parts.length > 0 ? parts.join(" · ") : null;
 	}
 	return null;
 }
@@ -836,12 +875,30 @@ function ClipRow(props: {
 			</If>
 
 			<If when={props.item.kind === "files"}>
-				<Reicon
-					name="file"
-					size={15}
-					boxClass="h-[16px] w-[16px] shrink-0"
-					color={isSelected() ? "#ffffff" : currentPalette().fileIconTint}
-				/>
+				<If
+					when={meta().fileIconUrl}
+					else={
+						<Reicon
+							name="file"
+							size={15}
+							boxClass="h-[16px] w-[16px] shrink-0"
+							color={isSelected() ? "#ffffff" : currentPalette().fileIconTint}
+						/>
+					}
+				>
+					{(src) => (
+						<Image
+							src={src()}
+							class="shrink-0"
+							style={{
+								width: 18,
+								height: 18,
+								borderRadius: 3,
+								objectFit: "cover",
+							}}
+						/>
+					)}
+				</If>
 			</If>
 
 			<If when={!isImageWithThumb()} else={<View class="flex-1" />}>

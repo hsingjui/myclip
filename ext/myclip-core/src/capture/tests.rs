@@ -145,6 +145,10 @@ async fn priority_order_files_over_image_over_rich_over_text() {
     let item = store.get_clip(files_id).await.unwrap().unwrap();
     assert_eq!(item.kind, ClipKind::Files);
     assert_eq!(item.preview, "report.txt 等 2 项");
+    let meta: serde_json::Value = serde_json::from_str(item.meta.as_deref().unwrap()).unwrap();
+    assert_eq!(meta["fileCount"], 2);
+    // A directory has no cheap size, so the total is omitted rather than understated.
+    assert!(meta.get("totalSize").is_none());
     let stored_files = store.get_files(files_id).await.unwrap();
     assert_eq!(stored_files.len(), 2);
     assert!(!stored_files[0].is_dir);
@@ -202,6 +206,45 @@ async fn priority_order_files_over_image_over_rich_over_text() {
     let text_item = store.get_clip(text_id).await.unwrap().unwrap();
     assert_eq!(text_item.kind, ClipKind::Text);
     assert_eq!(text_item.preview, "plain text clip");
+}
+
+#[tokio::test]
+async fn copied_image_file_gets_thumbnail_and_previews_as_image() {
+    let dir = TempDir::new().unwrap();
+    let store = StoreEngine::open(dir.path().join("data")).unwrap();
+    let image_path = dir.path().join("photo.PNG");
+    fs::write(&image_path, make_test_png(400, 100)).unwrap();
+    let image_path = image_path.to_string_lossy().into_owned();
+
+    let mock = MockClipboard::new(MockSnapshot {
+        formats: vec!["public.file-url".into()],
+        files: Some(vec![image_path.clone()]),
+        ..Default::default()
+    });
+    let CaptureOutcome::Inserted(id) = capture_once(&mock, &store).unwrap() else {
+        panic!("expected files clip insert");
+    };
+    let item = store.get_clip(id).await.unwrap().unwrap();
+    assert_eq!(item.kind, ClipKind::Files);
+    let meta: serde_json::Value = serde_json::from_str(item.meta.as_deref().unwrap()).unwrap();
+    assert_eq!(meta["width"], 400);
+    assert_eq!(meta["height"], 100);
+    assert!(meta["totalSize"].as_i64().unwrap() > 0);
+    let thumb_rel = meta["thumbPath"].as_str().unwrap();
+    let thumb = image::open(dir.path().join("data").join(thumb_rel)).unwrap();
+    assert_eq!(thumb.width(), THUMBNAIL_MAX_EDGE);
+
+    let preview = store.get_preview(id).await.unwrap().unwrap();
+    assert_eq!(preview.image_path.as_deref(), Some(image_path.as_str()));
+    assert_eq!(
+        (preview.image_width, preview.image_height),
+        (Some(400), Some(100))
+    );
+
+    // Once the original is gone the preview falls back to the stored thumbnail.
+    fs::remove_file(&image_path).unwrap();
+    let preview = store.get_preview(id).await.unwrap().unwrap();
+    assert_eq!(preview.image_path.as_deref(), Some(thumb_rel));
 }
 
 #[tokio::test]

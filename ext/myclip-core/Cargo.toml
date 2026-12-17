@@ -8,7 +8,13 @@ publish = false
 
 [dependencies]
 clipboard-rs = "0.3"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = [
+	"bmp",
+	"gif",
+	"jpeg",
+	"png",
+	"webp",
+] }
 nsh-core = "0.10.0"
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -59,6 +65,7 @@ windows = { version = "0.62", features = [
 	"Win32_Foundation",
 	"Win32_Graphics_Gdi",
 	"Win32_Security",
+	"Win32_Storage_FileSystem",
 	"Win32_System_Com",
 	"Win32_System_DataExchange",
 	"Win32_System_LibraryLoader",

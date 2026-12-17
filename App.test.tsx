@@ -29,7 +29,11 @@ import {
 	isValidCaretRect,
 } from "./src/core/positioning";
 import type { ClipItem, ClipListQuery } from "./src/types";
-import { resolveThumbnailUrl } from "./src/ui/ClipboardView";
+import {
+	formatByteSize,
+	parseClipMeta,
+	resolveThumbnailUrl,
+} from "./src/ui/ClipboardView";
 
 const PRIMARY_DISPLAY: DisplayLike = {
 	bounds: { origin: { x: 0, y: 0 }, size: { width: 1440, height: 900 } },
@@ -262,6 +266,43 @@ describe("picker positioning", () => {
 		);
 		expect(pos.x).toBeLessThanOrEqual(1440 - PICKER_SIZE.width);
 		expect(pos.y).toBeGreaterThanOrEqual(25);
+	});
+
+	test("reads file icon and total size from files clip metadata", () => {
+		const item = {
+			id: 1,
+			kind: "files",
+			preview: "report.pdf",
+			byteSize: 10,
+			meta: JSON.stringify({
+				fileCount: 1,
+				totalSize: 1536,
+				iconPath: "/abs/file-icons/ext-pdf.png",
+			}),
+			createdAt: 0,
+			lastUsedAt: 0,
+			useCount: 0,
+			pinned: false,
+		} as const;
+		const meta = parseClipMeta(item);
+		expect(meta.fileIconUrl).toBe("file:///abs/file-icons/ext-pdf.png");
+		expect(meta.totalSize).toBe(1536);
+		expect(formatByteSize(1536)).toBe("2 KB");
+		expect(formatByteSize(3 * 1024 ** 3)).toBe("3.0 GB");
+		expect(
+			parseClipMeta({ ...item, meta: JSON.stringify({ fileCount: 2 }) })
+				.totalSize,
+		).toBeNull();
+		expect(
+			parseClipMeta({
+				...item,
+				meta: JSON.stringify({
+					fileCount: 1,
+					thumbPath: "/abs/thumbs/photo.png",
+					iconPath: "/abs/file-icons/ext-png.png",
+				}),
+			}).fileIconUrl,
+		).toBe("file:///abs/thumbs/photo.png");
 	});
 
 	test("resolves relative thumbnail paths against dataDir without invalid file URLs", () => {

@@ -257,7 +257,13 @@ function buildFallbackPreview(item: ClipItem): ClipPreview {
 				const record = parsed as Record<string, unknown>;
 				const rawThumb =
 					record.thumbPath ?? record.thumb_path ?? record.thumbUrl;
-				if (typeof rawThumb === "string" && rawThumb.length > 0) {
+				// Multi-file clips keep their file list; only a single image file previews as an image.
+				const canPreviewImage = item.kind !== "files" || record.fileCount === 1;
+				if (
+					canPreviewImage &&
+					typeof rawThumb === "string" &&
+					rawThumb.length > 0
+				) {
 					imagePath = rawThumb;
 				}
 				if (typeof record.width === "number" && record.width > 0) {
@@ -398,8 +404,15 @@ export function handlePickerBoundsChange(bounds: Bounds): void {
 	pickerOrigin.set(bounds.origin);
 }
 
+export function isImagePreview(detail: ClipPreview): boolean {
+	return (
+		detail.kind === "image" ||
+		(detail.kind === "files" && Boolean(detail.imagePath))
+	);
+}
+
 function estimatePreviewCardSize(detail: ClipPreview): Size {
-	if (detail.kind === "image") {
+	if (isImagePreview(detail)) {
 		const maxW = 420;
 		const maxH = 420;
 		const w = detail.imageWidth ?? 360;

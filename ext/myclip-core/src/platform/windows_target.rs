@@ -24,10 +24,11 @@ use windows::{
             DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC,
             MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
         },
+        Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL},
         System::{
             Com::{
-                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-                CoUninitialize, SAFEARRAY,
+                CLSCTX_INPROC_SERVER, COINIT, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
+                CoCreateInstance, CoInitializeEx, CoUninitialize, SAFEARRAY,
             },
             Ole::{
                 SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetDim, SafeArrayGetElemsize,
@@ -49,7 +50,10 @@ use windows::{
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForSystem,
                 GetDpiForWindow, MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
             },
-            Shell::{ExtractIconExW, SHDefExtractIconW},
+            Shell::{
+                ExtractIconExW, SHDefExtractIconW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+                SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
+            },
             WindowsAndMessaging::{
                 DestroyIcon, EnumWindows, GA_ROOT, GCLP_HICON, GCLP_HICONSM, GET_CLASS_LONG_INDEX,
                 GUITHREADINFO, GetAncestor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
@@ -382,6 +386,42 @@ fn extract_and_cache_app_icon(app_id: &str, dest_path: &Path) -> bool {
     write_icon_png(dest_path, &bytes)
 }
 
+/// Extracts the shell icon Explorer shows for `path` and caches it as PNG at `dest_path`.
+/// Type icons (`per_file == false`) are looked up by name only, without touching the file.
+pub(crate) fn extract_file_icon(
+    path: &str,
+    is_dir: bool,
+    per_file: bool,
+    dest_path: &Path,
+) -> bool {
+    let _com = ComGuard::init_with(COINIT_APARTMENTTHREADED);
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let attrs = if is_dir {
+        FILE_ATTRIBUTE_DIRECTORY
+    } else {
+        FILE_ATTRIBUTE_NORMAL
+    };
+    let mut flags = SHGFI_ICON | SHGFI_LARGEICON;
+    if !per_file {
+        flags |= SHGFI_USEFILEATTRIBUTES;
+    }
+    let mut info = SHFILEINFOW::default();
+    let found = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            attrs,
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
+    };
+    let icon = OwnedIcon(info.hIcon);
+    if found == 0 || icon.0.is_invalid() {
+        return false;
+    }
+    hicon_to_png(icon.0).is_some_and(|bytes| write_icon_png(dest_path, &bytes))
+}
+
 /// Enumerates top-level windows until `cb` returns `false`.
 pub(crate) fn enum_windows<F: FnMut(HWND) -> bool>(mut cb: F) {
     unsafe extern "system" fn trampoline<F: FnMut(HWND) -> bool>(
@@ -712,7 +752,11 @@ struct ComGuard {
 
 impl ComGuard {
     fn init() -> Option<Self> {
-        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Self::init_with(COINIT_MULTITHREADED)
+    }
+
+    fn init_with(mode: COINIT) -> Option<Self> {
+        let hr = unsafe { CoInitializeEx(None, mode) };
         if hr == S_OK || hr == S_FALSE {
             Some(Self {
                 should_uninit: true,

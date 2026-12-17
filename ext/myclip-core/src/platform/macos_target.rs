@@ -221,6 +221,14 @@ pub(crate) fn resolve_app_info(app_id: &str, data_dir: &Path) -> (Option<String>
     })
 }
 
+/// Extracts the Finder icon for `path` and caches it as PNG at `dest_path`.
+pub(crate) fn extract_file_icon(path: &str, dest_path: &Path) -> bool {
+    autoreleasepool(|_| {
+        let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path));
+        write_app_icon_png(&icon, dest_path)
+    })
+}
+
 fn bundle_string_key(bundle: &NSBundle, key: &str) -> Option<String> {
     let ns_key = NSString::from_str(key);
     let obj = bundle.objectForInfoDictionaryKey(&ns_key)?;
