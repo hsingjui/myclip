@@ -6,19 +6,22 @@ import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
 import chevronRightIcon from "../../assets/icons/chevron-right.svg";
 import chevronUpIcon from "../../assets/icons/chevron-up.svg";
 import chevronsUpDownIcon from "../../assets/icons/chevrons-up-down.svg";
+import fileIcon from "../../assets/icons/file.svg";
 import formatIcon from "../../assets/icons/format.svg";
 import keyboardIcon from "../../assets/icons/keyboard.svg";
 import listIcon from "../../assets/icons/list.svg";
+import plainTextIcon from "../../assets/icons/plain-text.svg";
 import quickMenuIcon from "../../assets/icons/quick-menu.svg";
 import resetIcon from "../../assets/icons/reset.svg";
 import rulesIcon from "../../assets/icons/rules.svg";
+import searchIcon from "../../assets/icons/search.svg";
 import settingsIcon from "../../assets/icons/settings.svg";
 import shieldIcon from "../../assets/icons/shield.svg";
 import sidebarIcon from "../../assets/icons/sidebar.svg";
 import storageIcon from "../../assets/icons/storage.svg";
 import type { SettingsIconName } from "../core/settings";
 
-const ICONS: Record<SettingsIconName, ImageAsset> = {
+const ICONS = {
 	settings: settingsIcon,
 	shield: shieldIcon,
 	keyboard: keyboardIcon,
@@ -35,10 +38,15 @@ const ICONS: Record<SettingsIconName, ImageAsset> = {
 	sidebar: sidebarIcon,
 	check: checkIcon,
 	reset: resetIcon,
-};
+	search: searchIcon,
+	"plain-text": plainTextIcon,
+	file: fileIcon,
+} satisfies Record<SettingsIconName, ImageAsset> & Record<string, ImageAsset>;
+
+export type IconName = keyof typeof ICONS;
 
 export function Reicon(props: {
-	name: SettingsIconName;
+	name: IconName;
 	color: ColorValue;
 	size?: number;
 	boxClass?: string;
