@@ -1,5 +1,6 @@
 import {
 	cleanup,
+	colorScheme,
 	createAnimatedValue,
 	createMotion,
 	effect,
@@ -9,6 +10,7 @@ import {
 	View,
 } from "nsh";
 import { Button, NumberInput, Select, Slider, Switch } from "nsh/base";
+import type { BoxShadowLayer } from "nsh/types";
 import appIcon from "../../assets/icon.svg";
 import {
 	accessibilityStatus,
@@ -55,6 +57,63 @@ import {
 	switchThumbTiming,
 } from "./motion";
 
+interface ControlPalette {
+	controlShadow: BoxShadowLayer[];
+	thumbShadow: BoxShadowLayer[];
+	popupShadow: BoxShadowLayer[];
+	primaryShadow: BoxShadowLayer[];
+	recordingShadow: BoxShadowLayer[];
+	grantedBg: string;
+	grantedText: string;
+	grantedDot: string;
+	deniedBg: string;
+}
+
+const CONTROL_PALETTE: Record<"light" | "dark", ControlPalette> = {
+	light: {
+		controlShadow: [{ x: 0, y: 1, blur: 2, color: "rgba(0, 0, 0, 0.05)" }],
+		thumbShadow: [
+			{ x: 0, y: 1, blur: 3, color: "rgba(0, 0, 0, 0.2)" },
+			{ x: 0, y: 0.5, blur: 1, color: "rgba(0, 0, 0, 0.1)" },
+		],
+		popupShadow: [
+			{ x: 0, y: 8, blur: 24, color: "rgba(0, 0, 0, 0.12)" },
+			{ x: 0, y: 2, blur: 6, color: "rgba(0, 0, 0, 0.06)" },
+		],
+		primaryShadow: [{ x: 0, y: 1, blur: 2, color: "rgba(0, 122, 255, 0.24)" }],
+		recordingShadow: [
+			{ x: 0, y: 0, blur: 0, spread: 3, color: "rgba(0, 122, 255, 0.16)" },
+		],
+		grantedBg: "rgba(47, 143, 91, 0.12)",
+		grantedText: "#1e7a48",
+		grantedDot: "#2f8f5b",
+		deniedBg: "rgba(0, 122, 255, 0.1)",
+	},
+	dark: {
+		controlShadow: [{ x: 0, y: 1, blur: 2, color: "rgba(0, 0, 0, 0.28)" }],
+		thumbShadow: [
+			{ x: 0, y: 1, blur: 3, color: "rgba(0, 0, 0, 0.4)" },
+			{ x: 0, y: 0.5, blur: 1, color: "rgba(0, 0, 0, 0.2)" },
+		],
+		popupShadow: [
+			{ x: 0, y: 10, blur: 28, color: "rgba(0, 0, 0, 0.45)" },
+			{ x: 0, y: 2, blur: 8, color: "rgba(0, 0, 0, 0.25)" },
+		],
+		primaryShadow: [{ x: 0, y: 1, blur: 2, color: "rgba(10, 132, 255, 0.32)" }],
+		recordingShadow: [
+			{ x: 0, y: 0, blur: 0, spread: 3, color: "rgba(10, 132, 255, 0.24)" },
+		],
+		grantedBg: "rgba(72, 184, 120, 0.16)",
+		grantedText: "#56cf8d",
+		grantedDot: "#48b878",
+		deniedBg: "rgba(10, 132, 255, 0.16)",
+	},
+};
+
+function controlPalette(): ControlPalette {
+	return CONTROL_PALETTE[colorScheme()];
+}
+
 function SettingSwitch(props: {
 	checked: boolean;
 	label: string;
@@ -66,10 +125,13 @@ function SettingSwitch(props: {
 			hitSlop={4}
 			accessibilityLabel={props.label}
 			onChange={(event) => props.onChange(event.checked)}
-			trackClass="h-5 w-9 justify-center rounded-[12px] bg-input p-0.5 transition-colors duration-150 checked:bg-primary"
+			trackClass="h-6 w-10 justify-center rounded-full bg-input/90 p-0.5 transition-colors duration-150 hover:bg-input checked:bg-primary checked:hover:bg-primary"
 			trackStyle={easeStyle()}
-			thumbClass="h-4 w-4 rounded-[12px] bg-primary-foreground transition-transform duration-150 checked:translate-x-4 active:scale-95 motion-reduce:active:scale-100"
-			thumbStyle={{ transitionTimingFunction: switchThumbTiming() }}
+			thumbClass="h-5 w-5 rounded-full bg-primary-foreground transition-transform duration-150 checked:translate-x-4 active:scale-95 motion-reduce:active:scale-100"
+			thumbStyle={{
+				transitionTimingFunction: switchThumbTiming(),
+				boxShadow: controlPalette().thumbShadow,
+			}}
 		/>
 	);
 }
@@ -98,26 +160,33 @@ function SettingSelect(props: {
 			}}
 			trigger={
 				<View
-					class="h-8 flex-row items-center gap-1 rounded-[8px] border border-border bg-card pr-2 pl-3 transition-all duration-150 hover:bg-secondary/60 active:scale-[0.98] motion-reduce:active:scale-100"
-					style={easeStyle()}
+					class="h-8 flex-row items-center gap-2 rounded-[8px] border border-border/80 bg-card pr-2 pl-3 transition-all duration-150 hover:border-border hover:bg-secondary/50 active:scale-[0.98] motion-reduce:active:scale-100"
+					style={{
+						...easeStyle(),
+						boxShadow: controlPalette().controlShadow,
+					}}
 				>
-					<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-normal text-foreground">
+					<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-medium text-foreground">
 						{currentTitle()}
 					</Text>
 					<Reicon
 						name="chevrons-up-down"
 						color={token("muted-foreground")}
 						size={14}
+						boxClass="h-4 w-4"
 					/>
 				</View>
 			}
-			popupClass="min-w-[160px] rounded-[12px] border border-border bg-popover p-1 transition-all duration-180"
-			popupStyle={easeStyle()}
-			popupStartingClass="opacity-0 scale-95 -translate-y-1 motion-reduce:scale-100 motion-reduce:translate-y-0"
-			popupEndingClass="opacity-0 scale-95 -translate-y-1 duration-100 motion-reduce:scale-100 motion-reduce:translate-y-0"
+			popupClass="min-w-[168px] rounded-[12px] border border-border/80 bg-popover p-1 transition-opacity duration-180"
+			popupStyle={{
+				...easeStyle(),
+				boxShadow: controlPalette().popupShadow,
+			}}
+			popupStartingClass="opacity-0"
+			popupEndingClass="opacity-0 duration-100"
 			popupEndingStyle={{ transitionTimingFunction: EASE_IN_CSS }}
 			listClass="gap-1"
-			itemClass="group flex-row items-center justify-between gap-4 rounded-[8px] px-3 py-2 text-[14px] leading-5 font-normal text-popover-foreground transition-colors duration-100 focus:bg-muted selected:font-medium"
+			itemClass="group flex-row items-center justify-between gap-4 rounded-[8px] px-3 py-2 text-[14px] leading-5 font-medium text-popover-foreground transition-colors duration-100 focus:bg-secondary/80"
 			renderItem={(entry) => (
 				<View class="flex-1 flex-row items-center justify-between gap-4">
 					<Text class="-translate-y-[0.5px] text-[14px] leading-5 text-popover-foreground">
@@ -127,7 +196,12 @@ function SettingSelect(props: {
 						class="scale-75 opacity-0 transition-all duration-150 group-selected:scale-100 group-selected:opacity-100 motion-reduce:scale-100"
 						style={easeStyle()}
 					>
-						<Reicon name="check" color={token("primary")} />
+						<Reicon
+							name="check"
+							color={token("primary")}
+							size={14}
+							boxClass="h-4 w-4"
+						/>
 					</View>
 				</View>
 			)}
@@ -156,27 +230,30 @@ function SettingNumber(props: {
 					props.onChange(event.value);
 				}
 			}}
-			class="h-8 flex-row items-center gap-1 rounded-[8px] border border-border bg-card px-2 transition-colors duration-150 hover:border-muted-foreground/40 focus-within:border-primary"
-			style={easeStyle()}
-			inputClass="w-16 text-right text-[14px] leading-5 font-normal tabular-nums text-foreground"
-			controlsClass="h-8 w-5 justify-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
+			class="h-8 flex-row items-center gap-1 rounded-[8px] border border-border/80 bg-card pr-1 pl-2 transition-colors duration-150 hover:border-border focus-within:border-primary"
+			style={{
+				...easeStyle(),
+				boxShadow: controlPalette().controlShadow,
+			}}
+			inputClass="w-14 text-right text-[14px] leading-5 font-medium tabular-nums text-foreground"
+			controlsClass="h-7 w-5 items-center justify-center opacity-50 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
 			controlsStyle={easeStyle()}
-			incrementButtonClass="h-4 w-5 items-center justify-center rounded-[8px] transition-all duration-100 hover:bg-secondary active:scale-90 disabled:opacity-30 disabled:active:scale-100 motion-reduce:active:scale-100"
-			decrementButtonClass="h-4 w-5 items-center justify-center rounded-[8px] transition-all duration-100 hover:bg-secondary active:scale-90 disabled:opacity-30 disabled:active:scale-100 motion-reduce:active:scale-100"
+			incrementButtonClass="h-3.5 w-5 items-center justify-center rounded-[4px] transition-all duration-100 hover:bg-secondary active:scale-90 disabled:opacity-30 disabled:active:scale-100 motion-reduce:active:scale-100"
+			decrementButtonClass="h-3.5 w-5 items-center justify-center rounded-[4px] transition-all duration-100 hover:bg-secondary active:scale-90 disabled:opacity-30 disabled:active:scale-100 motion-reduce:active:scale-100"
 			incrementButton={
 				<Reicon
 					name="chevron-up"
 					color={token("muted-foreground")}
-					size={12}
-					boxClass="h-4 w-5"
+					size={11}
+					boxClass="h-3.5 w-5"
 				/>
 			}
 			decrementButton={
 				<Reicon
 					name="chevron-down"
 					color={token("muted-foreground")}
-					size={12}
-					boxClass="h-4 w-5"
+					size={11}
+					boxClass="h-3.5 w-5"
 				/>
 			}
 		/>
@@ -195,31 +272,39 @@ function SettingSlider(props: {
 	const ticks = () => Array.from({ length: props.stops ?? 0 }, (_, idx) => idx);
 
 	return (
-		<View class="w-[200px] gap-1">
-			<Slider
-				value={props.value}
-				min={props.min}
-				max={props.max}
-				step={props.step}
-				accessibilityLabel={props.label}
-				onChange={(event) => {
-					if (typeof event.value === "number") {
-						props.onChange(event.value);
-					}
-				}}
-				trackClass="h-5 justify-center"
-				indicatorClass="h-1 rounded-[8px] bg-input"
-				rangeClass="rounded-[8px] bg-primary"
-				thumbClass="h-4 w-4 rounded-[12px] border border-border bg-primary-foreground transition-transform duration-100 hover:scale-105 active:scale-110 motion-reduce:hover:scale-100 motion-reduce:active:scale-100"
-				thumbStyle={easeStyle()}
-			/>
-			<If when={ticks().length > 0}>
-				<View class="flex-row items-center justify-between px-2">
-					<Each of={ticks()} key="index">
-						{() => <View class="h-1 w-1 rounded-[8px] bg-input" />}
-					</Each>
-				</View>
-			</If>
+		<View class="flex-row items-center gap-3">
+			<View class="w-[176px] gap-1">
+				<Slider
+					value={props.value}
+					min={props.min}
+					max={props.max}
+					step={props.step}
+					accessibilityLabel={props.label}
+					onChange={(event) => {
+						if (typeof event.value === "number") {
+							props.onChange(event.value);
+						}
+					}}
+					trackClass="h-5 justify-center"
+					indicatorClass="h-1 rounded-full bg-input"
+					rangeClass="rounded-full bg-primary"
+					thumbClass="h-4 w-4 rounded-full border border-border/60 bg-primary-foreground transition-transform duration-100 hover:scale-110 data-dragging:scale-110 active:scale-110 motion-reduce:hover:scale-100 motion-reduce:data-dragging:scale-100 motion-reduce:active:scale-100"
+					thumbStyle={{
+						...easeStyle(),
+						boxShadow: controlPalette().thumbShadow,
+					}}
+				/>
+				<If when={ticks().length > 0}>
+					<View class="flex-row items-center justify-between px-2">
+						<Each of={ticks()} key="index">
+							{() => <View class="h-1 w-[2px] rounded-full bg-input" />}
+						</Each>
+					</View>
+				</If>
+			</View>
+			<Text class="-translate-y-[0.5px] w-4 text-right text-[14px] leading-5 font-normal tabular-nums text-muted-foreground">
+				{String(props.value)}
+			</Text>
 		</View>
 	);
 }
@@ -312,12 +397,18 @@ function SettingShortcut(props: {
 							startShortcutRecording(props.settingKey);
 						}
 					}}
-					class="h-8 min-w-[104px] flex-row items-center justify-center gap-1.5 rounded-[8px] border bg-card px-3 transition-all duration-150 hover:bg-secondary/60 active:scale-[0.97] motion-reduce:active:scale-100"
+					class="h-8 min-w-[112px] flex-row items-center justify-center gap-2 rounded-[8px] border px-3 transition-all duration-150 active:scale-[0.97] motion-reduce:active:scale-100"
 					classList={{
-						"border-primary": isRecording(),
-						"border-border": !isRecording(),
+						"border-primary bg-primary/10": isRecording(),
+						"border-border/80 bg-card hover:border-border hover:bg-secondary/50":
+							!isRecording(),
 					}}
-					style={easeStyle()}
+					style={{
+						...easeStyle(),
+						boxShadow: isRecording()
+							? controlPalette().recordingShadow
+							: controlPalette().controlShadow,
+					}}
 				>
 					<If when={isRecording()}>
 						<View
@@ -329,7 +420,7 @@ function SettingShortcut(props: {
 						class="-translate-y-[0.5px] text-[14px] leading-5 font-medium transition-colors duration-150"
 						classList={{
 							"text-primary": isRecording(),
-							"text-muted-foreground": !isRecording(),
+							"text-foreground": !isRecording(),
 						}}
 						style={easeStyle()}
 					>
@@ -363,14 +454,22 @@ function SettingClearHistory() {
 			<Button
 				accessibilityLabel="连收藏一起清空"
 				onPress={() => clearHistoryIncludePinned.update((prev) => !prev)}
-				class="h-8 flex-row items-center rounded-[8px] border px-3 transition-all duration-150 active:scale-[0.97] motion-reduce:active:scale-100"
+				class="h-8 flex-row items-center gap-1 rounded-[8px] border px-3 transition-all duration-150 active:scale-[0.97] motion-reduce:active:scale-100"
 				classList={{
-					"border-primary bg-primary/10": clearHistoryIncludePinned(),
-					"border-border bg-card hover:bg-secondary/60":
+					"border-primary/40 bg-primary/10": clearHistoryIncludePinned(),
+					"border-border/70 bg-transparent hover:bg-secondary/60":
 						!clearHistoryIncludePinned(),
 				}}
 				style={easeStyle()}
 			>
+				<If when={clearHistoryIncludePinned()}>
+					<Reicon
+						name="check"
+						color={token("primary")}
+						size={13}
+						boxClass="h-3.5 w-3.5"
+					/>
+				</If>
 				<Text
 					class="-translate-y-[0.5px] text-[14px] leading-5 transition-colors duration-150"
 					classList={{
@@ -388,14 +487,30 @@ function SettingClearHistory() {
 				onPress={() => {
 					void clearHistoryNow();
 				}}
-				class="h-8 flex-row items-center justify-center gap-1 rounded-[8px] border border-border bg-card px-3 transition-all duration-150 hover:bg-secondary/60 active:scale-[0.97] active:opacity-80 disabled:opacity-50 disabled:active:scale-100 motion-reduce:active:scale-100"
-				style={easeStyle()}
+				class="h-8 flex-row items-center justify-center gap-1 rounded-[8px] border bg-card px-3 transition-all duration-150 active:scale-[0.97] active:opacity-80 disabled:opacity-50 disabled:active:scale-100 motion-reduce:active:scale-100"
+				classList={{
+					"border-border/80 hover:border-border hover:bg-secondary/50":
+						clearHistoryCompleted() && !clearHistoryPending(),
+					"border-destructive/30 hover:border-destructive/50 hover:bg-destructive/10":
+						!(clearHistoryCompleted() && !clearHistoryPending()),
+				}}
+				style={{
+					...easeStyle(),
+					boxShadow: controlPalette().controlShadow,
+				}}
 			>
 				<If when={clearHistoryCompleted() && !clearHistoryPending()}>
-					<ConfirmationCheck color="#2f8f5b" size={14} />
+					<ConfirmationCheck color={controlPalette().grantedDot} size={14} />
 				</If>
 				<Text
-					class="-translate-y-[0.5px] text-[14px] leading-5 font-medium text-foreground"
+					class="-translate-y-[0.5px] text-[14px] leading-5 font-medium"
+					classList={{
+						"text-foreground":
+							clearHistoryCompleted() && !clearHistoryPending(),
+						"text-destructive": !(
+							clearHistoryCompleted() && !clearHistoryPending()
+						),
+					}}
 					style={{ opacity: pendingOpacity }}
 				>
 					{clearHistoryPending()
@@ -437,11 +552,14 @@ function SettingAccessibilityStatus() {
 					onPress={() => {
 						void copyTccResetCommand();
 					}}
-					class="h-8 flex-row items-center justify-center gap-1 rounded-[8px] border border-border bg-card px-3 transition-all duration-150 hover:bg-secondary/60 active:scale-[0.97] motion-reduce:active:scale-100"
-					style={easeStyle()}
+					class="h-8 flex-row items-center justify-center gap-1 rounded-[8px] border border-border/80 bg-card px-3 transition-all duration-150 hover:border-border hover:bg-secondary/50 active:scale-[0.97] motion-reduce:active:scale-100"
+					style={{
+						...easeStyle(),
+						boxShadow: controlPalette().controlShadow,
+					}}
 				>
 					<If when={tccCommandCopied()}>
-						<ConfirmationCheck color="#2f8f5b" size={13} />
+						<ConfirmationCheck color={controlPalette().grantedDot} size={13} />
 					</If>
 					<Text class="-translate-y-[0.5px] text-[12px] leading-4 font-medium text-foreground">
 						{tccCommandCopied() ? "已复制重置命令" : "复制重置命令"}
@@ -450,31 +568,38 @@ function SettingAccessibilityStatus() {
 			</If>
 			<View
 				testID="settings-accessibility-status"
-				class="h-8 flex-row items-center gap-2 rounded-[8px] border border-border bg-card px-3 transition-colors duration-200"
-				style={easeStyle()}
+				class="h-7 flex-row items-center gap-2 rounded-full px-3 transition-colors duration-200"
+				style={{
+					...easeStyle(),
+					backgroundColor: isAccessibilityStatusGranted()
+						? controlPalette().grantedBg
+						: isAccessibilityStatusDenied()
+							? controlPalette().deniedBg
+							: token("secondary"),
+				}}
 			>
 				<View
 					class="h-2 w-2 rounded-full transition-colors duration-200"
-					classList={{
-						"bg-[#2f8f5b]": isAccessibilityStatusGranted(),
-						"bg-primary": isAccessibilityStatusDenied(),
-						"bg-muted-foreground":
-							!isAccessibilityStatusGranted() && !isAccessibilityStatusDenied(),
-					}}
 					style={{
 						...easeStyle(),
+						backgroundColor: isAccessibilityStatusGranted()
+							? controlPalette().grantedDot
+							: isAccessibilityStatusDenied()
+								? token("primary")
+								: token("muted-foreground"),
 						opacity: dotOpacity,
 					}}
 				/>
 				<Text
 					class="-translate-y-[0.5px] text-[14px] leading-5 font-medium transition-colors duration-150"
-					classList={{
-						"text-foreground":
-							isAccessibilityStatusGranted() || isAccessibilityStatusDenied(),
-						"text-muted-foreground":
-							!isAccessibilityStatusGranted() && !isAccessibilityStatusDenied(),
+					style={{
+						...easeStyle(),
+						color: isAccessibilityStatusGranted()
+							? controlPalette().grantedText
+							: isAccessibilityStatusDenied()
+								? token("primary")
+								: token("muted-foreground"),
 					}}
-					style={easeStyle()}
 				>
 					{accessibilityStatusLabel()}
 				</Text>
@@ -489,10 +614,13 @@ function SettingAccessibilityDrag() {
 			testID="settings-drag-icon"
 			accessibilityLabel="按住图标拖入辅助功能列表"
 			onPressDown={() => triggerAppIconDrag()}
-			class="h-9 flex-row items-center gap-2 rounded-[8px] border border-border bg-card px-3 transition-all duration-150 hover:bg-secondary/60 active:scale-[0.97] active:opacity-85 motion-reduce:active:scale-100"
-			style={easeStyle()}
+			class="h-8 flex-row items-center gap-2 rounded-[8px] border border-border/80 bg-card px-3 transition-all duration-150 hover:border-border hover:bg-secondary/50 active:scale-[0.97] active:opacity-85 motion-reduce:active:scale-100"
+			style={{
+				...easeStyle(),
+				boxShadow: controlPalette().controlShadow,
+			}}
 		>
-			<Image src={appIcon} style={{ width: 20, height: 20, borderRadius: 4 }} />
+			<Image src={appIcon} style={{ width: 18, height: 18, borderRadius: 4 }} />
 			<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-medium text-foreground">
 				按住拖入列表
 			</Text>
@@ -525,12 +653,9 @@ export function SettingRow(props: { row: SettingRowDef }) {
 		hasSettingKey(row) ? isSettingModified(row.key) : false;
 
 	return (
-		<View
-			class="group min-h-11 flex-row items-center justify-between gap-4 rounded-[8px] px-3 py-1 transition-colors duration-150 hover:bg-secondary/70"
-			style={easeStyle()}
-		>
+		<View class="group min-h-12 flex-row items-center justify-between gap-4 px-4 py-2">
 			<View class="flex-1 flex-row items-center gap-2">
-				<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-normal text-foreground">
+				<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-medium text-foreground">
 					{row.label}
 				</Text>
 				<If when={modified() && hasSettingKey(row)}>
@@ -544,7 +669,12 @@ export function SettingRow(props: { row: SettingRowDef }) {
 						class="scale-90 rounded-[8px] p-1 opacity-0 transition-all duration-150 group-hover:scale-100 group-hover:opacity-100 group-focus-within:scale-100 group-focus-within:opacity-100 hover:bg-secondary active:scale-90 motion-reduce:scale-100 motion-reduce:active:scale-100"
 						style={easeStyle()}
 					>
-						<Reicon name="reset" color={token("muted-foreground")} />
+						<Reicon
+							name="reset"
+							color={token("muted-foreground")}
+							size={14}
+							boxClass="h-4 w-4"
+						/>
 					</Button>
 				</If>
 			</View>
@@ -609,13 +739,19 @@ export function SettingRow(props: { row: SettingRowDef }) {
 				<Button
 					accessibilityLabel={row.buttonLabel}
 					onPress={() => runSettingsAction(row.id)}
-					class="h-8 items-center justify-center rounded-[8px] px-3 transition-all duration-150 active:scale-[0.97] active:opacity-85 motion-reduce:active:scale-100"
+					class="h-8 items-center justify-center rounded-[8px] px-4 transition-all duration-150 active:scale-[0.97] active:opacity-85 motion-reduce:active:scale-100"
 					classList={{
 						"bg-primary hover:opacity-90": row.emphasis === "primary",
-						"border border-border bg-card hover:bg-secondary/60":
+						"border border-border/80 bg-card hover:border-border hover:bg-secondary/50":
 							row.emphasis !== "primary",
 					}}
-					style={easeStyle()}
+					style={{
+						...easeStyle(),
+						boxShadow:
+							row.emphasis === "primary"
+								? controlPalette().primaryShadow
+								: controlPalette().controlShadow,
+					}}
 				>
 					<Text
 						class="-translate-y-[0.5px] text-[14px] leading-5 font-medium"

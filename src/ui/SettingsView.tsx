@@ -325,7 +325,7 @@ export function SettingsView() {
 					class="min-h-0 flex-1 bg-background"
 					contentClass="px-8 pt-4 pb-12"
 				>
-					<View class="w-full max-w-[560px] gap-8" style={contentMotion.style}>
+					<View class="w-full gap-8" style={contentMotion.style}>
 						<Each of={currentSections()} key={(section) => section.title}>
 							{(section) => (
 								<View class="gap-3">
@@ -335,9 +335,16 @@ export function SettingsView() {
 									<View class="gap-3">
 										<Each of={section().groups}>
 											{(group) => (
-												<View class="rounded-[12px] bg-muted p-1">
+												<View class="overflow-hidden rounded-[12px] border border-border/60 bg-muted/70">
 													<Each of={group()}>
-														{(row) => <SettingRow row={row()} />}
+														{(row, index) => (
+															<View>
+																<If when={index() > 0}>
+																	<View class="mx-4 h-px bg-border/50" />
+																</If>
+																<SettingRow row={row()} />
+															</View>
+														)}
 													</Each>
 												</View>
 											)}

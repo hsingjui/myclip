@@ -14,7 +14,8 @@
 	"theme": {
 		"cssVars": {
 			"theme": {
-				"radius": "10px"
+				"radius": "10px",
+				"font-sans": "'HarmonyOS Sans SC', sans-serif"
 			},
 			"light": {
 				"background": "#ffffff",
@@ -23,7 +24,7 @@
 				"card-foreground": "#181818",
 				"popover": "#ffffff",
 				"popover-foreground": "#181818",
-				"primary": "#0a60fe",
+				"primary": "#007aff",
 				"primary-foreground": "#ffffff",
 				"secondary": "#ececef",
 				"secondary-foreground": "#181818",
@@ -33,10 +34,10 @@
 				"accent-foreground": "#181818",
 				"border": "#e0e0e0",
 				"input": "#d2d2d7",
-				"ring": "#0a60fe",
+				"ring": "#007aff",
 				"sidebar": "#f5f5f7",
 				"sidebar-foreground": "#181818",
-				"sidebar-primary": "#0a60fe",
+				"sidebar-primary": "#007aff",
 				"sidebar-primary-foreground": "#ffffff",
 				"sidebar-accent": "#e8e8ed",
 				"sidebar-accent-foreground": "#181818",
