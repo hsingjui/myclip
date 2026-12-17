@@ -2,12 +2,16 @@ import { cleanup, effect, mount } from "nsh";
 import { Application, isAvailable, Window } from "nsh/desktop";
 import {
 	fetchPickerPage,
+	handlePickerBoundsChange,
 	handlePickerFocusChange,
 	PICKER_SIZE,
 	pickerFocusable,
 	pickerVisible,
+	previewLayout,
 	showPicker,
 	subscribePickerStoreChanges,
+	syncPickerWindowSize,
+	syncPreviewWindow,
 	syncWindowsPickerHooks,
 	teardownWindowsPickerHooks,
 	togglePicker,
@@ -31,6 +35,7 @@ import {
 import { setupTray } from "./src/core/tray";
 import { ClipboardView } from "./src/ui/ClipboardView";
 import { OnboardingView } from "./src/ui/OnboardingView";
+import { PreviewView } from "./src/ui/PreviewView";
 import { SettingsView } from "./src/ui/SettingsView";
 
 function App() {
@@ -52,6 +57,14 @@ function App() {
 
 		effect(() => {
 			syncWindowsPickerHooks();
+		});
+
+		effect(() => {
+			syncPickerWindowSize();
+		});
+
+		effect(() => {
+			syncPreviewWindow();
 		});
 
 		cleanup(() => {
@@ -92,6 +105,7 @@ function App() {
 				defaultSize={PICKER_SIZE}
 				transparent
 				shadow
+				onBoundsChange={(event) => handlePickerBoundsChange(event.bounds)}
 				onFocusChange={(event) => handlePickerFocusChange(event.focused)}
 				ref={(win) => {
 					if (isAvailable && !pickerVisible()) {
@@ -100,6 +114,29 @@ function App() {
 				}}
 			>
 				{ClipboardView}
+			</Window>
+			<Window
+				id="preview"
+				kind="popup"
+				frame="none"
+				level="floating"
+				workspaces="all"
+				activate={false}
+				focusable={false}
+				taskbar={false}
+				closeOnEscape={false}
+				closeOnBlur={false}
+				title="MyClip Preview"
+				defaultSize={{ width: 384, height: 140 }}
+				transparent
+				shadow={false}
+				ref={(win) => {
+					if (isAvailable && !previewLayout()) {
+						win.hide();
+					}
+				}}
+			>
+				{PreviewView}
 			</Window>
 			<Window
 				id="settings"

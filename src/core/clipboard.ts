@@ -1,8 +1,7 @@
-import { Paste } from "myclip-core";
 import { batch, Clipboard, computed, keymap, platform, signal } from "nsh";
 import { displays, isAvailable, Window } from "nsh/desktop";
-import type { Bounds, KeyEvent } from "nsh/types";
-import type { ClipFilter, ClipItem } from "../types";
+import type { Bounds, KeyEvent, Point, Size } from "nsh/types";
+import type { ClipFilter, ClipItem, ClipPreview } from "../types";
 import {
 	type CapturedKeyEvent,
 	captureBrowseKeys,
@@ -10,6 +9,7 @@ import {
 	replayPendingSearchKeys,
 } from "./hotkey";
 import {
+	captureTarget,
 	copyClip as nativeCopyClip,
 	pasteClip as nativePasteClip,
 	restoreTargetFocus as nativeRestoreTargetFocus,
@@ -23,8 +23,12 @@ import {
 import {
 	computePickerPosition,
 	computePickerPositionFromTray,
+	computePreviewLayout,
+	findDisplayForPoint,
+	type PreviewLayout,
 } from "./positioning";
 import {
+	getClipPreview,
 	listClips,
 	onStoreChange,
 	removeClip,
@@ -35,8 +39,12 @@ import {
 
 export const PAGE_SIZE = 10;
 export const SEARCH_DEBOUNCE_MS = 80;
+export const HOVER_PREVIEW_DELAY_MS = 350;
 export const DEFAULT_SUMMON_SHORTCUT = "mod+shift+v";
-export const PICKER_SIZE = { width: 384, height: 528 } as const;
+export const PICKER_SIZE = { width: 360, height: 375 } as const;
+const IMAGE_ROW_EXTRA_HEIGHT = 14;
+const SEARCH_BAR_EXTRA_HEIGHT = 32;
+const PREVIEW_FOOTER_HEIGHT = 42;
 
 export type PickerCategory = "all" | "pinned" | "text" | "image" | "files";
 
@@ -59,7 +67,18 @@ export interface PickerActionRecord {
 	plain?: boolean;
 }
 
+export type ListTransitionDirection =
+	| "none"
+	| "next"
+	| "prev"
+	| "cat-left"
+	| "cat-right";
+
 export const pickerVisible = signal(false);
+export const pickerShowVersion = signal(0);
+export const listTransitionDirection = signal<ListTransitionDirection>("none");
+export const listTransitionVersion = signal(0);
+export const listMutationVersion = signal(0);
 export const clipItems = signal<ClipItem[]>([]);
 export const totalClips = signal(0);
 export const pageIndex = signal(0);
@@ -69,6 +88,12 @@ export const searchQuery = signal("");
 export const searchActive = signal(false);
 export const searchInputFocused = signal(false);
 export const previewItem = signal<ClipItem | null>(null);
+export const previewDetail = signal<ClipPreview | null>(null);
+export const targetAppName = signal<string | null>(null);
+export const pickerBounds = signal<Bounds>({
+	origin: { x: 0, y: 0 },
+	size: { ...PICKER_SIZE },
+});
 export const recordingPaused = signal(false);
 export const shortcutConflict = signal<string | null>(null);
 export const contextMenuOpen = signal(false);
@@ -90,15 +115,330 @@ export const pickerFocusable = computed(() =>
 	platform.os === "windows" ? isSearchMode() : true,
 );
 
+function hasImageThumbnail(item: ClipItem): boolean {
+	if (item.kind !== "image" || !item.meta) {
+		return false;
+	}
+	try {
+		const parsed: unknown = JSON.parse(item.meta);
+		if (parsed && typeof parsed === "object") {
+			const record = parsed as Record<string, unknown>;
+			const raw = record.thumbPath ?? record.thumb_path ?? record.thumbUrl;
+			return typeof raw === "string" && raw.length > 0;
+		}
+	} catch {
+		return false;
+	}
+	return false;
+}
+
+export const pickerSize = computed<Size>(() => {
+	let imageRows = 0;
+	for (const item of clipItems()) {
+		if (hasImageThumbnail(item)) {
+			imageRows += 1;
+		}
+	}
+	const extra =
+		imageRows * IMAGE_ROW_EXTRA_HEIGHT +
+		(searchActive() ? SEARCH_BAR_EXTRA_HEIGHT : 0);
+	return {
+		width: PICKER_SIZE.width,
+		height: PICKER_SIZE.height + extra,
+	};
+});
+
 let requestSeq = 0;
+let previewRequestSeq = 0;
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
+let hoverPreviewTimer: ReturnType<typeof setTimeout> | null = null;
 let lastCapturedApp: string | null = null;
+let lastPickerOrigin: Point | null = null;
+let lastAppliedPickerHeight: number | null = null;
+let previewWindowShown = false;
 let stopOutsidePress: (() => void) | null = null;
 let browseKeysCaptured = false;
 let pendingWindowsSearchReplay = false;
+const clipListOffsetY = signal(0);
+const rowBoundsMap = new Map<number, { y: number; height: number }>();
+export const clipRowBoundsVersion = signal(0);
+
+export function getClipRowBounds(
+	index: number,
+): { y: number; height: number } | undefined {
+	return rowBoundsMap.get(index);
+}
 
 export function getLastCapturedApp(): string | null {
 	return lastCapturedApp;
+}
+
+export function fallbackAppDisplayName(
+	appId: string | null | undefined,
+): string | null {
+	if (!appId) {
+		return null;
+	}
+	const trimmed = appId.trim();
+	if (trimmed.length === 0) {
+		return null;
+	}
+	if (trimmed.toLowerCase().endsWith(".exe") && trimmed.length > 4) {
+		return trimmed.slice(0, -4);
+	}
+	if (trimmed.includes(".")) {
+		const parts = trimmed.split(".").filter(Boolean);
+		const last = parts[parts.length - 1];
+		if (last) {
+			return last;
+		}
+	}
+	return trimmed;
+}
+
+function buildFallbackPreview(item: ClipItem): ClipPreview {
+	let imagePath: string | null = null;
+	let imageWidth: number | null = null;
+	let imageHeight: number | null = null;
+	if (item.meta) {
+		try {
+			const parsed: unknown = JSON.parse(item.meta);
+			if (parsed && typeof parsed === "object") {
+				const record = parsed as Record<string, unknown>;
+				const rawThumb =
+					record.thumbPath ?? record.thumb_path ?? record.thumbUrl;
+				if (typeof rawThumb === "string" && rawThumb.length > 0) {
+					imagePath = rawThumb;
+				}
+				if (typeof record.width === "number" && record.width > 0) {
+					imageWidth = record.width;
+				}
+				if (typeof record.height === "number" && record.height > 0) {
+					imageHeight = record.height;
+				}
+			}
+		} catch {
+			// Ignore malformed metadata JSON.
+		}
+	}
+
+	const isText = item.kind === "text" || item.kind === "rich";
+	const text = isText ? item.preview : null;
+	const lineCount =
+		text !== null ? Math.max(1, text.split(/\r\n|\r|\n/).length) : null;
+	const charCount = text !== null ? Array.from(text).length : null;
+
+	return {
+		id: item.id,
+		kind: item.kind,
+		byteSize: item.byteSize,
+		text,
+		textTruncated: false,
+		lineCount,
+		charCount,
+		imagePath,
+		imageWidth,
+		imageHeight,
+		files: [],
+		sourceApp: item.sourceApp ?? null,
+		sourceAppName: fallbackAppDisplayName(item.sourceApp),
+		sourceAppIconPath: null,
+	};
+}
+
+function setActivePreview(item: ClipItem | null): void {
+	const seq = ++previewRequestSeq;
+	if (!item) {
+		batch(() => {
+			previewItem.set(null);
+			previewDetail.set(null);
+		});
+		return;
+	}
+	const fallback = buildFallbackPreview(item);
+	batch(() => {
+		previewItem.set(item);
+		previewDetail.set(fallback);
+	});
+	void getClipPreview(item.id)
+		.then((detail) => {
+			if (seq !== previewRequestSeq || previewItem()?.id !== item.id) {
+				return;
+			}
+			if (detail) {
+				previewDetail.set(detail);
+			}
+		})
+		.catch(() => {
+			// Keep fallback preview when native Store.getPreview is unavailable.
+		});
+}
+
+export function cancelHoverPreview(): void {
+	if (hoverPreviewTimer !== null) {
+		clearTimeout(hoverPreviewTimer);
+		hoverPreviewTimer = null;
+	}
+}
+
+export function scheduleHoverPreview(index: number): void {
+	cancelHoverPreview();
+	if (!pickerVisible() || contextMenuOpen()) {
+		return;
+	}
+	const item = clipItems()[index];
+	if (!item) {
+		return;
+	}
+	if (previewItem() !== null) {
+		if (selectedIndex() !== index) {
+			selectedIndex.set(index);
+		}
+		if (previewItem()?.id !== item.id) {
+			setActivePreview(item);
+		}
+		return;
+	}
+	hoverPreviewTimer = setTimeout(() => {
+		hoverPreviewTimer = null;
+		if (!pickerVisible() || contextMenuOpen()) {
+			return;
+		}
+		const current = clipItems()[index];
+		if (!current) {
+			return;
+		}
+		selectedIndex.set(index);
+		setActivePreview(current);
+	}, HOVER_PREVIEW_DELAY_MS);
+}
+
+export function setClipListOffsetY(y: number): void {
+	if (Math.abs(clipListOffsetY() - y) >= 0.5) {
+		clipListOffsetY.set(y);
+	}
+}
+
+export function setClipRowBounds(
+	index: number,
+	y: number,
+	height: number,
+): void {
+	const prev = rowBoundsMap.get(index);
+	if (
+		prev &&
+		Math.abs(prev.y - y) < 0.5 &&
+		Math.abs(prev.height - height) < 0.5
+	) {
+		return;
+	}
+	rowBoundsMap.set(index, { y, height });
+	clipRowBoundsVersion.update((v) => v + 1);
+}
+
+export function handlePickerBoundsChange(bounds: Bounds): void {
+	lastPickerOrigin = bounds.origin;
+	pickerBounds.set(bounds);
+}
+
+function estimatePreviewCardSize(detail: ClipPreview): Size {
+	if (detail.kind === "image") {
+		const maxW = 420;
+		const maxH = 420;
+		const w = detail.imageWidth ?? 360;
+		const h = detail.imageHeight ?? 240;
+		const scale = Math.min(1, maxW / Math.max(1, w), maxH / Math.max(1, h));
+		const renderedW = Math.round(w * scale);
+		const renderedH = Math.round(h * scale);
+		return {
+			width: Math.max(320, Math.min(444, renderedW + 24)),
+			height: Math.max(140, renderedH + 20) + PREVIEW_FOOTER_HEIGHT,
+		};
+	}
+
+	if (detail.kind === "files") {
+		const count = Math.max(1, detail.files.length);
+		const contentH = Math.max(76, Math.min(300, count * 38 + 20));
+		return {
+			width: 380,
+			height: contentH + PREVIEW_FOOTER_HEIGHT,
+		};
+	}
+
+	const text = detail.text ?? "";
+	const rawLines = text.split(/\r\n|\r|\n/);
+	let wrappedLines = 0;
+	for (const line of rawLines) {
+		wrappedLines += Math.max(1, Math.ceil(Array.from(line).length / 36));
+		if (wrappedLines >= 16) {
+			break;
+		}
+	}
+	const contentH = Math.max(64, Math.min(320, wrappedLines * 21 + 28));
+	return {
+		width: 360,
+		height: contentH + PREVIEW_FOOTER_HEIGHT,
+	};
+}
+
+const previewAnchorRowCenterY = computed<number>(() => {
+	clipRowBoundsVersion();
+	const items = clipItems();
+	const preview = previewItem();
+	const idx = preview
+		? items.findIndex((item) => item.id === preview.id)
+		: selectedIndex();
+	const resolvedIdx = idx >= 0 ? idx : selectedIndex();
+	const measured = rowBoundsMap.get(resolvedIdx);
+	if (measured) {
+		return clipListOffsetY() + measured.y + measured.height / 2;
+	}
+	let y = searchActive() ? SEARCH_BAR_EXTRA_HEIGHT + 4 : 6;
+	for (let i = 0; i < resolvedIdx && i < items.length; i += 1) {
+		y += hasImageThumbnail(items[i]) ? 44 : 30;
+	}
+	const rowH =
+		items[resolvedIdx] && hasImageThumbnail(items[resolvedIdx]) ? 44 : 30;
+	return y + rowH / 2;
+});
+
+export const previewLayout = computed<PreviewLayout | null>(() => {
+	if (!pickerVisible()) {
+		return null;
+	}
+	const detail = previewDetail();
+	if (!previewItem() || !detail) {
+		return null;
+	}
+	return computePreviewLayout({
+		pickerBounds: pickerBounds(),
+		rowCenterY: previewAnchorRowCenterY(),
+		cardSize: estimatePreviewCardSize(detail),
+		displays: displays(),
+	});
+});
+
+export function syncPreviewWindow(): void {
+	const layout = previewLayout();
+	if (!isAvailable) {
+		return;
+	}
+	const win = Window.get("preview");
+	if (!win) {
+		return;
+	}
+	if (!layout) {
+		if (previewWindowShown) {
+			previewWindowShown = false;
+			win.hide();
+		}
+		return;
+	}
+	win.setBounds(layout.windowBounds);
+	if (!previewWindowShown) {
+		previewWindowShown = true;
+		win.show();
+	}
 }
 
 function categoryToFilter(category: PickerCategory): ClipFilter | undefined {
@@ -114,6 +454,7 @@ function clearSearchTimer() {
 
 export async function fetchPickerPage(
 	select: "first" | "last" | "clamp" = "clamp",
+	options?: { animateMutation?: boolean },
 ): Promise<void> {
 	const seq = ++requestSeq;
 	const currentPage = pageIndex();
@@ -133,10 +474,13 @@ export async function fetchPickerPage(
 		if (currentPage > 0 && result.items.length === 0 && result.total > 0) {
 			const maxPage = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
 			pageIndex.set(maxPage);
-			await fetchPickerPage(select);
+			await fetchPickerPage(select, options);
 			return;
 		}
 		batch(() => {
+			if (options?.animateMutation) {
+				listMutationVersion.update((v) => v + 1);
+			}
 			clipItems.set(result.items);
 			totalClips.set(result.total);
 			const maxIdx = Math.max(0, result.items.length - 1);
@@ -149,7 +493,7 @@ export async function fetchPickerPage(
 			}
 			const preview = previewItem();
 			if (preview && !result.items.some((item) => item.id === preview.id)) {
-				previewItem.set(null);
+				setActivePreview(null);
 			}
 		});
 	} catch {
@@ -161,12 +505,13 @@ export async function fetchPickerPage(
 
 export function setSearchInput(value: string): void {
 	clearSearchTimer();
+	cancelHoverPreview();
 	batch(() => {
 		searchQuery.set(value);
 		if (value.length > 0) {
 			searchActive.set(true);
 		}
-		previewItem.set(null);
+		setActivePreview(null);
 		pageIndex.set(0);
 		selectedIndex.set(0);
 	});
@@ -181,8 +526,9 @@ export function setSearchInput(value: string): void {
 }
 
 export function openSearch(initialText?: string): void {
+	cancelHoverPreview();
 	searchActive.set(true);
-	previewItem.set(null);
+	setActivePreview(null);
 	if (initialText !== undefined && initialText.length > 0) {
 		setSearchInput(initialText);
 	}
@@ -202,11 +548,12 @@ export function setSearchInputFocused(focused: boolean): void {
 
 export function clearSearch(): void {
 	clearSearchTimer();
+	cancelHoverPreview();
 	batch(() => {
 		searchQuery.set("");
 		searchActive.set(false);
 		searchInputFocused.set(false);
-		previewItem.set(null);
+		setActivePreview(null);
 		pageIndex.set(0);
 		selectedIndex.set(0);
 	});
@@ -217,10 +564,17 @@ export function selectCategory(category: PickerCategory): void {
 	if (category === activeCategory()) {
 		return;
 	}
+	const prevIdx = PICKER_CATEGORIES.findIndex(
+		(cat) => cat.id === activeCategory(),
+	);
+	const nextIdx = PICKER_CATEGORIES.findIndex((cat) => cat.id === category);
 	clearSearchTimer();
+	cancelHoverPreview();
 	batch(() => {
+		listTransitionDirection.set(nextIdx >= prevIdx ? "cat-right" : "cat-left");
+		listTransitionVersion.update((v) => v + 1);
 		activeCategory.set(category);
-		previewItem.set(null);
+		setActivePreview(null);
 		pageIndex.set(0);
 		selectedIndex.set(0);
 	});
@@ -249,7 +603,7 @@ export function selectIndex(index: number): void {
 	const clamped = Math.max(0, Math.min(items.length - 1, index));
 	selectedIndex.set(clamped);
 	if (previewItem() !== null) {
-		previewItem.set(items[clamped] ?? null);
+		setActivePreview(items[clamped] ?? null);
 	}
 }
 
@@ -261,10 +615,14 @@ export function goToPage(
 	if (clamped === pageIndex()) {
 		return;
 	}
+	const direction = clamped > pageIndex() ? "next" : "prev";
 	clearSearchTimer();
+	cancelHoverPreview();
 	batch(() => {
+		listTransitionDirection.set(direction);
+		listTransitionVersion.update((v) => v + 1);
 		pageIndex.set(clamped);
-		previewItem.set(null);
+		setActivePreview(null);
 		selectedIndex.set(0);
 	});
 	void fetchPickerPage(select);
@@ -302,22 +660,31 @@ export function moveSelection(delta: -1 | 1): void {
 }
 
 export function togglePreview(): void {
+	cancelHoverPreview();
 	if (previewItem() !== null) {
-		previewItem.set(null);
+		setActivePreview(null);
 		return;
 	}
 	const item = selectedClip();
 	if (item) {
-		previewItem.set(item);
+		setActivePreview(item);
 	}
+}
+
+export function closePreview(): void {
+	cancelHoverPreview();
+	setActivePreview(null);
 }
 
 export function hidePicker(): void {
 	clearSearchTimer();
+	cancelHoverPreview();
+	lastAppliedPickerHeight = null;
+	previewWindowShown = false;
 	batch(() => {
 		pickerVisible.set(false);
 		searchInputFocused.set(false);
-		previewItem.set(null);
+		setActivePreview(null);
 	});
 	try {
 		setStoreCleanupDeferred(false);
@@ -325,54 +692,118 @@ export function hidePicker(): void {
 		// Ignore when store is unavailable.
 	}
 	if (isAvailable) {
+		Window.get("preview")?.hide();
 		Window.get("picker")?.hide();
 	}
 }
 
+export function syncPickerWindowSize(): void {
+	if (!isAvailable || !pickerVisible()) {
+		return;
+	}
+	const size = pickerSize();
+	if (size.height === lastAppliedPickerHeight) {
+		return;
+	}
+	const win = Window.get("picker");
+	if (!win) {
+		return;
+	}
+	lastAppliedPickerHeight = size.height;
+	if (lastPickerOrigin) {
+		const display = findDisplayForPoint(lastPickerOrigin, displays());
+		if (display) {
+			const { origin: visOrigin, size: visSize } = display.visibleBounds;
+			const maxHeight = Math.max(PICKER_SIZE.height, visSize.height - 16);
+			const clampedHeight = Math.min(size.height, maxHeight);
+			const maxY = visOrigin.y + visSize.height - clampedHeight;
+			const nextY = Math.max(visOrigin.y, Math.min(lastPickerOrigin.y, maxY));
+			const nextOrigin =
+				nextY !== lastPickerOrigin.y
+					? { x: lastPickerOrigin.x, y: nextY }
+					: lastPickerOrigin;
+			const originChanged = nextY !== lastPickerOrigin.y;
+			lastPickerOrigin = nextOrigin;
+			const nextSize = { width: size.width, height: clampedHeight };
+			pickerBounds.set({ origin: nextOrigin, size: nextSize });
+			if (originChanged) {
+				win.setBounds({ origin: { y: nextY }, size: nextSize });
+			} else {
+				win.setBounds({ size: nextSize });
+			}
+			return;
+		}
+	}
+	pickerBounds.set({
+		origin: lastPickerOrigin ?? pickerBounds().origin,
+		size,
+	});
+	win.setBounds({ size });
+}
+
 export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 	clearSearchTimer();
+	cancelHoverPreview();
 	try {
 		setStoreCleanupDeferred(true);
 	} catch {
 		// Ignore when store is unavailable.
-	}
-	const currentDisplays = displays();
-	let origin = { x: 0, y: 0 };
-
-	if (options?.trayBounds) {
-		origin = computePickerPositionFromTray(
-			options.trayBounds,
-			PICKER_SIZE,
-			currentDisplays,
-		);
-	} else {
-		try {
-			const target = Paste.captureTarget();
-			lastCapturedApp = target.app ?? null;
-			origin = computePickerPosition({
-				caret: target.caret ?? null,
-				cursor: target.cursor,
-				windowSize: PICKER_SIZE,
-				displays: currentDisplays,
-			});
-		} catch {
-			lastCapturedApp = null;
-			origin = computePickerPosition({
-				caret: null,
-				cursor: { x: 0, y: 0 },
-				windowSize: PICKER_SIZE,
-				displays: currentDisplays,
-			});
-		}
 	}
 
 	batch(() => {
 		searchQuery.set("");
 		searchActive.set(false);
 		searchInputFocused.set(false);
-		previewItem.set(null);
+		listTransitionDirection.set("none");
+		setActivePreview(null);
 		pageIndex.set(0);
 		selectedIndex.set(0);
+	});
+
+	const size = pickerSize();
+	const currentDisplays = displays();
+	let origin = { x: 0, y: 0 };
+
+	let target: ReturnType<typeof captureTarget> | null = null;
+	try {
+		target = captureTarget();
+		lastCapturedApp = target.app ?? null;
+		targetAppName.set(
+			target.appName ?? fallbackAppDisplayName(target.app) ?? null,
+		);
+	} catch {
+		lastCapturedApp = null;
+		targetAppName.set(null);
+	}
+
+	if (options?.trayBounds) {
+		origin = computePickerPositionFromTray(
+			options.trayBounds,
+			size,
+			currentDisplays,
+		);
+	} else if (target) {
+		origin = computePickerPosition({
+			caret: target.caret ?? null,
+			focusedInput: target.focusedInput,
+			cursor: target.cursor,
+			windowSize: size,
+			displays: currentDisplays,
+		});
+	} else {
+		origin = computePickerPosition({
+			caret: null,
+			cursor: { x: 0, y: 0 },
+			windowSize: size,
+			displays: currentDisplays,
+		});
+	}
+
+	lastPickerOrigin = origin;
+	lastAppliedPickerHeight = size.height;
+	pickerBounds.set({ origin, size });
+	batch(() => {
+		pickerShowVersion.update((v) => v + 1);
 		pickerVisible.set(true);
 	});
 
@@ -384,7 +815,7 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 	if (isAvailable) {
 		const win = Window.get("picker");
 		if (win) {
-			win.setBounds({ origin, size: PICKER_SIZE });
+			win.setBounds({ origin, size });
 			win.show();
 			// Per Stage 0 macOS V1/V2: non-activating NSPanel must be focused after show()
 			// to become key window and receive keyboard/IME input without activating the app.
@@ -464,12 +895,12 @@ export async function copyClip(item: ClipItem): Promise<void> {
 
 export async function togglePinClip(item: ClipItem): Promise<void> {
 	await setClipPinned(item.id, !item.pinned);
-	await fetchPickerPage("clamp");
+	await fetchPickerPage("clamp", { animateMutation: true });
 }
 
 export async function deleteClip(item: ClipItem): Promise<void> {
 	await removeClip(item.id);
-	await fetchPickerPage("clamp");
+	await fetchPickerPage("clamp", { animateMutation: true });
 }
 
 export function toggleRecordingPaused(): void {
@@ -588,7 +1019,7 @@ export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
 		}
 		case "Escape":
 			if (previewItem() !== null) {
-				previewItem.set(null);
+				closePreview();
 			} else if (searchActive()) {
 				clearSearch();
 			} else {
@@ -758,7 +1189,7 @@ export function bindPickerKeymap(): void {
 		escape: () => {
 			if (!pickerVisible()) return;
 			if (previewItem() !== null) {
-				previewItem.set(null);
+				closePreview();
 			} else if (searchActive()) {
 				clearSearch();
 			} else {
