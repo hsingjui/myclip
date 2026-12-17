@@ -212,8 +212,8 @@ export function computePickerPositionFromTray(
 }
 
 export const PREVIEW_WINDOW_PAD = 0;
-export const PREVIEW_ARROW_WIDTH = 8;
-export const PREVIEW_GAP = 4;
+export const PREVIEW_ARROW_WIDTH = 9;
+export const PREVIEW_GAP = -5;
 
 export type PreviewSide = "left" | "right";
 

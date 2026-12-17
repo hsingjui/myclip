@@ -8,6 +8,9 @@ import chevronUpIcon from "../../assets/icons/chevron-up.svg";
 import chevronsUpDownIcon from "../../assets/icons/chevrons-up-down.svg";
 import fileIcon from "../../assets/icons/file.svg";
 import formatIcon from "../../assets/icons/format.svg";
+import keyEnterIcon from "../../assets/icons/key-enter.svg";
+import keyShiftIcon from "../../assets/icons/key-shift.svg";
+import keyTabIcon from "../../assets/icons/key-tab.svg";
 import keyboardIcon from "../../assets/icons/keyboard.svg";
 import listIcon from "../../assets/icons/list.svg";
 import plainTextIcon from "../../assets/icons/plain-text.svg";
@@ -41,6 +44,9 @@ const ICONS = {
 	search: searchIcon,
 	"plain-text": plainTextIcon,
 	file: fileIcon,
+	"key-enter": keyEnterIcon,
+	"key-shift": keyShiftIcon,
+	"key-tab": keyTabIcon,
 } satisfies Record<SettingsIconName, ImageAsset> & Record<string, ImageAsset>;
 
 export type IconName = keyof typeof ICONS;

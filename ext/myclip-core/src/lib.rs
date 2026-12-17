@@ -88,7 +88,7 @@ mod tests {
         for expected in [
             "setSystemShortcut",
             "captureKeys",
-            "replayPendingKeys",
+            "raisePicker",
             "onOutsidePress",
         ] {
             assert!(

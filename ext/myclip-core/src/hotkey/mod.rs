@@ -1,6 +1,6 @@
-//! Global system-shortcut interception (e.g. `Win+V` on Windows), browse-mode
-//! keyboard capture with scan-code-preserving IME replay, and outside-window
-//! mouse press detection exported to TypeScript as `Hotkey`.
+//! Global system-shortcut interception (e.g. `Win+V` on Windows), non-activating
+//! picker keyboard capture, and outside-window mouse press detection exported to
+//! TypeScript as `Hotkey`.
 
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -89,6 +89,8 @@ pub fn parse_virtual_key(token: &str) -> Option<u32> {
         "enter" | "return" => Some(0x0D),
         "tab" => Some(0x09),
         "esc" | "escape" => Some(0x1B),
+        "backspace" => Some(0x08),
+        "delete" => Some(0x2E),
         "up" | "arrowup" => Some(0x26),
         "down" | "arrowdown" => Some(0x28),
         "left" | "arrowleft" => Some(0x25),
@@ -97,20 +99,17 @@ pub fn parse_virtual_key(token: &str) -> Option<u32> {
         "comma" | "," => Some(0xBC),
         "period" | "." => Some(0xBE),
         "slash" | "/" => Some(0xBF),
+        "backslash" | "\\" => Some(0xDC),
+        "bracketleft" | "[" => Some(0xDB),
+        "bracketright" | "]" => Some(0xDD),
         "minus" | "-" => Some(0xBD),
         "equal" | "=" => Some(0xBB),
-        "f1" => Some(0x70),
-        "f2" => Some(0x71),
-        "f3" => Some(0x72),
-        "f4" => Some(0x73),
-        "f5" => Some(0x74),
-        "f6" => Some(0x75),
-        "f7" => Some(0x76),
-        "f8" => Some(0x77),
-        "f9" => Some(0x78),
-        "f10" => Some(0x79),
-        "f11" => Some(0x7A),
-        "f12" => Some(0x7B),
+        "backquote" | "`" => Some(0xC0),
+        "quote" | "'" => Some(0xDE),
+        _ if token.starts_with('f') => {
+            let n: u32 = token[1..].parse().ok()?;
+            (1..=24).contains(&n).then_some(0x70 + n - 1)
+        }
         _ => None,
     }
 }
@@ -118,11 +117,10 @@ pub fn parse_virtual_key(token: &str) -> Option<u32> {
 /// Kind of key intercepted while the picker window is open in non-activating browse mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PropEnum)]
 pub enum CapturedKeyKind {
-    /// Navigation or action key (`ArrowUp/Down/Left/Right`, `Enter`, `Escape`, `Tab`, `Space`, `0-9`, `Ctrl+C`).
+    /// Navigation or action key (`ArrowUp/Down/Left/Right`, `Enter`, `Escape`, `Tab`, `Space`, `Backspace`, `Home`, `End`, `0-9`, `Ctrl+C`).
     #[default]
     Navigation,
-    /// First printable character key that should transition the picker into search mode
-    /// and be replayed with its hardware scan code via `Hotkey.replayPendingKeys()`.
+    /// Printable character key for non-activating picker search input.
     Printable,
 }
 
@@ -151,6 +149,21 @@ pub struct CapturedKeyEvent {
 pub struct SystemShortcutEvent {
     /// Normalized shortcut string that triggered this event.
     pub shortcut: String,
+}
+
+/// Keydown event captured via `WH_KEYBOARD_LL` while recording a shortcut on Windows.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct RecordedKeyEvent {
+    /// Key name (`"v"`, `"f8"`, `"space"`, `"Escape"`, ...).
+    pub key: String,
+    /// Whether Shift was held.
+    pub shift: bool,
+    /// Whether Ctrl was held.
+    pub ctrl: bool,
+    /// Whether Alt was held.
+    pub alt: bool,
+    /// Whether Win was held.
+    pub win: bool,
 }
 
 /// Event delivered when a mouse button is pressed outside MyClip's windows while the
@@ -234,17 +247,41 @@ impl Hotkey {
         Ok(())
     }
 
-    /// Replays any printable keys queued during the browse-to-search focus transition
-    /// with their original hardware scan codes (`wScan`) so Chinese IME composition works.
-    pub fn replay_pending_keys() -> Result<(), JsError> {
+    /// Starts or stops low-level shortcut recording on Windows while a MyClip window is
+    /// foreground, intercepting system-reserved chords like `Win+V` before Windows handles them.
+    /// Pass `null` to stop recording.
+    pub fn record_shortcut(
+        #[args(event)] listener: Option<Callback<RecordedKeyEvent>>,
+        sys: System,
+        cx: CallCx<'_>,
+    ) -> Result<(), JsError> {
+        let local = sys.locals.get::<HotkeyLocals>();
+        match listener {
+            Some(cb) => {
+                #[cfg(target_os = "windows")]
+                {
+                    let rx =
+                        windows::set_shortcut_recording_enabled(true).map_err(JsError::Error)?;
+                    local.set_record_listener(cb, rx, cx);
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = (cb, local, cx);
+                }
+            }
+            None => {
+                local.clear_record_listener();
+                #[cfg(target_os = "windows")]
+                let _ = windows::set_shortcut_recording_enabled(false);
+            }
+        }
+        Ok(())
+    }
+
+    /// Raises the visible Windows picker above other topmost windows without activating it.
+    pub fn raise_picker() {
         #[cfg(target_os = "windows")]
-        {
-            windows::replay_pending_keys().map_err(JsError::Error)
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            Ok(())
-        }
+        windows::raise_picker();
     }
 
     /// Subscribes to mouse presses occurring outside MyClip's windows while the picker is
@@ -302,6 +339,9 @@ struct HotkeyLocals {
     key_listener: RefCell<Option<Callback<CapturedKeyEvent>>>,
     key_stop_tx: RefCell<Option<oneshot::Sender<()>>>,
 
+    record_listener: RefCell<Option<Callback<RecordedKeyEvent>>>,
+    record_stop_tx: RefCell<Option<oneshot::Sender<()>>>,
+
     outside_listeners: RefCell<Vec<(u32, Callback<OutsidePressEvent>)>>,
     #[cfg(target_os = "windows")]
     next_outside_id: Cell<u32>,
@@ -340,6 +380,27 @@ impl HotkeyLocals {
         }
     }
 
+    fn clear_record_listener(&self) {
+        *self.record_listener.borrow_mut() = None;
+        if let Some(tx) = self.record_stop_tx.borrow_mut().take() {
+            let _ = tx.send(());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn set_record_listener(
+        self: &Rc<Self>,
+        listener: Callback<RecordedKeyEvent>,
+        rx: broadcast::Receiver<RecordedKeyEvent>,
+        cx: CallCx<'_>,
+    ) {
+        self.clear_record_listener();
+        *self.record_listener.borrow_mut() = Some(listener);
+        let (stop_tx, stop_rx) = oneshot::channel();
+        *self.record_stop_tx.borrow_mut() = Some(stop_tx);
+        cx.start(deliver_recorded_keys(Rc::downgrade(self), rx, stop_rx));
+    }
+
     #[cfg(target_os = "windows")]
     fn set_key_listener(
         self: &Rc<Self>,
@@ -359,6 +420,7 @@ impl Local for HotkeyLocals {
     fn close(&self) {
         self.clear_shortcut();
         self.clear_key_listener();
+        self.clear_record_listener();
         self.outside_listeners.borrow_mut().clear();
         self.outside_started.set(false);
         if let Some(tx) = self.outside_stop_tx.borrow_mut().take() {
@@ -407,6 +469,29 @@ async fn deliver_captured_keys(
                 Ok(event) => {
                     let Some(locals) = locals.upgrade() else { return };
                     if let Some(cb) = locals.key_listener.borrow().as_ref() {
+                        cb.post(event);
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+async fn deliver_recorded_keys(
+    locals: Weak<HotkeyLocals>,
+    mut rx: broadcast::Receiver<RecordedKeyEvent>,
+    mut stop_rx: oneshot::Receiver<()>,
+) {
+    loop {
+        tokio::select! {
+            _ = &mut stop_rx => return,
+            received = rx.recv() => match received {
+                Ok(event) => {
+                    let Some(locals) = locals.upgrade() else { return };
+                    if let Some(cb) = locals.record_listener.borrow().as_ref() {
                         cb.post(event);
                     }
                 }

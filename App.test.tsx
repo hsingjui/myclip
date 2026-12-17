@@ -2,17 +2,20 @@ import { describe, expect, open, test } from "nsh/test";
 import type { KeyEvent } from "nsh/types";
 import {
 	clearSearch,
-	flushPendingWindowsSearchKeys,
 	handleCapturedBrowseKey,
 	handlePickerKeyDown,
 	pickerVisible,
 	searchActive,
+	searchCursor,
 	searchQuery,
 	setSearchInputFocused,
 	syncWindowsPickerHooks,
 	teardownWindowsPickerHooks,
 } from "./src/core/clipboard";
-import { isWindowsSystemShortcut } from "./src/core/hotkey";
+import {
+	type CapturedKeyEvent,
+	isWindowsSystemShortcut,
+} from "./src/core/hotkey";
 import {
 	computeCompactOnboardingBounds,
 	parseOnboardingState,
@@ -65,6 +68,22 @@ function makeKeyEvent(key: string): KeyEvent {
 		cancelled: false,
 		isComposing: false,
 	};
+}
+
+function captureBrowseKey(
+	kind: CapturedKeyEvent["kind"],
+	key: string,
+	ctrl = false,
+): void {
+	handleCapturedBrowseKey({
+		kind,
+		key,
+		vkCode: 0,
+		scanCode: 0,
+		shift: false,
+		ctrl,
+		alt: false,
+	});
 }
 
 function makeSampleClips(): ClipItem[] {
@@ -288,13 +307,14 @@ describe("picker window & interactions", () => {
 		expect(texts).toContain("剪贴板条目 0");
 		expect(texts).toContain("剪贴板条目 9");
 		expect(texts).not.toContain("剪贴板条目 10");
-		expect(texts).toContain("1 / 2");
 		expect(texts).toContain("全部");
 		expect(texts).toContain("收藏");
 		expect(texts).toContain("文本");
 		expect(texts).toContain("图片");
 		expect(texts).toContain("文件");
 		expect(texts).not.toContain("链接");
+		await app.hover("id:picker-root");
+		await app.waitFor("id:footer-next-page");
 		expect(app.shows("id:footer-search")).toBe(true);
 		expect(app.shows("id:footer-plain-text")).toBe(true);
 		expect(app.shows("id:footer-settings")).toBe(true);
@@ -313,7 +333,7 @@ describe("picker window & interactions", () => {
 		await app.keyboard.press("down");
 		expect(app.accessibility("id:clip-row-1")?.selected).toBe(true);
 
-		await app.keyboard.press("alt+3");
+		await app.keyboard.press("alt+4");
 		expect(app.accessibility("id:clip-row-3")?.selected).toBe(true);
 
 		await app.keyboard.press("space");
@@ -322,22 +342,22 @@ describe("picker window & interactions", () => {
 		expect(app.shows("id:picker-preview")).toBe(false);
 
 		await app.keyboard.press("tab");
-		expect(app.texts()).toContain("2 / 2");
+		expect(stub.listCalls.at(-1)?.offset).toBe(10);
 		expect(app.texts()).toContain("剪贴板条目 10");
 		expect(app.accessibility("id:clip-row-0")?.selected).toBe(true);
 
 		await app.keyboard.press("shift+tab");
-		expect(app.texts()).toContain("1 / 2");
+		expect(stub.listCalls.at(-1)?.offset).toBe(0);
 		expect(app.texts()).toContain("剪贴板条目 0");
 
 		// Crossing page boundaries with down/up arrows.
-		await app.keyboard.press("alt+9");
+		await app.keyboard.press("alt+0");
 		expect(app.accessibility("id:clip-row-9")?.selected).toBe(true);
 		await app.keyboard.press("down");
-		expect(app.texts()).toContain("2 / 2");
+		expect(stub.listCalls.at(-1)?.offset).toBe(10);
 		expect(app.accessibility("id:clip-row-0")?.selected).toBe(true);
 		await app.keyboard.press("up");
-		expect(app.texts()).toContain("1 / 2");
+		expect(stub.listCalls.at(-1)?.offset).toBe(0);
 		expect(app.accessibility("id:clip-row-9")?.selected).toBe(true);
 
 		// Left/right arrow switches category when search is empty.
@@ -362,7 +382,7 @@ describe("picker window & interactions", () => {
 		expect(app.texts()).not.toContain("剪贴板条目 0");
 
 		await app.press("id:category-all");
-		await app.press("id:footer-search");
+		await app.keyboard.press("mod+f");
 		expect(app.shows("id:picker-search-input")).toBe(true);
 		const row9Layout = app.layout("id:clip-row-9");
 		expect(row9Layout).not.toBeNull();
@@ -493,7 +513,7 @@ describe("picker window & interactions", () => {
 		await app.keyboard.press("2");
 		expect(app.window("picker").state()?.visible).toBe(false);
 		expect(stub.pasteCalls[2]).toEqual({
-			id: 3,
+			id: 2,
 			opts: { plain: false, restoreFocus: false },
 		});
 
@@ -503,17 +523,17 @@ describe("picker window & interactions", () => {
 		expect(stub.copyCalls).toEqual([1]);
 
 		await app.reopen();
-		await app.press("id:footer-search");
+		await app.keyboard.press("mod+f");
 		await app.keyboard.press("mod+1");
 		expect(app.window("picker").state()?.visible).toBe(false);
 		expect(stub.pasteCalls[3]).toEqual({
-			id: 2,
+			id: 1,
 			opts: { plain: false, restoreFocus: false },
 		});
 
 		// Pressing Enter while search input is focused invokes paste exactly once.
 		await app.reopen();
-		await app.press("id:footer-search");
+		await app.keyboard.press("mod+f");
 		await app.keyboard.press("enter");
 		expect(app.window("picker").state()?.visible).toBe(false);
 		expect(stub.pasteCalls).toHaveLength(5);
@@ -672,6 +692,8 @@ describe("macOS Accessibility onboarding & permissions", () => {
 		await app.waitFor("id:onboarding-accessibility-view");
 		await app.press("id:onboarding-skip");
 		await app.reopen();
+		await app.hover("id:picker-root");
+		await app.waitFor("id:footer-settings");
 		await app.press("id:footer-settings");
 
 		const settingsWin = app.window("settings");
@@ -723,6 +745,8 @@ describe("macOS Accessibility onboarding & permissions", () => {
 
 		// Opening Settings > 权限 resumes 1s polling.
 		await app.reopen();
+		await app.hover("id:picker-root");
+		await app.waitFor("id:footer-settings");
 		await app.press("id:footer-settings");
 		await app.press("label:权限");
 		const afterOpenSettings = pollCalls;
@@ -756,9 +780,9 @@ describe("macOS Accessibility onboarding & permissions", () => {
 
 		expect(app.window("onboarding").state()).toBeNull();
 		await app.reopen();
-		// Enter search mode so the Windows picker becomes focusable and Enter submits pasteClip.
-		await app.press("id:footer-search");
-		await app.keyboard.press("enter");
+		await app.hover("id:picker-root");
+		await app.waitFor("id:footer-plain-text");
+		await app.press("id:footer-plain-text");
 
 		// Must not open macOS Accessibility onboarding on Windows.
 		expect(app.window("onboarding").state()).toBeNull();
@@ -794,11 +818,9 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 			"myclip-core": {
 				...stub.modules["myclip-core"],
 				"Paste.accessibility": () => "notNeeded",
-				"Paste.restoreTargetFocus": () => true,
 				"Hotkey.captureKeys": () => {
 					captureKeysCalls += 1;
 				},
-				"Hotkey.replayPendingKeys": () => {},
 				"Hotkey.onOutsidePress": () => {
 					outsidePressCalls += 1;
 					return () => {};
@@ -818,16 +840,21 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 		expect(captureKeysCalls).toBe(1);
 		expect(outsidePressCalls).toBe(1);
 
-		// Entering search mode focuses the Windows picker and turns off browse capture.
+		// Entering search mode on Windows keeps the picker non-activating and keeps key capture active.
+		await app.hover("id:picker-root");
+		await app.waitFor("id:footer-search");
 		await app.press("id:footer-search");
 		await app.clock?.runFor(20);
 		expect(app.shows("id:picker-search-input")).toBe(true);
-		expect(app.window("picker").state()?.focused).toBe(true);
-		expect(captureKeysCalls).toBe(2);
+		expect(app.window("picker").state()?.focused).not.toBe(true);
+		expect(captureKeysCalls).toBe(1);
 	});
 
-	test("restores target focus BEFORE hiding picker on Windows when pasting", async () => {
+	test("pastes without stealing or restoring focus on Windows", async () => {
 		const events: string[] = [];
+		const captured: { listener: ((event: CapturedKeyEvent) => void) | null } = {
+			listener: null,
+		};
 
 		const stub = createStoreStub(makeSampleClips());
 		const modules = {
@@ -851,8 +878,9 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 					events.push(`paste:${id}`);
 					return stub.modules["myclip-core"]["Paste.paste"](id, opts);
 				},
-				"Hotkey.captureKeys": () => {},
-				"Hotkey.replayPendingKeys": () => {},
+				"Hotkey.captureKeys": (listener: typeof captured.listener) => {
+					captured.listener = listener;
+				},
 				"Hotkey.onOutsidePress": () => () => {},
 				"Hotkey.setSystemShortcut": () => true,
 			},
@@ -864,25 +892,37 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 			clock: {},
 		});
 
-		// 1. Browse mode paste (footer plain-text button triggers pasteClip while picker is non-focusable)
+		// 1. Browse mode paste
 		await app.reopen();
+		await app.hover("id:picker-root");
+		await app.waitFor("id:footer-plain-text");
 		await app.press("id:footer-plain-text");
 		await app.clock?.runFor(20);
-		expect(events).toEqual(["restoreTargetFocus", "hidePicker", "paste:1"]);
+		expect(events).toEqual(["hidePicker", "paste:1"]);
 		expect(stub.pasteCalls[0]).toEqual({
 			id: 1,
 			opts: { plain: true, restoreFocus: false },
 		});
 
-		// 2. Search mode Enter
+		// 2. Search mode Enter via captured hook keeps picker unfocused
 		events.length = 0;
 		await app.reopen();
+		await app.hover("id:picker-root");
+		await app.waitFor("id:footer-search");
 		await app.press("id:footer-search");
 		await app.clock?.runFor(10);
-		expect(app.window("picker").state()?.focused).toBe(true);
-		await app.keyboard.press("enter");
+		expect(app.window("picker").state()?.focused).not.toBe(true);
+		captured.listener?.({
+			kind: "navigation",
+			key: "Enter",
+			vkCode: 0x0d,
+			scanCode: 0x1c,
+			shift: false,
+			ctrl: false,
+			alt: false,
+		});
 		await app.clock?.runFor(20);
-		expect(events).toEqual(["restoreTargetFocus", "hidePicker", "paste:1"]);
+		expect(events).toEqual(["hidePicker", "paste:1"]);
 		expect(stub.pasteCalls[1]).toEqual({
 			id: 1,
 			opts: { plain: false, restoreFocus: false },
@@ -897,9 +937,7 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 			"myclip-core": {
 				...stub.modules["myclip-core"],
 				"Paste.accessibility": () => "notNeeded",
-				"Paste.restoreTargetFocus": () => true,
 				"Hotkey.captureKeys": () => {},
-				"Hotkey.replayPendingKeys": () => {},
 				"Hotkey.onOutsidePress": () => () => {},
 				"Hotkey.setSystemShortcut": (shortcut: string | null) => {
 					systemShortcutCalls.push(shortcut);
@@ -928,7 +966,6 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 				...stub.modules["myclip-core"],
 				"Paste.accessibility": () => "notNeeded",
 				"Hotkey.captureKeys": () => {},
-				"Hotkey.replayPendingKeys": () => {},
 				"Hotkey.onOutsidePress": () => () => {},
 				"Hotkey.setSystemShortcut": () => true,
 			},
@@ -941,6 +978,8 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 		});
 
 		await app.reopen();
+		await app.hover("id:picker-root");
+		await app.waitFor("id:footer-settings");
 		await app.press("id:footer-settings");
 		await app.press("label:权限");
 
@@ -953,43 +992,51 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 		expect(texts).not.toContain("打开引导小窗");
 	});
 
-	test("Windows first-char handoff coordinates with pre-focus buffering and cancels cleanly before flush", () => {
+	test("Windows non-activating search handles typing, cursor movement, and editing", () => {
 		pickerVisible.set(true);
 		clearSearch();
 
-		// Windows printable browse key opens search without pre-filling searchQuery
-		// (scan-code replay supplies the character so IME works).
-		handleCapturedBrowseKey({
-			kind: "printable",
-			key: "a",
-			vkCode: 0x41,
-			scanCode: 0x1e,
-			shift: false,
-			ctrl: false,
-			alt: false,
-		});
+		captureBrowseKey("printable", "a");
+		captureBrowseKey("printable", "c");
+		captureBrowseKey("navigation", "1");
+		expect(searchActive()).toBe(true);
+		expect(searchQuery()).toBe("ac1");
+		expect(searchCursor()).toBe(3);
+
+		// Move left twice and insert 'b' between 'a' and 'c'.
+		captureBrowseKey("navigation", "ArrowLeft");
+		captureBrowseKey("navigation", "ArrowLeft");
+		expect(searchCursor()).toBe(1);
+		captureBrowseKey("printable", "b");
+		expect(searchQuery()).toBe("abc1");
+		expect(searchCursor()).toBe(2);
+
+		// Delete forward removes 'c', Backspace removes 'b'.
+		captureBrowseKey("navigation", "Delete");
+		expect(searchQuery()).toBe("ab1");
+		captureBrowseKey("navigation", "Backspace");
+		expect(searchQuery()).toBe("a1");
+		expect(searchCursor()).toBe(1);
+
+		// Home/End jump to boundaries, Ctrl+Backspace clears text while staying in search.
+		captureBrowseKey("navigation", "End");
+		expect(searchCursor()).toBe(2);
+		captureBrowseKey("navigation", "Home");
+		expect(searchCursor()).toBe(0);
+		captureBrowseKey("navigation", "Backspace", true);
 		expect(searchActive()).toBe(true);
 		expect(searchQuery()).toBe("");
+		expect(searchCursor()).toBe(0);
 
-		// Once <Input> has focus, replayed keys are not duplicated by handlePickerKeyDown.
-		setSearchInputFocused(true);
-		expect(handlePickerKeyDown(makeKeyEvent("a"))).toBe(false);
-		expect(searchQuery()).toBe("");
-
-		// If <Input> has not yet received focus, handlePickerKeyDown still buffers keys
-		// so fast typing is never dropped.
-		setSearchInputFocused(false);
-		expect(handlePickerKeyDown(makeKeyEvent("a"))).toBe(true);
-		expect(handlePickerKeyDown(makeKeyEvent("b"))).toBe(true);
-		expect(searchQuery()).toBe("ab");
-
-		// Cancelling search before flush clears pending replay and re-arms browse capture
-		// cleanly without throwing.
-		clearSearch();
+		// Escape exits search mode; macOS handlePickerKeyDown still buffers unfocused keys.
+		captureBrowseKey("navigation", "Escape");
 		expect(searchActive()).toBe(false);
-		syncWindowsPickerHooks("windows");
-		flushPendingWindowsSearchKeys("windows");
+		setSearchInputFocused(false);
+		expect(handlePickerKeyDown(makeKeyEvent("x"))).toBe(true);
+		expect(searchQuery()).toBe("x");
 
+		syncWindowsPickerHooks("windows");
+		clearSearch();
 		teardownWindowsPickerHooks();
 		pickerVisible.set(false);
 	});

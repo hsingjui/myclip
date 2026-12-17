@@ -1,4 +1,3 @@
-import process from "process";
 import {
 	cleanup,
 	colorScheme,
@@ -13,7 +12,9 @@ import {
 	token,
 	View,
 } from "nsh";
+import type { ScrollRef } from "nsh/types";
 import {
+	PREVIEW_FOOTER_HEIGHT,
 	pasteClip,
 	previewDetail,
 	previewItem,
@@ -23,7 +24,7 @@ import {
 } from "../core/clipboard";
 import { PREVIEW_ARROW_WIDTH, type PreviewLayout } from "../core/positioning";
 import type { ClipItem, ClipPreview, PreviewFileEntry } from "../types";
-import { resolveThumbnailUrl } from "./ClipboardView";
+import { resolveDataFileUrl, resolveThumbnailUrl } from "./ClipboardView";
 import { Reicon } from "./Icon";
 import {
 	DURATION_MICRO,
@@ -35,30 +36,22 @@ import {
 
 const PREVIEW_PALETTE = {
 	light: {
-		urlText: "#6b4c9a",
-		keycapBg: "#eef0fa",
-		keycapText: "#4b5166",
-		metaText: "#4a4d57",
-		pasteText: "#6a6d78",
-		fileIconBg: "#f2f3f8",
-		fileIconTint: "#4a4f5e",
+		surfaceBg: "rgba(255, 255, 255, 0.68)",
+		surfaceBorder: "rgba(0, 0, 0, 0.1)",
+		sourceText: "#3a3d45",
+		pasteText: "#3a3d45",
+		fileIconTint: "#5a5f6d",
 		missingBg: "#fee2e2",
 		missingText: "#b91c1c",
-		glassBorder: "rgba(0, 0, 0, 0.08)",
-		fallbackGlassBg: "rgba(255, 255, 255, 0.72)",
 	},
 	dark: {
-		urlText: "#b794f4",
-		keycapBg: "#2c2d36",
-		keycapText: "#c8cbe0",
-		metaText: "#b4b7c4",
-		pasteText: "#9a9aa4",
-		fileIconBg: "#2c2d34",
+		surfaceBg: "rgba(24, 24, 28, 0.68)",
+		surfaceBorder: "rgba(255, 255, 255, 0.14)",
+		sourceText: "#d1d3dc",
+		pasteText: "#d1d3dc",
 		fileIconTint: "#c7cad4",
 		missingBg: "#451a1a",
 		missingText: "#fca5a5",
-		glassBorder: "rgba(255, 255, 255, 0.14)",
-		fallbackGlassBg: "rgba(28, 28, 32, 0.76)",
 	},
 } as const;
 
@@ -66,24 +59,9 @@ function palette() {
 	return PREVIEW_PALETTE[colorScheme()];
 }
 
-function resolveDataFileUrl(
-	raw: string | null | undefined,
-	dataDir: string | null = process.dataDir,
-): string | null {
-	if (!raw || raw.length === 0) {
-		return null;
-	}
-	if (raw.startsWith("file://")) {
-		return raw;
-	}
-	if (raw.startsWith("/")) {
-		return `file://${raw}`;
-	}
-	if (!dataDir) {
-		return null;
-	}
-	const base = dataDir.endsWith("/") ? dataDir.slice(0, -1) : dataDir;
-	return `file://${base}/${raw}`;
+function surfaceBg(): string {
+	// macOS NSVisualEffectView already tints the popover; Windows blur needs a translucent fill.
+	return platform.os === "macos" ? "transparent" : palette().surfaceBg;
 }
 
 function formatByteSize(bytes: number): string {
@@ -99,6 +77,53 @@ function formatByteSize(bytes: number): string {
 	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function pad2(value: number): string {
+	return value < 10 ? `0${value}` : `${value}`;
+}
+
+export function formatCopyTime(
+	timestampMs: number,
+	nowMs: number = Date.now(),
+): string {
+	if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
+		return "";
+	}
+	const date = new Date(timestampMs);
+	if (Number.isNaN(date.getTime())) {
+		return "";
+	}
+	const now = new Date(nowMs);
+	const hhmm = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+
+	const startOfToday = new Date(
+		now.getFullYear(),
+		now.getMonth(),
+		now.getDate(),
+	).getTime();
+	const startOfTomorrow = new Date(
+		now.getFullYear(),
+		now.getMonth(),
+		now.getDate() + 1,
+	).getTime();
+	const startOfYesterday = new Date(
+		now.getFullYear(),
+		now.getMonth(),
+		now.getDate() - 1,
+	).getTime();
+
+	if (timestampMs >= startOfToday && timestampMs < startOfTomorrow) {
+		return `今天 ${hhmm}`;
+	}
+	if (timestampMs >= startOfYesterday && timestampMs < startOfToday) {
+		return `昨天 ${hhmm}`;
+	}
+	const mmdd = `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+	if (date.getFullYear() === now.getFullYear()) {
+		return `${mmdd} ${hhmm}`;
+	}
+	return `${date.getFullYear()}-${mmdd} ${hhmm}`;
+}
+
 function isSingleLineUrl(text: string): boolean {
 	const trimmed = text.trim();
 	return (
@@ -109,27 +134,39 @@ function isSingleLineUrl(text: string): boolean {
 }
 
 function TextPreviewBody(props: { detail: ClipPreview }) {
+	let scrollRef: ScrollRef | undefined;
 	const text = () => props.detail.text ?? "";
 	const isUrl = () => isSingleLineUrl(text());
 
+	effect(() => {
+		void props.detail.id;
+		scrollRef?.scrollTo({ x: 0, y: 0, animated: false });
+	});
+
 	return (
-		<Scroll class="flex-1" scrollbar>
-			<View class="px-[18px] pt-[16px] pb-[10px]">
-				<Text
-					testID="preview-text-content"
-					class="text-[14px] leading-[21px] font-normal"
-					style={{
-						color: isUrl() ? palette().urlText : token("popover-foreground"),
-					}}
-				>
-					{text()}
+		<Scroll
+			ref={(node) => {
+				scrollRef = node;
+			}}
+			class="min-h-0 flex-1"
+			contentClass="px-[16px] pt-[14px] pb-[6px]"
+			scrollbar
+			fadingEdgeLength={{ start: 10, end: 14 }}
+		>
+			<Text
+				testID="preview-text-content"
+				class="text-[14px] leading-[22px] font-medium"
+				style={{
+					color: isUrl() ? token("primary") : token("foreground"),
+				}}
+			>
+				{text()}
+			</Text>
+			<If when={props.detail.textTruncated}>
+				<Text class="mt-[8px] text-[11.5px] leading-[16px] text-muted-foreground">
+					内容过长，仅预览前 20,000 字符
 				</Text>
-				<If when={props.detail.textTruncated}>
-					<Text class="mt-2 text-[11px] leading-4 text-muted-foreground">
-						内容过长，仅预览前 20,000 字符
-					</Text>
-				</If>
-			</View>
+			</If>
 		</Scroll>
 	);
 }
@@ -194,23 +231,20 @@ function ImagePreviewBody(props: {
 function FileEntryRow(props: { entry: PreviewFileEntry }) {
 	return (
 		<View
-			class="flex-row items-center gap-2.5 rounded-[7px] px-2 py-1.5 transition-colors duration-100 hover:bg-muted/50"
+			class="flex-row items-center gap-[10px] rounded-[8px] px-[8px] py-[8px] transition-colors duration-100 hover:bg-muted/60"
 			style={easeStyle()}
 		>
-			<View
-				class="h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[6px]"
-				style={{ backgroundColor: palette().fileIconBg }}
-			>
+			<View class="h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[6px] bg-muted">
 				<Reicon
 					name="file"
-					size={13}
-					boxClass="h-[13px] w-[13px]"
+					size={14}
+					boxClass="h-[14px] w-[14px]"
 					color={palette().fileIconTint}
 				/>
 			</View>
 			<View class="min-w-0 flex-1">
 				<Text
-					class="text-[13px] leading-[17px] font-medium text-popover-foreground"
+					class="text-[13px] leading-[18px] font-medium text-foreground"
 					style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
 				>
 					{props.entry.name}
@@ -224,7 +258,7 @@ function FileEntryRow(props: { entry: PreviewFileEntry }) {
 			</View>
 			<If when={!props.entry.exists}>
 				<View
-					class="shrink-0 rounded-[4px] px-1.5 py-0.5"
+					class="shrink-0 rounded-[4px] px-[6px] py-[2px]"
 					style={{ backgroundColor: palette().missingBg }}
 				>
 					<Text
@@ -242,7 +276,7 @@ function FileEntryRow(props: { entry: PreviewFileEntry }) {
 					typeof props.entry.size === "number"
 				}
 			>
-				<Text class="shrink-0 text-[11px] leading-[14px] text-muted-foreground tabular-nums">
+				<Text class="shrink-0 text-[11.5px] leading-[16px] text-muted-foreground tabular-nums">
 					{formatByteSize(props.entry.size ?? 0)}
 				</Text>
 			</If>
@@ -254,25 +288,36 @@ function FilesPreviewBody(props: {
 	detail: ClipPreview;
 	fallbackText: string;
 }) {
+	let scrollRef: ScrollRef | undefined;
+
+	effect(() => {
+		void props.detail.id;
+		scrollRef?.scrollTo({ x: 0, y: 0, animated: false });
+	});
+
 	return (
-		<Scroll class="flex-1" scrollbar>
-			<View
-				testID="preview-files-content"
-				class="gap-1 px-[10px] pt-[10px] pb-[6px]"
+		<Scroll
+			ref={(node) => {
+				scrollRef = node;
+			}}
+			testID="preview-files-content"
+			class="min-h-0 flex-1"
+			contentClass="gap-[4px] px-[8px] pt-[8px] pb-[4px]"
+			scrollbar
+			fadingEdgeLength={{ start: 8, end: 12 }}
+		>
+			<If
+				when={props.detail.files.length > 0}
+				else={
+					<Text class="px-[8px] py-[8px] text-[13px] text-foreground">
+						{props.fallbackText}
+					</Text>
+				}
 			>
-				<If
-					when={props.detail.files.length > 0}
-					else={
-						<Text class="px-2 py-2 text-[13px] text-popover-foreground">
-							{props.fallbackText}
-						</Text>
-					}
-				>
-					<Each of={props.detail.files} key={(entry) => entry.path}>
-						{(entry) => <FileEntryRow entry={entry()} />}
-					</Each>
-				</If>
-			</View>
+				<Each of={props.detail.files} key={(entry) => entry.path}>
+					{(entry) => <FileEntryRow entry={entry()} />}
+				</Each>
+			</If>
 		</Scroll>
 	);
 }
@@ -282,9 +327,11 @@ function pasteLabel(): string {
 	return target ? `粘贴到 ${target}` : "粘贴";
 }
 
-function PreviewFooter(props: { detail: ClipPreview }) {
+function PreviewFooter(props: { item: ClipItem; detail: ClipPreview }) {
 	const iconUrl = () => resolveDataFileUrl(props.detail.sourceAppIconPath);
 	const sourceLabel = () => props.detail.sourceAppName ?? null;
+	const copyTimeLabel = () =>
+		formatCopyTime(props.item.lastUsedAt || props.item.createdAt);
 
 	const statsLabel = () => {
 		const d = props.detail;
@@ -292,9 +339,9 @@ function PreviewFooter(props: { detail: ClipPreview }) {
 			const size = formatByteSize(d.byteSize);
 			const dims =
 				d.imageWidth && d.imageHeight
-					? `(${d.imageWidth}×${d.imageHeight})`
+					? `${d.imageWidth}×${d.imageHeight}`
 					: null;
-			return dims ? `${size}  ${dims}` : size;
+			return dims ? `${size} · ${dims}` : size;
 		}
 		if (d.kind === "files") {
 			const count = d.files.length;
@@ -307,50 +354,80 @@ function PreviewFooter(props: { detail: ClipPreview }) {
 		if (typeof d.charCount === "number") {
 			parts.push(`${d.charCount} 字符`);
 		}
-		return parts.join("  ");
+		return parts.join(" · ");
 	};
 
+	const hasSecondaryMeta = () =>
+		copyTimeLabel().length > 0 || statsLabel().length > 0;
+
 	return (
-		<View class="h-[42px] shrink-0 flex-row items-center justify-between gap-2 px-[14px]">
-			<View class="min-w-0 flex-1 flex-row items-center gap-2">
+		<View
+			class="shrink-0 flex-row items-center justify-between gap-[12px] pt-[6px] pr-[12px] pb-[14px] pl-[16px]"
+			style={{ height: PREVIEW_FOOTER_HEIGHT }}
+		>
+			<View class="min-w-0 flex-1 flex-row items-center gap-[10px]">
 				<If when={iconUrl()}>
 					{(src) => (
 						<Image
 							testID="preview-source-icon"
 							src={src()}
 							style={{
-								width: 18,
-								height: 18,
-								borderRadius: 4,
+								width: 28,
+								height: 28,
+								borderRadius: 6,
 								objectFit: "contain",
 							}}
 						/>
 					)}
 				</If>
-				<If when={sourceLabel()}>
-					{(name) => (
-						<Text
-							testID="preview-source-app"
-							class="max-w-[104px] text-[12.5px] leading-[16px] font-medium"
-							style={{
-								color: palette().metaText,
-								numberOfLines: 1,
-								textOverflow: "ellipsis",
-							}}
-						>
-							{name()}
-						</Text>
-					)}
-				</If>
-				<If when={statsLabel().length > 0}>
-					<Text
-						testID="preview-stats"
-						class="shrink-0 text-[12px] leading-[16px] font-medium tabular-nums"
-						style={{ color: palette().metaText }}
-					>
-						{statsLabel()}
-					</Text>
-				</If>
+
+				<View class="min-w-0 flex-1 justify-center gap-[1px]">
+					<If when={sourceLabel()}>
+						{(name) => (
+							<Text
+								testID="preview-source-app"
+								class="min-w-0 text-[13px] leading-[18px] font-medium"
+								style={{
+									color: palette().sourceText,
+									numberOfLines: 1,
+									textOverflow: "ellipsis",
+								}}
+							>
+								{name()}
+							</Text>
+						)}
+					</If>
+
+					<If when={hasSecondaryMeta()}>
+						<View class="min-w-0 flex-row items-center">
+							<If when={copyTimeLabel().length > 0}>
+								<Text
+									testID="preview-copy-time"
+									class="shrink-0 text-[11.5px] leading-[16px] font-normal text-muted-foreground tabular-nums"
+								>
+									{copyTimeLabel()}
+								</Text>
+							</If>
+							<If when={copyTimeLabel().length > 0 && statsLabel().length > 0}>
+								<Text class="shrink-0 text-[11.5px] leading-[16px] font-normal text-muted-foreground">
+									{" · "}
+								</Text>
+							</If>
+							<If when={statsLabel().length > 0}>
+								<Text
+									testID="preview-stats"
+									class="min-w-0 shrink text-[11.5px] leading-[16px] font-normal text-muted-foreground tabular-nums"
+									style={{
+										numberOfLines: 1,
+										textOverflow: "ellipsis",
+									}}
+								>
+									{statsLabel()}
+								</Text>
+							</If>
+						</View>
+					</If>
+				</View>
 			</View>
 
 			<View
@@ -364,12 +441,12 @@ function PreviewFooter(props: { detail: ClipPreview }) {
 						void pasteClip(item, { plain: false });
 					}
 				}}
-				class="shrink-0 flex-row items-center gap-1.5 rounded-[6px] py-[3px] pr-[3px] pl-[6px] transition-all duration-100 hover:bg-muted active:scale-[0.97] motion-reduce:active:scale-100"
+				class="h-[32px] shrink-0 flex-row items-center gap-[8px] rounded-[8px] pl-[8px] pr-[4px] transition-all duration-100 hover:bg-muted active:scale-[0.97] motion-reduce:active:scale-100"
 				style={easeStyle()}
 			>
 				<Text
 					testID="preview-target-app"
-					class="max-w-[116px] text-[12px] leading-[16px] font-normal"
+					class="max-w-[116px] text-[12px] leading-[16px] font-medium"
 					style={{
 						color: palette().pasteText,
 						numberOfLines: 1,
@@ -378,16 +455,13 @@ function PreviewFooter(props: { detail: ClipPreview }) {
 				>
 					{pasteLabel()}
 				</Text>
-				<View
-					class="h-[22px] w-[24px] items-center justify-center rounded-[5px]"
-					style={{ backgroundColor: palette().keycapBg }}
-				>
-					<Text
-						class="text-[12px] leading-[14px] font-medium"
-						style={{ color: palette().keycapText }}
-					>
-						↵
-					</Text>
+				<View class="h-[22px] w-[24px] items-center justify-center rounded-[6px] border border-border bg-muted">
+					<Reicon
+						name="key-enter"
+						size={13}
+						boxClass="h-[13px] w-[13px]"
+						color={token("muted-foreground")}
+					/>
 				</View>
 			</View>
 		</View>
@@ -401,18 +475,17 @@ interface ActivePreviewState {
 }
 
 function safeArrowTop(arrowCenterY: number): number {
-	return Number.isFinite(arrowCenterY) ? arrowCenterY - 9 : 16;
+	return Number.isFinite(arrowCenterY) ? arrowCenterY - 11 : 14;
 }
 
 function PreviewCard(props: { state: () => ActivePreviewState }) {
-	const isMac = platform.os === "macos";
 	const initialLayout = props.state().layout;
 	const initialArrowTop = safeArrowTop(initialLayout.arrowCenterY);
 	const cardMotion = createMotion({
 		initial: {
 			opacity: 0,
-			scale: 0.96,
-			translateX: initialLayout.side === "right" ? -8 : 8,
+			scale: 0.98,
+			translateX: initialLayout.side === "right" ? -5 : 5,
 		},
 	});
 	const bodyMotion = createMotion();
@@ -420,8 +493,8 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 
 	playEnter(cardMotion, {
 		fromOpacity: 0,
-		fromScale: 0.96,
-		fromX: initialLayout.side === "right" ? -8 : 8,
+		fromScale: 0.98,
+		fromX: initialLayout.side === "right" ? -5 : 5,
 		duration: DURATION_PANEL,
 	});
 
@@ -447,7 +520,7 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 
 		if (item.id !== lastItemId) {
 			const delta = currentIdx - lastRowIndex;
-			const fromY = delta > 0 ? 5 : delta < 0 ? -5 : 0;
+			const fromY = delta > 0 ? 4 : delta < 0 ? -4 : 0;
 			lastItemId = item.id;
 			lastRowIndex = currentIdx;
 			playEnter(bodyMotion, {
@@ -468,7 +541,7 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 
 	return (
 		<View
-			class="relative flex-1"
+			class="relative min-h-0 flex-1"
 			style={{
 				...cardMotion.style,
 				paddingLeft: isRightSide() ? PREVIEW_ARROW_WIDTH : 0,
@@ -477,16 +550,22 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 		>
 			<View
 				testID="picker-preview"
-				windows={{ backdrop: { material: "blur" } }}
-				class="flex-1 overflow-hidden"
+				macos={{
+					backdrop: {
+						material: "popover",
+						blending: "behindWindow",
+						state: "active",
+					},
+				}}
+				windows={{
+					backdrop: {
+						material: "blur",
+					},
+				}}
+				class="min-h-0 flex-1 overflow-hidden rounded-[12px] border"
 				style={{
-					borderRadius: 16,
-					borderCurve: "continuous",
-					borderWidth: isMac ? 0 : 1,
-					borderColor: palette().glassBorder,
-					backgroundColor: isMac ? "transparent" : palette().fallbackGlassBg,
-					glassEffect: "regular",
-					backdropFilter: "blur(24px)",
+					backgroundColor: surfaceBg(),
+					borderColor: palette().surfaceBorder,
 				}}
 			>
 				<View class="min-h-0 flex-1" style={bodyMotion.style}>
@@ -495,7 +574,11 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 							detail={props.state().detail}
 							fallbackThumbUrl={resolveThumbnailUrl(props.state().item.meta)}
 							contentWidth={props.state().layout.cardSize.width - 24}
-							contentHeight={props.state().layout.cardSize.height - 42 - 18}
+							contentHeight={
+								props.state().layout.cardSize.height -
+								PREVIEW_FOOTER_HEIGHT -
+								18
+							}
 						/>
 					</If>
 					<If when={props.state().detail.kind === "files"}>
@@ -514,49 +597,48 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 					</If>
 				</View>
 
-				<PreviewFooter detail={props.state().detail} />
+				<PreviewFooter
+					item={props.state().item}
+					detail={props.state().detail}
+				/>
 			</View>
 
+			{/* Overlap the card's 1px vertical border so the arrow opens seamlessly into the card. */}
 			<View
 				class="overflow-hidden"
 				style={{
 					pointerEvents: "none",
 					position: "absolute",
 					top: 0,
-					left: isRightSide() ? 0 : props.state().layout.cardSize.width,
-					width: PREVIEW_ARROW_WIDTH,
-					height: 18,
+					left: isRightSide() ? 0 : props.state().layout.cardSize.width - 1,
+					width: PREVIEW_ARROW_WIDTH + 1,
+					height: 22,
 					transform: [{ translateY: arrowTop }],
 				}}
 			>
 				<View
-					windows={{ backdrop: { material: "blur" } }}
 					style={{
 						position: "absolute",
-						top: 3.5,
-						left: isRightSide() ? 2.5 : -5.5,
-						width: 11,
-						height: 11,
+						top: 4,
+						left: isRightSide() ? 2.5 : -6.5,
+						width: 14,
+						height: 14,
 						rotate: "45deg",
-						borderRadius: 2,
-						backgroundColor: isMac ? "transparent" : palette().fallbackGlassBg,
-						glassEffect: "regular",
-						backdropFilter: "blur(24px)",
-						...(isMac
-							? {}
-							: isRightSide()
-								? {
-										borderLeftWidth: 1,
-										borderBottomWidth: 1,
-										borderLeftColor: palette().glassBorder,
-										borderBottomColor: palette().glassBorder,
-									}
-								: {
-										borderRightWidth: 1,
-										borderTopWidth: 1,
-										borderRightColor: palette().glassBorder,
-										borderTopColor: palette().glassBorder,
-									}),
+						borderRadius: 4,
+						backgroundColor: palette().surfaceBg,
+						...(isRightSide()
+							? {
+									borderLeftWidth: 1,
+									borderBottomWidth: 1,
+									borderLeftColor: palette().surfaceBorder,
+									borderBottomColor: palette().surfaceBorder,
+								}
+							: {
+									borderTopWidth: 1,
+									borderRightWidth: 1,
+									borderTopColor: palette().surfaceBorder,
+									borderRightColor: palette().surfaceBorder,
+								}),
 					}}
 				/>
 			</View>

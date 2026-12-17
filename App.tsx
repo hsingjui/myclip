@@ -1,4 +1,4 @@
-import { cleanup, effect, mount } from "nsh";
+import { cleanup, computed, effect, mount, platform } from "nsh";
 import { Application, isAvailable, Window } from "nsh/desktop";
 import {
 	fetchPickerPage,
@@ -16,6 +16,7 @@ import {
 	teardownWindowsPickerHooks,
 	togglePicker,
 } from "./src/core/clipboard";
+import { raiseWindowsPicker } from "./src/core/hotkey";
 import {
 	cleanupPermissions,
 	closeOnboarding,
@@ -58,6 +59,25 @@ function App() {
 		effect(() => {
 			syncWindowsPickerHooks();
 		});
+
+		if (platform.os === "windows") {
+			// NSH can defer the first show until the picker has painted.
+			const pickerShown = computed(
+				() =>
+					pickerVisible() && Window.get("picker")?.state()?.visible === true,
+			);
+			const previewShown = computed(
+				() =>
+					previewLayout() !== null &&
+					Window.get("preview")?.state()?.visible === true,
+			);
+			effect(() => {
+				if (pickerShown()) raiseWindowsPicker();
+			});
+			effect(() => {
+				if (previewShown()) raiseWindowsPicker();
+			});
+		}
 
 		effect(() => {
 			syncPickerWindowSize();
@@ -119,7 +139,7 @@ function App() {
 				id="preview"
 				kind="popup"
 				frame="none"
-				level="floating"
+				level="aboveDock"
 				workspaces="all"
 				activate={false}
 				focusable={false}
@@ -127,7 +147,7 @@ function App() {
 				closeOnEscape={false}
 				closeOnBlur={false}
 				title="MyClip Preview"
-				defaultSize={{ width: 384, height: 140 }}
+				defaultSize={{ width: 377, height: 98 }}
 				transparent
 				shadow={false}
 				ref={(win) => {

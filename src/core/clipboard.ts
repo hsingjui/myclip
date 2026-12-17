@@ -6,18 +6,17 @@ import {
 	type CapturedKeyEvent,
 	captureBrowseKeys,
 	onOutsidePickerPress,
-	replayPendingSearchKeys,
 } from "./hotkey";
 import {
 	captureTarget,
 	copyClip as nativeCopyClip,
 	pasteClip as nativePasteClip,
-	restoreTargetFocus as nativeRestoreTargetFocus,
 } from "./paste";
 import {
 	clearPasteFallbackNotice,
 	handleCopiedOnlyPaste,
 	isAccessibilityDenied,
+	pasteFallbackNotice,
 	refreshAccessibilityStatus,
 } from "./permissions";
 import {
@@ -41,10 +40,22 @@ export const PAGE_SIZE = 10;
 export const SEARCH_DEBOUNCE_MS = 80;
 export const HOVER_PREVIEW_DELAY_MS = 350;
 export const DEFAULT_SUMMON_SHORTCUT = "mod+shift+v";
-export const PICKER_SIZE = { width: 360, height: 375 } as const;
-const IMAGE_ROW_EXTRA_HEIGHT = 14;
-const SEARCH_BAR_EXTRA_HEIGHT = 32;
-const PREVIEW_FOOTER_HEIGHT = 42;
+export const CLIP_ROW_HEIGHT = 34;
+export const CLIP_IMAGE_ROW_HEIGHT = 48;
+const IMAGE_ROW_EXTRA_HEIGHT = CLIP_IMAGE_ROW_HEIGHT - CLIP_ROW_HEIGHT;
+const FOOTER_EXTRA_HEIGHT = 38;
+const HOVER_LEAVE_DELAY_MS = 80;
+const FOOTER_COLLAPSE_SETTLE_MS = 200;
+export const PICKER_SIZE = { width: 368, height: 388 } as const;
+export const PREVIEW_FOOTER_HEIGHT = 56;
+
+export function rowIndexToDigit(index: number): number {
+	return (index + 1) % 10;
+}
+
+export function digitToRowIndex(digit: number): number {
+	return digit === 0 ? 9 : digit - 1;
+}
 
 export type PickerCategory = "all" | "pinned" | "text" | "image" | "files";
 
@@ -85,37 +96,47 @@ export const pageIndex = signal(0);
 export const selectedIndex = signal(0);
 export const activeCategory = signal<PickerCategory>("all");
 export const searchQuery = signal("");
+export const searchCursor = signal(0);
 export const searchActive = signal(false);
 export const searchInputFocused = signal(false);
 export const previewItem = signal<ClipItem | null>(null);
 export const previewDetail = signal<ClipPreview | null>(null);
 export const targetAppName = signal<string | null>(null);
-export const pickerBounds = signal<Bounds>({
-	origin: { x: 0, y: 0 },
-	size: { ...PICKER_SIZE },
-});
+const pickerOrigin = signal<Point>({ x: 0, y: 0 });
 export const recordingPaused = signal(false);
 export const shortcutConflict = signal<string | null>(null);
 export const contextMenuOpen = signal(false);
+const pickerHovered = signal(false);
+const pickerFooterClosing = signal(false);
 export const lastPickerAction = signal<PickerActionRecord | null>(null);
+
+export const pickerFooterExpanded = computed(
+	() =>
+		pickerHovered() ||
+		contextMenuOpen() ||
+		pasteFallbackNotice() !== null ||
+		isAccessibilityDenied(),
+);
+
+export const pickerFooterVisible = computed(
+	() => pickerFooterExpanded() || pickerFooterClosing(),
+);
 
 export const totalPages = computed(() =>
 	Math.max(1, Math.ceil(totalClips() / PAGE_SIZE)),
 );
 
-export const selectedClip = computed<ClipItem | null>(
-	() => clipItems()[selectedIndex()] ?? null,
-);
+export function selectedClip(): ClipItem | null {
+	return clipItems()[selectedIndex()] ?? null;
+}
 
 export const isSearchMode = computed(
 	() => searchActive() || searchQuery().length > 0,
 );
 
-export const pickerFocusable = computed(() =>
-	platform.os === "windows" ? isSearchMode() : true,
-);
+export const pickerFocusable = computed(() => platform.os !== "windows");
 
-function hasImageThumbnail(item: ClipItem): boolean {
+export function hasImageThumbnail(item: ClipItem): boolean {
 	if (item.kind !== "image" || !item.meta) {
 		return false;
 	}
@@ -132,19 +153,48 @@ function hasImageThumbnail(item: ClipItem): boolean {
 	return false;
 }
 
-export const pickerSize = computed<Size>(() => {
-	let imageRows = 0;
+const imageRowsCount = computed(() => {
+	let count = 0;
 	for (const item of clipItems()) {
 		if (hasImageThumbnail(item)) {
-			imageRows += 1;
+			count += 1;
 		}
 	}
+	return count;
+});
+
+export const clipListHeight = computed(
+	() => 352 + imageRowsCount() * IMAGE_ROW_EXTRA_HEIGHT,
+);
+
+export const pickerSize = computed<Size>(() => {
 	const extra =
-		imageRows * IMAGE_ROW_EXTRA_HEIGHT +
-		(searchActive() ? SEARCH_BAR_EXTRA_HEIGHT : 0);
+		imageRowsCount() * IMAGE_ROW_EXTRA_HEIGHT +
+		(pickerFooterVisible() ? FOOTER_EXTRA_HEIGHT : 0);
 	return {
 		width: PICKER_SIZE.width,
 		height: PICKER_SIZE.height + extra,
+	};
+});
+
+export const pickerBounds = computed<Bounds>(() => {
+	const size = pickerSize();
+	const origin = pickerOrigin();
+	if (!isAvailable || !pickerVisible()) {
+		return { origin, size };
+	}
+	const display = findDisplayForPoint(origin, displays());
+	if (!display) {
+		return { origin, size };
+	}
+	const { origin: visOrigin, size: visSize } = display.visibleBounds;
+	const maxHeight = Math.max(PICKER_SIZE.height, visSize.height - 16);
+	const height = Math.min(size.height, maxHeight);
+	const maxY = visOrigin.y + visSize.height - height;
+	const y = Math.max(visOrigin.y, Math.min(origin.y, maxY));
+	return {
+		origin: y !== origin.y ? { x: origin.x, y } : origin,
+		size: { width: size.width, height },
 	};
 });
 
@@ -152,13 +202,13 @@ let requestSeq = 0;
 let previewRequestSeq = 0;
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let hoverPreviewTimer: ReturnType<typeof setTimeout> | null = null;
+let pickerHoverLeaveTimer: ReturnType<typeof setTimeout> | null = null;
+let pickerFooterShrinkTimer: ReturnType<typeof setTimeout> | null = null;
 let lastCapturedApp: string | null = null;
-let lastPickerOrigin: Point | null = null;
-let lastAppliedPickerHeight: number | null = null;
+let lastAppliedPickerBounds: Bounds | null = null;
 let previewWindowShown = false;
 let stopOutsidePress: (() => void) | null = null;
 let browseKeysCaptured = false;
-let pendingWindowsSearchReplay = false;
 const clipListOffsetY = signal(0);
 const rowBoundsMap = new Map<number, { y: number; height: number }>();
 export const clipRowBoundsVersion = signal(0);
@@ -290,10 +340,10 @@ export function scheduleHoverPreview(index: number): void {
 	if (!item) {
 		return;
 	}
+	if (selectedIndex() !== index) {
+		selectedIndex.set(index);
+	}
 	if (previewItem() !== null) {
-		if (selectedIndex() !== index) {
-			selectedIndex.set(index);
-		}
 		if (previewItem()?.id !== item.id) {
 			setActivePreview(item);
 		}
@@ -308,7 +358,6 @@ export function scheduleHoverPreview(index: number): void {
 		if (!current) {
 			return;
 		}
-		selectedIndex.set(index);
 		setActivePreview(current);
 	}, HOVER_PREVIEW_DELAY_MS);
 }
@@ -337,8 +386,16 @@ export function setClipRowBounds(
 }
 
 export function handlePickerBoundsChange(bounds: Bounds): void {
-	lastPickerOrigin = bounds.origin;
-	pickerBounds.set(bounds);
+	const applied = lastAppliedPickerBounds;
+	if (
+		applied &&
+		Math.abs(applied.origin.x - bounds.origin.x) < 1 &&
+		Math.abs(applied.origin.y - bounds.origin.y) < 1
+	) {
+		return;
+	}
+	lastAppliedPickerBounds = bounds;
+	pickerOrigin.set(bounds.origin);
 }
 
 function estimatePreviewCardSize(detail: ClipPreview): Size {
@@ -352,15 +409,15 @@ function estimatePreviewCardSize(detail: ClipPreview): Size {
 		const renderedH = Math.round(h * scale);
 		return {
 			width: Math.max(320, Math.min(444, renderedW + 24)),
-			height: Math.max(140, renderedH + 20) + PREVIEW_FOOTER_HEIGHT,
+			height: Math.max(140, renderedH + 18) + PREVIEW_FOOTER_HEIGHT,
 		};
 	}
 
 	if (detail.kind === "files") {
 		const count = Math.max(1, detail.files.length);
-		const contentH = Math.max(76, Math.min(300, count * 38 + 20));
+		const contentH = Math.max(68, Math.min(300, count * 48 + 16));
 		return {
-			width: 380,
+			width: 384,
 			height: contentH + PREVIEW_FOOTER_HEIGHT,
 		};
 	}
@@ -369,14 +426,18 @@ function estimatePreviewCardSize(detail: ClipPreview): Size {
 	const rawLines = text.split(/\r\n|\r|\n/);
 	let wrappedLines = 0;
 	for (const line of rawLines) {
-		wrappedLines += Math.max(1, Math.ceil(Array.from(line).length / 36));
+		let width = 0;
+		for (const ch of line) {
+			width += (ch.codePointAt(0) ?? 0) > 0x2e7f ? 14 : 7;
+		}
+		wrappedLines += Math.max(1, Math.ceil(width / 334));
 		if (wrappedLines >= 16) {
 			break;
 		}
 	}
-	const contentH = Math.max(64, Math.min(320, wrappedLines * 21 + 28));
+	const contentH = Math.max(42, Math.min(320, wrappedLines * 22 + 20));
 	return {
-		width: 360,
+		width: 368,
 		height: contentH + PREVIEW_FOOTER_HEIGHT,
 	};
 }
@@ -393,12 +454,14 @@ const previewAnchorRowCenterY = computed<number>(() => {
 	if (measured) {
 		return clipListOffsetY() + measured.y + measured.height / 2;
 	}
-	let y = searchActive() ? SEARCH_BAR_EXTRA_HEIGHT + 4 : 6;
+	let y = 8;
 	for (let i = 0; i < resolvedIdx && i < items.length; i += 1) {
-		y += hasImageThumbnail(items[i]) ? 44 : 30;
+		y += hasImageThumbnail(items[i]) ? CLIP_IMAGE_ROW_HEIGHT : CLIP_ROW_HEIGHT;
 	}
 	const rowH =
-		items[resolvedIdx] && hasImageThumbnail(items[resolvedIdx]) ? 44 : 30;
+		items[resolvedIdx] && hasImageThumbnail(items[resolvedIdx])
+			? CLIP_IMAGE_ROW_HEIGHT
+			: CLIP_ROW_HEIGHT;
 	return y + rowH / 2;
 });
 
@@ -454,7 +517,10 @@ function clearSearchTimer() {
 
 export async function fetchPickerPage(
 	select: "first" | "last" | "clamp" = "clamp",
-	options?: { animateMutation?: boolean },
+	options?: {
+		animateMutation?: boolean;
+		transition?: ListTransitionDirection;
+	},
 ): Promise<void> {
 	const seq = ++requestSeq;
 	const currentPage = pageIndex();
@@ -478,8 +544,13 @@ export async function fetchPickerPage(
 			return;
 		}
 		batch(() => {
+			rowBoundsMap.clear();
 			if (options?.animateMutation) {
 				listMutationVersion.update((v) => v + 1);
+			}
+			if (options?.transition && options.transition !== "none") {
+				listTransitionDirection.set(options.transition);
+				listTransitionVersion.update((v) => v + 1);
 			}
 			clipItems.set(result.items);
 			totalClips.set(result.total);
@@ -503,11 +574,15 @@ export async function fetchPickerPage(
 	}
 }
 
-export function setSearchInput(value: string): void {
+export function setSearchInput(value: string, cursor?: number): void {
 	clearSearchTimer();
 	cancelHoverPreview();
+	const charLen = Array.from(value).length;
+	const nextCursor =
+		cursor === undefined ? charLen : Math.max(0, Math.min(charLen, cursor));
 	batch(() => {
 		searchQuery.set(value);
+		searchCursor.set(nextCursor);
 		if (value.length > 0) {
 			searchActive.set(true);
 		}
@@ -525,20 +600,65 @@ export function setSearchInput(value: string): void {
 	}, SEARCH_DEBOUNCE_MS);
 }
 
+export function insertSearchText(text: string): void {
+	if (text.length === 0) {
+		return;
+	}
+	const chars = Array.from(searchQuery());
+	const pos = Math.max(0, Math.min(chars.length, searchCursor()));
+	const inserted = Array.from(text);
+	chars.splice(pos, 0, ...inserted);
+	setSearchInput(chars.join(""), pos + inserted.length);
+}
+
+export function backspaceSearch(): void {
+	if (!searchActive()) {
+		return;
+	}
+	const chars = Array.from(searchQuery());
+	const pos = Math.max(0, Math.min(chars.length, searchCursor()));
+	if (pos === 0) {
+		return;
+	}
+	chars.splice(pos - 1, 1);
+	setSearchInput(chars.join(""), pos - 1);
+}
+
+export function deleteSearchForward(): void {
+	if (!searchActive()) {
+		return;
+	}
+	const chars = Array.from(searchQuery());
+	const pos = Math.max(0, Math.min(chars.length, searchCursor()));
+	if (pos >= chars.length) {
+		return;
+	}
+	chars.splice(pos, 1);
+	setSearchInput(chars.join(""), pos);
+}
+
+export function moveSearchCursor(delta: -1 | 1): void {
+	const len = Array.from(searchQuery()).length;
+	const next = Math.max(0, Math.min(len, searchCursor() + delta));
+	searchCursor.set(next);
+}
+
+export function setSearchCursorTo(pos: number): void {
+	const len = Array.from(searchQuery()).length;
+	searchCursor.set(Math.max(0, Math.min(len, pos)));
+}
+
 export function openSearch(initialText?: string): void {
 	cancelHoverPreview();
+	const wasActive = searchActive();
 	searchActive.set(true);
 	setActivePreview(null);
 	if (initialText !== undefined && initialText.length > 0) {
-		setSearchInput(initialText);
-	}
-	if (isAvailable && platform.os === "windows") {
-		Window.get("picker")?.focus();
-		setTimeout(() => {
-			if (pickerVisible() && isSearchMode()) {
-				Window.get("picker")?.focus();
-			}
-		}, 0);
+		if (wasActive) {
+			insertSearchText(initialText);
+		} else {
+			setSearchInput(initialText);
+		}
 	}
 }
 
@@ -551,6 +671,7 @@ export function clearSearch(): void {
 	cancelHoverPreview();
 	batch(() => {
 		searchQuery.set("");
+		searchCursor.set(0);
 		searchActive.set(false);
 		searchInputFocused.set(false);
 		setActivePreview(null);
@@ -568,17 +689,16 @@ export function selectCategory(category: PickerCategory): void {
 		(cat) => cat.id === activeCategory(),
 	);
 	const nextIdx = PICKER_CATEGORIES.findIndex((cat) => cat.id === category);
+	const transition: ListTransitionDirection =
+		nextIdx >= prevIdx ? "cat-right" : "cat-left";
 	clearSearchTimer();
 	cancelHoverPreview();
 	batch(() => {
-		listTransitionDirection.set(nextIdx >= prevIdx ? "cat-right" : "cat-left");
-		listTransitionVersion.update((v) => v + 1);
 		activeCategory.set(category);
 		setActivePreview(null);
 		pageIndex.set(0);
-		selectedIndex.set(0);
 	});
-	void fetchPickerPage("first");
+	void fetchPickerPage("first", { transition });
 }
 
 export function shiftCategory(delta: -1 | 1): void {
@@ -615,17 +735,15 @@ export function goToPage(
 	if (clamped === pageIndex()) {
 		return;
 	}
-	const direction = clamped > pageIndex() ? "next" : "prev";
+	const direction: ListTransitionDirection =
+		clamped > pageIndex() ? "next" : "prev";
 	clearSearchTimer();
 	cancelHoverPreview();
 	batch(() => {
-		listTransitionDirection.set(direction);
-		listTransitionVersion.update((v) => v + 1);
 		pageIndex.set(clamped);
 		setActivePreview(null);
-		selectedIndex.set(0);
 	});
-	void fetchPickerPage(select);
+	void fetchPickerPage(select, { transition: direction });
 }
 
 export function nextPage(): void {
@@ -676,13 +794,58 @@ export function closePreview(): void {
 	setActivePreview(null);
 }
 
+function clearPickerHoverLeaveTimer(): void {
+	if (pickerHoverLeaveTimer !== null) {
+		clearTimeout(pickerHoverLeaveTimer);
+		pickerHoverLeaveTimer = null;
+	}
+}
+
+function clearPickerFooterShrinkTimer(): void {
+	if (pickerFooterShrinkTimer !== null) {
+		clearTimeout(pickerFooterShrinkTimer);
+		pickerFooterShrinkTimer = null;
+	}
+}
+
+export function setPickerHovered(hovered: boolean): void {
+	clearPickerHoverLeaveTimer();
+	if (hovered) {
+		clearPickerFooterShrinkTimer();
+		batch(() => {
+			pickerFooterClosing.set(false);
+			pickerHovered.set(true);
+		});
+		return;
+	}
+	pickerHoverLeaveTimer = setTimeout(() => {
+		pickerHoverLeaveTimer = null;
+		if (!pickerHovered()) {
+			return;
+		}
+		clearPickerFooterShrinkTimer();
+		batch(() => {
+			pickerFooterClosing.set(true);
+			pickerHovered.set(false);
+		});
+		pickerFooterShrinkTimer = setTimeout(() => {
+			pickerFooterShrinkTimer = null;
+			pickerFooterClosing.set(false);
+		}, FOOTER_COLLAPSE_SETTLE_MS);
+	}, HOVER_LEAVE_DELAY_MS);
+}
+
 export function hidePicker(): void {
 	clearSearchTimer();
 	cancelHoverPreview();
-	lastAppliedPickerHeight = null;
+	clearPickerHoverLeaveTimer();
+	clearPickerFooterShrinkTimer();
+	lastAppliedPickerBounds = null;
 	previewWindowShown = false;
 	batch(() => {
 		pickerVisible.set(false);
+		pickerHovered.set(false);
+		pickerFooterClosing.set(false);
 		searchInputFocused.set(false);
 		setActivePreview(null);
 	});
@@ -701,49 +864,30 @@ export function syncPickerWindowSize(): void {
 	if (!isAvailable || !pickerVisible()) {
 		return;
 	}
-	const size = pickerSize();
-	if (size.height === lastAppliedPickerHeight) {
+	const bounds = pickerBounds();
+	const last = lastAppliedPickerBounds;
+	if (
+		last &&
+		Math.abs(last.origin.x - bounds.origin.x) < 0.5 &&
+		Math.abs(last.origin.y - bounds.origin.y) < 0.5 &&
+		Math.abs(last.size.width - bounds.size.width) < 0.5 &&
+		Math.abs(last.size.height - bounds.size.height) < 0.5
+	) {
 		return;
 	}
 	const win = Window.get("picker");
 	if (!win) {
 		return;
 	}
-	lastAppliedPickerHeight = size.height;
-	if (lastPickerOrigin) {
-		const display = findDisplayForPoint(lastPickerOrigin, displays());
-		if (display) {
-			const { origin: visOrigin, size: visSize } = display.visibleBounds;
-			const maxHeight = Math.max(PICKER_SIZE.height, visSize.height - 16);
-			const clampedHeight = Math.min(size.height, maxHeight);
-			const maxY = visOrigin.y + visSize.height - clampedHeight;
-			const nextY = Math.max(visOrigin.y, Math.min(lastPickerOrigin.y, maxY));
-			const nextOrigin =
-				nextY !== lastPickerOrigin.y
-					? { x: lastPickerOrigin.x, y: nextY }
-					: lastPickerOrigin;
-			const originChanged = nextY !== lastPickerOrigin.y;
-			lastPickerOrigin = nextOrigin;
-			const nextSize = { width: size.width, height: clampedHeight };
-			pickerBounds.set({ origin: nextOrigin, size: nextSize });
-			if (originChanged) {
-				win.setBounds({ origin: { y: nextY }, size: nextSize });
-			} else {
-				win.setBounds({ size: nextSize });
-			}
-			return;
-		}
-	}
-	pickerBounds.set({
-		origin: lastPickerOrigin ?? pickerBounds().origin,
-		size,
-	});
-	win.setBounds({ size });
+	lastAppliedPickerBounds = bounds;
+	win.setBounds({ origin: bounds.origin, size: bounds.size });
 }
 
 export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 	clearSearchTimer();
 	cancelHoverPreview();
+	clearPickerHoverLeaveTimer();
+	clearPickerFooterShrinkTimer();
 	try {
 		setStoreCleanupDeferred(true);
 	} catch {
@@ -752,8 +896,11 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 
 	batch(() => {
 		searchQuery.set("");
+		searchCursor.set(0);
 		searchActive.set(false);
 		searchInputFocused.set(false);
+		pickerHovered.set(false);
+		pickerFooterClosing.set(false);
 		listTransitionDirection.set("none");
 		setActivePreview(null);
 		pageIndex.set(0);
@@ -799,9 +946,8 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 		});
 	}
 
-	lastPickerOrigin = origin;
-	lastAppliedPickerHeight = size.height;
-	pickerBounds.set({ origin, size });
+	pickerOrigin.set(origin);
+	lastAppliedPickerBounds = { origin, size };
 	batch(() => {
 		pickerShowVersion.update((v) => v + 1);
 		pickerVisible.set(true);
@@ -849,13 +995,6 @@ export async function pasteClip(
 	}
 	const plain = Boolean(opts?.plain);
 	lastPickerAction.set({ type: "paste", id: item.id, plain });
-	if (platform.os === "windows") {
-		try {
-			nativeRestoreTargetFocus();
-		} catch {
-			// Ignore focus restore failures when native Paste module is unavailable.
-		}
-	}
 	hidePicker();
 	try {
 		const outcome = await nativePasteClip(item.id, {
@@ -947,8 +1086,11 @@ export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
 		return;
 	}
 	if (event.kind === "printable") {
-		pendingWindowsSearchReplay = true;
-		openSearch();
+		if (searchActive()) {
+			insertSearchText(event.key);
+		} else {
+			openSearch(event.key);
+		}
 		return;
 	}
 
@@ -969,8 +1111,18 @@ export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
 			}
 			return;
 		}
+		if (!event.shift && lower === "f") {
+			openSearch();
+			return;
+		}
+		if (!event.shift && key === "Backspace") {
+			if (searchActive() && searchQuery().length > 0) {
+				setSearchInput("", 0);
+			}
+			return;
+		}
 		if (!event.shift && key.length === 1 && key >= "0" && key <= "9") {
-			const item = clipItems()[Number(key)];
+			const item = clipItems()[digitToRowIndex(Number(key))];
 			if (item) {
 				void pasteClip(item, { plain: false });
 			}
@@ -981,7 +1133,7 @@ export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
 
 	if (event.alt && !event.ctrl) {
 		if (key.length === 1 && key >= "0" && key <= "9") {
-			selectIndex(Number(key));
+			selectIndex(digitToRowIndex(Number(key)));
 		}
 		return;
 	}
@@ -994,13 +1146,32 @@ export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
 			moveSelection(1);
 			break;
 		case "ArrowLeft":
-			if (searchQuery().length === 0) {
+			if (searchActive() && searchQuery().length > 0) {
+				moveSearchCursor(-1);
+			} else {
 				shiftCategory(-1);
 			}
 			break;
 		case "ArrowRight":
-			if (searchQuery().length === 0) {
+			if (searchActive() && searchQuery().length > 0) {
+				moveSearchCursor(1);
+			} else {
 				shiftCategory(1);
+			}
+			break;
+		case "Home":
+			if (searchActive()) {
+				setSearchCursorTo(0);
+			}
+			break;
+		case "End":
+			if (searchActive()) {
+				setSearchCursorTo(Array.from(searchQuery()).length);
+			}
+			break;
+		case "Backspace":
+			if (searchActive()) {
+				backspaceSearch();
 			}
 			break;
 		case "Tab":
@@ -1027,22 +1198,31 @@ export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
 			}
 			break;
 		case " ":
-			if (searchQuery().length === 0) {
+			if (searchActive() && searchQuery().length > 0) {
+				insertSearchText(" ");
+			} else if (searchQuery().length === 0) {
 				togglePreview();
 			}
 			break;
-		case "Delete": {
-			const item = selectedClip();
-			if (item) {
-				void deleteClip(item);
+		case "Delete":
+			if (searchActive()) {
+				deleteSearchForward();
+			} else {
+				const item = selectedClip();
+				if (item) {
+					void deleteClip(item);
+				}
 			}
 			break;
-		}
 		default:
 			if (!event.shift && key.length === 1 && key >= "0" && key <= "9") {
-				const item = clipItems()[Number(key)];
-				if (item) {
-					void pasteClip(item, { plain: false });
+				if (searchActive()) {
+					insertSearchText(key);
+				} else {
+					const item = clipItems()[digitToRowIndex(Number(key))];
+					if (item) {
+						void pasteClip(item, { plain: false });
+					}
 				}
 			}
 			break;
@@ -1054,7 +1234,6 @@ export function syncWindowsPickerHooks(os: string = platform.os): void {
 		return;
 	}
 	const visible = pickerVisible();
-	const searching = isSearchMode();
 	const menuOpen = contextMenuOpen();
 
 	if (visible) {
@@ -1079,10 +1258,9 @@ export function syncWindowsPickerHooks(os: string = platform.os): void {
 		}
 	}
 
-	const shouldCaptureBrowse = visible && !searching && !menuOpen;
-	if (shouldCaptureBrowse) {
-		if (!browseKeysCaptured || pendingWindowsSearchReplay) {
-			pendingWindowsSearchReplay = false;
+	const shouldCaptureKeys = visible && !menuOpen;
+	if (shouldCaptureKeys) {
+		if (!browseKeysCaptured) {
 			try {
 				captureBrowseKeys(handleCapturedBrowseKey);
 				browseKeysCaptured = true;
@@ -1091,31 +1269,6 @@ export function syncWindowsPickerHooks(os: string = platform.os): void {
 			}
 		}
 	} else if (browseKeysCaptured) {
-		// Keep the Rust pending_replay buffer alive during browse->search transition
-		// until flushPendingWindowsSearchKeys() replays the queued scan codes.
-		if (!(visible && searching && pendingWindowsSearchReplay)) {
-			pendingWindowsSearchReplay = false;
-			browseKeysCaptured = false;
-			try {
-				captureBrowseKeys(null);
-			} catch {
-				// Ignore hook teardown errors.
-			}
-		}
-	}
-}
-
-export function flushPendingWindowsSearchKeys(os: string = platform.os): void {
-	if (os !== "windows" || !pendingWindowsSearchReplay) {
-		return;
-	}
-	pendingWindowsSearchReplay = false;
-	try {
-		replayPendingSearchKeys();
-	} catch {
-		// Ignore replay errors when native hook module is unavailable.
-	}
-	if (browseKeysCaptured) {
 		browseKeysCaptured = false;
 		try {
 			captureBrowseKeys(null);
@@ -1126,7 +1279,6 @@ export function flushPendingWindowsSearchKeys(os: string = platform.os): void {
 }
 
 export function teardownWindowsPickerHooks(): void {
-	pendingWindowsSearchReplay = false;
 	if (browseKeysCaptured) {
 		browseKeysCaptured = false;
 		try {
@@ -1218,16 +1370,21 @@ export function bindPickerKeymap(): void {
 				void pasteClip(item, { plain: true });
 			}
 		},
+		"mod+f": () => {
+			if (!pickerVisible()) return;
+			openSearch();
+		},
 	};
 
 	for (let digit = 0; digit <= 9; digit += 1) {
+		const rowIdx = digitToRowIndex(digit);
 		alwaysBindings[`alt+${digit}`] = () => {
 			if (!pickerVisible()) return;
-			selectIndex(digit);
+			selectIndex(rowIdx);
 		};
 		alwaysBindings[`mod+${digit}`] = () => {
 			if (!pickerVisible()) return;
-			const item = clipItems()[digit];
+			const item = clipItems()[rowIdx];
 			if (item) {
 				void pasteClip(item, { plain: false });
 			}
@@ -1301,10 +1458,18 @@ export function bindPickerKeymap(): void {
 		},
 	};
 
+	if (platform.os === "macos") {
+		browseBindings["ctrl+f"] = () => {
+			if (!pickerVisible()) return;
+			openSearch();
+		};
+	}
+
 	for (let digit = 0; digit <= 9; digit += 1) {
+		const rowIdx = digitToRowIndex(digit);
 		browseBindings[String(digit)] = () => {
 			if (!pickerVisible() || searchActive()) return;
-			const item = clipItems()[digit];
+			const item = clipItems()[rowIdx];
 			if (item) {
 				void pasteClip(item, { plain: false });
 			}

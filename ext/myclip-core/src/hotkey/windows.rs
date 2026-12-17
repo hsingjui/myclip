@@ -3,9 +3,8 @@
 //! - Intercepts system-reserved shortcuts like `Win+V`, swallowing `V` and injecting a
 //!   `VK 0xFF` key-up with [`WIN_MASK_EXTRA_INFO`] so releasing Win does not open the
 //!   Start Menu (Stage 0 V3).
-//! - Captures browse-mode navigation keys and queues the first printable character
-//!   (plus any rapid follow-up keys during focus activation) for scan-code-preserving
-//!   `wScan` replay so Microsoft Pinyin Chinese IME works seamlessly.
+//! - Captures picker navigation and search keystrokes while the picker stays non-activating
+//!   (`WS_EX_NOACTIVATE`), forwarding printable characters and editing keys directly to TS.
 //! - Detects mouse presses outside MyClip's windows while the picker is non-activating.
 
 use std::{
@@ -15,46 +14,45 @@ use std::{
         mpsc,
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
 };
 
 use tokio::sync::broadcast;
 use windows::Win32::{
     Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint},
-    System::{
-        LibraryLoader::GetModuleHandleW,
-        Threading::{AttachThreadInput, GetCurrentThreadId},
-    },
+    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::{
-        HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI},
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-            KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_CAPITAL,
-            VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT,
-            VK_LWIN, VK_MENU, VK_NUMLOCK, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT,
-            VK_RWIN, VK_SCROLL, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+            GetAsyncKeyState, GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+            KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_ADD,
+            VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DECIMAL, VK_DELETE, VK_DIVIDE, VK_DOWN, VK_END,
+            VK_ESCAPE, VK_F4, VK_HOME, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+            VK_MULTIPLY, VK_NUMLOCK, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT,
+            VK_RWIN, VK_SCROLL, VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_TAB, VK_UP,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, DispatchMessageW, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor,
-            GetForegroundWindow, GetMessageW, GetWindowLongW, GetWindowRect,
-            GetWindowThreadProcessId, HHOOK, IsIconic, IsWindowVisible, KBDLLHOOKSTRUCT, MSG,
-            MSLLHOOKSTRUCT, PostThreadMessageW, SetForegroundWindow, SetWindowsHookExW,
-            TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
-            WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
-            WM_SYSKEYUP, WM_XBUTTONDOWN, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WindowFromPoint,
+            CallNextHookEx, DispatchMessageW, GA_ROOT, GWL_EXSTYLE, GetAncestor,
+            GetForegroundWindow, GetMessageW, GetWindowLongW, GetWindowRect, GetWindowTextW,
+            GetWindowThreadProcessId, HHOOK, HWND_TOP, HWND_TOPMOST, IsIconic, IsWindowVisible,
+            KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, SetWindowsHookExW, TranslateMessage,
+            UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+            WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WindowFromPoint,
         },
     },
 };
-use windows::core::BOOL;
 
 use crate::{
     paste::windows::MYCLIP_SYNTHETIC_EXTRA_INFO,
-    platform::{physical_point_to_logical, windows_target::ensure_dpi_awareness},
+    platform::{
+        physical_point_to_logical,
+        windows_target::{dpi_for_point, ensure_dpi_awareness, enum_windows},
+    },
 };
 
 use super::{
-    CapturedKeyEvent, CapturedKeyKind, OutsidePressEvent, ParsedShortcut, SystemShortcutEvent,
+    CapturedKeyEvent, CapturedKeyKind, OutsidePressEvent, ParsedShortcut, RecordedKeyEvent,
+    SystemShortcutEvent,
 };
 
 /// Unassigned virtual key injected as key-up when swallowing `Win+V` so Windows does not
@@ -67,18 +65,6 @@ pub const WIN_MASK_EXTRA_INFO: usize = 0x4D59_4D4B; // "MYMK"
 
 const CHANNEL_CAPACITY: usize = 64;
 
-/// A printable key queued during the browse-to-search focus transition, retaining both
-/// its virtual key and hardware scan code (`wScan`) for IME-safe replay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PendingReplayKey {
-    /// Win32 virtual key code.
-    pub vk: u16,
-    /// Hardware scan code (`KBDLLHOOKSTRUCT.scanCode`).
-    pub scan: u16,
-    /// Whether Shift was held when the key was pressed.
-    pub shift: bool,
-}
-
 /// Active modifier state snapshot used by the hook classifier.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ModifierState {
@@ -90,19 +76,21 @@ pub struct ModifierState {
     pub shift: bool,
     /// Alt (`LAlt` or `RAlt`) is down.
     pub alt: bool,
+    /// Caps Lock toggle is active.
+    pub caps_lock: bool,
 }
 
-/// Classification outcome for a keydown event while browse-mode key capture is active.
+/// Classification outcome for a keydown event while picker key capture is active.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowseKeyAction {
     /// Ignore and forward to the OS / foreground application.
     PassThrough,
     /// Swallow and emit a navigation/action key event.
     Navigation {
-        /// Logical key name (`"ArrowDown"`, `"Enter"`, `"0"`, `"c"`, ...).
+        /// Logical key name (`"ArrowDown"`, `"Enter"`, `"0"`, `"Backspace"`, `"c"`, ...).
         key: String,
     },
-    /// Swallow, queue for scan-code-preserving replay, and transition to search mode.
+    /// Swallow and emit a printable character for search input.
     Printable {
         /// Logical key label (e.g. `"h"`, `";"`).
         key: String,
@@ -113,11 +101,11 @@ struct HookState {
     shortcut: Mutex<Option<(String, ParsedShortcut)>>,
     swallowed_shortcut_vk: AtomicU32,
     capture_keys_enabled: AtomicBool,
-    transitioning_to_search: AtomicBool,
+    recording_shortcut_enabled: AtomicBool,
     outside_press_enabled: AtomicBool,
-    pending_replay: Mutex<Vec<PendingReplayKey>>,
     shortcut_tx: broadcast::Sender<SystemShortcutEvent>,
     key_tx: broadcast::Sender<CapturedKeyEvent>,
+    record_tx: broadcast::Sender<RecordedKeyEvent>,
     outside_tx: broadcast::Sender<OutsidePressEvent>,
     thread_guard: Mutex<Option<HookThread>>,
 }
@@ -133,16 +121,17 @@ fn state() -> &'static HookState {
     HOOK_STATE.get_or_init(|| {
         let (shortcut_tx, _) = broadcast::channel(CHANNEL_CAPACITY);
         let (key_tx, _) = broadcast::channel(CHANNEL_CAPACITY);
+        let (record_tx, _) = broadcast::channel(CHANNEL_CAPACITY);
         let (outside_tx, _) = broadcast::channel(CHANNEL_CAPACITY);
         HookState {
             shortcut: Mutex::new(None),
             swallowed_shortcut_vk: AtomicU32::new(0),
             capture_keys_enabled: AtomicBool::new(false),
-            transitioning_to_search: AtomicBool::new(false),
+            recording_shortcut_enabled: AtomicBool::new(false),
             outside_press_enabled: AtomicBool::new(false),
-            pending_replay: Mutex::new(Vec::new()),
             shortcut_tx,
             key_tx,
+            record_tx,
             outside_tx,
             thread_guard: Mutex::new(None),
         }
@@ -190,29 +179,41 @@ pub fn set_system_shortcut(
     let st = state();
     let is_some = shortcut.is_some();
     *st.shortcut.lock().unwrap() = shortcut;
-    st.swallowed_shortcut_vk.store(0, Ordering::SeqCst);
     if is_some {
         ensure_hook_thread()?;
     } else {
+        st.swallowed_shortcut_vk.store(0, Ordering::SeqCst);
         maybe_shutdown_hooks_if_idle();
     }
     Ok(st.shortcut_tx.subscribe())
 }
 
-/// Enables or disables browse-mode key capture on Windows.
+/// Enables or disables low-level shortcut recording on Windows.
+pub fn set_shortcut_recording_enabled(
+    enabled: bool,
+) -> Result<broadcast::Receiver<RecordedKeyEvent>, String> {
+    let st = state();
+    if enabled {
+        ensure_hook_thread()?;
+    }
+    st.recording_shortcut_enabled
+        .store(enabled, Ordering::SeqCst);
+    if !enabled {
+        maybe_shutdown_hooks_if_idle();
+    }
+    Ok(st.record_tx.subscribe())
+}
+
+/// Enables or disables non-activating picker key capture on Windows.
 pub fn set_key_capture_enabled(
     enabled: bool,
 ) -> Result<broadcast::Receiver<CapturedKeyEvent>, String> {
     let st = state();
     if enabled {
-        st.transitioning_to_search.store(false, Ordering::SeqCst);
-        st.pending_replay.lock().unwrap().clear();
         ensure_hook_thread()?;
     }
     st.capture_keys_enabled.store(enabled, Ordering::SeqCst);
     if !enabled {
-        st.transitioning_to_search.store(false, Ordering::SeqCst);
-        st.pending_replay.lock().unwrap().clear();
         maybe_shutdown_hooks_if_idle();
     }
     Ok(st.key_tx.subscribe())
@@ -233,50 +234,11 @@ pub fn set_outside_press_enabled(
     Ok(st.outside_tx.subscribe())
 }
 
-/// Drains queued printable keys captured during the browse-to-search transition, disables
-/// browse-mode key capture, waits briefly for our window to hold focus, and replays every
-/// queued key with its original hardware scan code (`wScan`) so Chinese IME works properly.
-pub fn replay_pending_keys() -> Result<(), String> {
-    let st = state();
-    // Wait briefly for our own window to become foreground after TS calls `focus()`.
-    let mut own_fg = wait_for_own_foreground(Duration::from_millis(80));
-    if !own_fg {
-        // Windows foreground lock can block a background process's plain `SetForegroundWindow`
-        // when transitioning from a non-activating popup (`WS_EX_NOACTIVATE`) to search mode.
-        // Attach to the current foreground thread to grant activation to our focusable window.
-        activate_own_focusable_window();
-        own_fg = wait_for_own_foreground(Duration::from_millis(120));
-    }
-    // Give the focused <Input> and IME context a short settling window (Stage 0 V3).
-    if own_fg {
-        thread::sleep(Duration::from_millis(20));
-    }
-
-    let queued: Vec<PendingReplayKey> = {
-        let mut buf = st.pending_replay.lock().unwrap();
-        std::mem::take(&mut *buf)
-    };
-    st.capture_keys_enabled.store(false, Ordering::SeqCst);
-    st.transitioning_to_search.store(false, Ordering::SeqCst);
-
-    if own_fg {
-        for key in queued {
-            send_replayed_key(key)?;
-        }
-    }
-    maybe_shutdown_hooks_if_idle();
-    Ok(())
-}
-
-/// Returns a snapshot of currently queued replay keys (useful for diagnostics/tests).
-pub fn pending_replay_snapshot() -> Vec<PendingReplayKey> {
-    state().pending_replay.lock().unwrap().clone()
-}
-
 fn maybe_shutdown_hooks_if_idle() {
     let st = state();
     let idle = st.shortcut.lock().unwrap().is_none()
         && !st.capture_keys_enabled.load(Ordering::SeqCst)
+        && !st.recording_shortcut_enabled.load(Ordering::SeqCst)
         && !st.outside_press_enabled.load(Ordering::SeqCst);
     if idle {
         shutdown_hooks();
@@ -288,9 +250,8 @@ pub fn shutdown_hooks() {
     let st = state();
     *st.shortcut.lock().unwrap() = None;
     st.capture_keys_enabled.store(false, Ordering::SeqCst);
-    st.transitioning_to_search.store(false, Ordering::SeqCst);
+    st.recording_shortcut_enabled.store(false, Ordering::SeqCst);
     st.outside_press_enabled.store(false, Ordering::SeqCst);
-    st.pending_replay.lock().unwrap().clear();
 
     let hook_thread = st.thread_guard.lock().unwrap().take();
     if let Some(mut ht) = hook_thread {
@@ -325,6 +286,20 @@ pub fn classify_browse_key(vk_code: u32, mods: ModifierState) -> BrowseKeyAction
     if mods.ctrl && !mods.alt && !mods.shift && vk_code == u32::from(b'P') {
         return BrowseKeyAction::Navigation {
             key: "p".to_owned(),
+        };
+    }
+
+    // Ctrl+F -> open search.
+    if mods.ctrl && !mods.alt && !mods.shift && vk_code == u32::from(b'F') {
+        return BrowseKeyAction::Navigation {
+            key: "f".to_owned(),
+        };
+    }
+
+    // Ctrl+Backspace -> clear search input.
+    if mods.ctrl && !mods.alt && !mods.shift && vk_code == u32::from(VK_BACK.0) {
+        return BrowseKeyAction::Navigation {
+            key: "Backspace".to_owned(),
         };
     }
 
@@ -372,6 +347,15 @@ pub fn classify_browse_key(vk_code: u32, mods: ModifierState) -> BrowseKeyAction
         x if x == u32::from(VK_SPACE.0) => BrowseKeyAction::Navigation {
             key: " ".to_owned(),
         },
+        x if x == u32::from(VK_BACK.0) => BrowseKeyAction::Navigation {
+            key: "Backspace".to_owned(),
+        },
+        x if x == u32::from(VK_HOME.0) && !mods.shift => BrowseKeyAction::Navigation {
+            key: "Home".to_owned(),
+        },
+        x if x == u32::from(VK_END.0) && !mods.shift => BrowseKeyAction::Navigation {
+            key: "End".to_owned(),
+        },
         x if x == u32::from(VK_DELETE.0) && !mods.shift => BrowseKeyAction::Navigation {
             key: "Delete".to_owned(),
         },
@@ -381,25 +365,12 @@ pub fn classify_browse_key(vk_code: u32, mods: ModifierState) -> BrowseKeyAction
             {
                 return BrowseKeyAction::Navigation { key: digit };
             }
-            if let Some(label) = printable_key_label(vk_code, mods.shift) {
+            if let Some(label) = printable_key_label(vk_code, mods.shift, mods.caps_lock) {
                 return BrowseKeyAction::Printable { key: label };
             }
             BrowseKeyAction::PassThrough
         }
     }
-}
-
-/// Returns `true` if a keydown arriving during the ~30–50 ms browse-to-search focus transition
-/// should be queued for scan-code-preserving replay instead of leaking into the old foreground app.
-/// Includes printable keys, `Space`, and unchorded digits `0..9` (common Chinese IME candidate
-/// selection keys right after pinyin letters).
-pub fn should_queue_during_search_transition(vk_code: u32, mods: ModifierState) -> bool {
-    if is_modifier_or_lock_vk(vk_code) || mods.win || mods.ctrl || mods.alt {
-        return false;
-    }
-    vk_code == u32::from(VK_SPACE.0)
-        || digit_key_label(vk_code).is_some()
-        || printable_key_label(vk_code, mods.shift).is_some()
 }
 
 /// Checks whether a shortcut definition matches the incoming keydown virtual key and modifiers.
@@ -439,7 +410,7 @@ fn digit_key_label(vk: u32) -> Option<String> {
     }
 }
 
-fn printable_key_label(vk: u32, shift: bool) -> Option<String> {
+fn printable_key_label(vk: u32, shift: bool, caps_lock: bool) -> Option<String> {
     match vk {
         0x30..=0x39 if shift => {
             let sym = match vk {
@@ -458,13 +429,19 @@ fn printable_key_label(vk: u32, shift: bool) -> Option<String> {
             Some(sym.to_owned())
         }
         0x41..=0x5A => {
-            let ch = if shift {
+            let uppercase = shift ^ caps_lock;
+            let ch = if uppercase {
                 char::from(vk as u8)
             } else {
                 char::from(vk as u8 + 32)
             };
             Some(ch.to_string())
         }
+        x if x == u32::from(VK_ADD.0) => Some("+".to_owned()),
+        x if x == u32::from(VK_SUBTRACT.0) => Some("-".to_owned()),
+        x if x == u32::from(VK_MULTIPLY.0) => Some("*".to_owned()),
+        x if x == u32::from(VK_DIVIDE.0) => Some("/".to_owned()),
+        x if x == u32::from(VK_DECIMAL.0) => Some(".".to_owned()),
         0xBA => Some(if shift { ":" } else { ";" }.to_owned()),
         0xBB => Some(if shift { "+" } else { "=" }.to_owned()),
         0xBC => Some(if shift { "<" } else { "," }.to_owned()),
@@ -480,14 +457,56 @@ fn printable_key_label(vk: u32, shift: bool) -> Option<String> {
     }
 }
 
+fn is_foreground_own_process() -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+    pid == std::process::id()
+}
+
+fn recordable_vk_to_key(vk: u32) -> Option<String> {
+    match vk {
+        x if x == u32::from(VK_ESCAPE.0) => Some("Escape".to_owned()),
+        x if x == u32::from(VK_SPACE.0) => Some("space".to_owned()),
+        x if x == u32::from(VK_RETURN.0) => Some("enter".to_owned()),
+        x if x == u32::from(VK_TAB.0) => Some("tab".to_owned()),
+        x if x == u32::from(VK_BACK.0) => Some("backspace".to_owned()),
+        x if x == u32::from(VK_DELETE.0) => Some("delete".to_owned()),
+        x if x == u32::from(VK_UP.0) => Some("up".to_owned()),
+        x if x == u32::from(VK_DOWN.0) => Some("down".to_owned()),
+        x if x == u32::from(VK_LEFT.0) => Some("left".to_owned()),
+        x if x == u32::from(VK_RIGHT.0) => Some("right".to_owned()),
+        0x30..=0x39 => Some(char::from(vk as u8).to_string()),
+        0x41..=0x5A => Some(char::from(vk as u8 + 32).to_string()),
+        0x70..=0x87 => Some(format!("f{}", vk - 0x70 + 1)),
+        0xBA => Some(";".to_owned()),
+        0xBB => Some("=".to_owned()),
+        0xBC => Some(",".to_owned()),
+        0xBD => Some("-".to_owned()),
+        0xBE => Some(".".to_owned()),
+        0xBF => Some("/".to_owned()),
+        0xC0 => Some("`".to_owned()),
+        0xDB => Some("[".to_owned()),
+        0xDC => Some("\\".to_owned()),
+        0xDD => Some("]".to_owned()),
+        0xDE => Some("'".to_owned()),
+        _ => None,
+    }
+}
+
 fn current_modifier_state() -> ModifierState {
     let down =
         |vk: VIRTUAL_KEY| (unsafe { GetAsyncKeyState(i32::from(vk.0)) } as u16 & 0x8000) != 0;
+    let caps_lock = (unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) } as u16 & 0x0001) != 0;
     ModifierState {
         win: down(VK_LWIN) || down(VK_RWIN),
         ctrl: down(VK_CONTROL) || down(VK_LCONTROL) || down(VK_RCONTROL),
         shift: down(VK_SHIFT) || down(VK_LSHIFT) || down(VK_RSHIFT),
         alt: down(VK_MENU) || down(VK_LMENU) || down(VK_RMENU),
+        caps_lock,
     }
 }
 
@@ -509,124 +528,63 @@ pub fn inject_win_mask_key_up() {
     let _ = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
 }
 
-/// Replays a single key with both its `wVk` and hardware `wScan` preserved so Windows IME
-/// (e.g. Microsoft Pinyin) composes it identically to a physical keypress.
-pub fn send_replayed_key(key: PendingReplayKey) -> Result<(), String> {
-    let scan = if key.scan != 0 {
-        key.scan
-    } else {
-        (unsafe { MapVirtualKeyW(u32::from(key.vk), MAPVK_VK_TO_VSC) }) as u16
-    };
-    let shift_scan = (unsafe { MapVirtualKeyW(u32::from(VK_SHIFT.0), MAPVK_VK_TO_VSC) }) as u16;
-
-    let mut inputs = Vec::with_capacity(4);
-    if key.shift {
-        inputs.push(replay_input(VK_SHIFT, shift_scan, KEYBD_EVENT_FLAGS(0)));
+pub fn raise_picker() {
+    let picker = find_tool_window("MyClip", true);
+    if picker.is_invalid() {
+        return;
     }
-    inputs.push(replay_input(
-        VIRTUAL_KEY(key.vk),
-        scan,
-        KEYBD_EVENT_FLAGS(0),
-    ));
-    inputs.push(replay_input(VIRTUAL_KEY(key.vk), scan, KEYEVENTF_KEYUP));
-    if key.shift {
-        inputs.push(replay_input(VK_SHIFT, shift_scan, KEYEVENTF_KEYUP));
-    }
-
-    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    if sent as usize != inputs.len() {
-        return Err(format!(
-            "SendInput replayed {sent}/{} key events",
-            inputs.len()
-        ));
-    }
-    Ok(())
-}
-
-fn replay_input(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                wScan: scan,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: MYCLIP_SYNTHETIC_EXTRA_INFO,
-            },
-        },
+    raise_topmost_noactivate(picker);
+    // Keep the preview popup above the picker so its speech-bubble arrow can cross the picker border.
+    let preview = find_tool_window("MyClip Preview", false);
+    if !preview.is_invalid() {
+        raise_topmost_noactivate(preview);
     }
 }
 
-fn wait_for_own_foreground(timeout: Duration) -> bool {
+fn raise_topmost_noactivate(hwnd: HWND) {
+    let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
+    unsafe {
+        if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0 {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
+        // Move ahead of other topmost windows without taking their keyboard focus.
+        let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, flags);
+    }
+}
+
+fn find_tool_window(expected_title: &str, require_visible: bool) -> HWND {
     let own_pid = std::process::id();
-    let deadline = Instant::now() + timeout;
-    loop {
-        let fg = unsafe { GetForegroundWindow() };
-        if !fg.is_invalid() {
-            let mut fg_pid = 0u32;
-            unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
-            if fg_pid == own_pid {
-                return true;
-            }
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return false;
-        }
-        let remaining = deadline.saturating_duration_since(now);
-        thread::sleep(Duration::from_millis(5).min(remaining));
-    }
-}
+    let mut found = HWND::default();
 
-fn activate_own_focusable_window() {
-    struct FindState {
-        own_pid: u32,
-        found: HWND,
-    }
-
-    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let state = unsafe { &mut *(lparam.0 as *mut FindState) };
-        if !unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool() {
-            return BOOL(1);
+    enum_windows(|hwnd| {
+        if require_visible
+            && (!unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool())
+        {
+            return true;
         }
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid != state.own_pid {
-            return BOOL(1);
+        if pid != own_pid {
+            return true;
         }
         let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-        if (ex_style & (WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0)) != 0 {
-            return BOOL(1);
+        if ex_style & WS_EX_TOOLWINDOW.0 == 0 || ex_style & WS_EX_TRANSPARENT.0 != 0 {
+            return true;
         }
-        state.found = hwnd;
-        BOOL(0)
-    }
+        let mut title = [0; 32];
+        let len = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
+        if !title[..len]
+            .iter()
+            .copied()
+            .eq(expected_title.encode_utf16())
+        {
+            return true;
+        }
+        found = hwnd;
+        false
+    });
 
-    let mut find = FindState {
-        own_pid: std::process::id(),
-        found: HWND::default(),
-    };
-    let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM(&mut find as *mut FindState as isize)) };
-    if find.found.is_invalid() {
-        return;
-    }
-
-    let fg = unsafe { GetForegroundWindow() };
-    let fg_tid = if !fg.is_invalid() {
-        unsafe { GetWindowThreadProcessId(fg, None) }
-    } else {
-        0
-    };
-    let target_tid = unsafe { GetWindowThreadProcessId(find.found, None) };
-    let attached = fg_tid != 0
-        && target_tid != 0
-        && fg_tid != target_tid
-        && unsafe { AttachThreadInput(fg_tid, target_tid, true) }.as_bool();
-    let _ = unsafe { SetForegroundWindow(find.found) };
-    if attached {
-        let _ = unsafe { AttachThreadInput(fg_tid, target_tid, false) };
-    }
+    found
 }
 
 fn run_hook_loop(ready_tx: mpsc::SyncSender<Result<u32, String>>) {
@@ -707,6 +665,34 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
 
     let mods = current_modifier_state();
 
+    // 0. Shortcut recording (only while a MyClip window is foreground).
+    if st.recording_shortcut_enabled.load(Ordering::SeqCst) && is_foreground_own_process() {
+        if is_modifier_or_lock_vk(kb.vkCode)
+            || (mods.alt
+                && !mods.ctrl
+                && !mods.win
+                && (kb.vkCode == u32::from(VK_TAB.0) || kb.vkCode == u32::from(VK_F4.0)))
+        {
+            return unsafe { CallNextHookEx(Some(HHOOK::default()), code, wparam, lparam) };
+        }
+        if let Some(key) = recordable_vk_to_key(kb.vkCode) {
+            let prev = st.swallowed_shortcut_vk.swap(kb.vkCode, Ordering::SeqCst);
+            if prev != kb.vkCode {
+                if mods.win {
+                    inject_win_mask_key_up();
+                }
+                let _ = st.record_tx.send(RecordedKeyEvent {
+                    key,
+                    shift: mods.shift,
+                    ctrl: mods.ctrl,
+                    alt: mods.alt,
+                    win: mods.win,
+                });
+            }
+            return LRESULT(1);
+        }
+    }
+
     // 1. Check configured system shortcut (e.g. Win+V).
     if let Ok(guard) = st.shortcut.try_lock()
         && let Some((ref label, parsed)) = *guard
@@ -724,30 +710,13 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
         return LRESULT(1);
     }
 
-    // 2. Browse-mode key capture (when picker is open without focus).
+    // 2. Non-activating picker key capture (navigation + search typing).
     if st.capture_keys_enabled.load(Ordering::SeqCst) {
         let scan_code = if kb.scanCode != 0 {
             kb.scanCode
         } else {
             unsafe { MapVirtualKeyW(kb.vkCode, MAPVK_VK_TO_VSC) }
         };
-
-        // If we are already transitioning into search mode, queue follow-up printable keys,
-        // Space, and digits in arrival order so fast typing / IME selection isn't dropped or
-        // leaked into the old foreground app during the ~30 ms focus switch.
-        if st.transitioning_to_search.load(Ordering::SeqCst) {
-            if should_queue_during_search_transition(kb.vkCode, mods) {
-                if let Ok(mut buf) = st.pending_replay.try_lock() {
-                    buf.push(PendingReplayKey {
-                        vk: kb.vkCode as u16,
-                        scan: scan_code as u16,
-                        shift: mods.shift,
-                    });
-                }
-                return LRESULT(1);
-            }
-            return unsafe { CallNextHookEx(Some(HHOOK::default()), code, wparam, lparam) };
-        }
 
         match classify_browse_key(kb.vkCode, mods) {
             BrowseKeyAction::PassThrough => {}
@@ -764,14 +733,6 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
                 return LRESULT(1);
             }
             BrowseKeyAction::Printable { key } => {
-                st.transitioning_to_search.store(true, Ordering::SeqCst);
-                if let Ok(mut buf) = st.pending_replay.try_lock() {
-                    buf.push(PendingReplayKey {
-                        vk: kb.vkCode as u16,
-                        scan: scan_code as u16,
-                        shift: mods.shift,
-                    });
-                }
                 let _ = st.key_tx.send(CapturedKeyEvent {
                     kind: CapturedKeyKind::Printable,
                     key,
@@ -826,61 +787,33 @@ fn is_point_outside_own_process(pt: POINT) -> bool {
 
     // Also check visible non-click-through window rects belonging to our process:
     // `WindowFromPoint` can miss transparent/layered DirectComposition popup windows.
-    struct HitState {
-        own_pid: u32,
-        pt: POINT,
-        inside: bool,
-    }
-
-    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let state = unsafe { &mut *(lparam.0 as *mut HitState) };
+    let mut inside = false;
+    enum_windows(|hwnd| {
         if !unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool() {
-            return BOOL(1);
+            return true;
         }
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid != state.own_pid {
-            return BOOL(1);
+        if pid != own_pid {
+            return true;
         }
         let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
         if (ex_style & WS_EX_TRANSPARENT.0) != 0 {
-            return BOOL(1);
+            return true;
         }
         let mut rect = RECT::default();
         if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok()
-            && state.pt.x >= rect.left
-            && state.pt.x < rect.right
-            && state.pt.y >= rect.top
-            && state.pt.y < rect.bottom
+            && pt.x >= rect.left
+            && pt.x < rect.right
+            && pt.y >= rect.top
+            && pt.y < rect.bottom
         {
-            state.inside = true;
-            return BOOL(0);
+            inside = true;
+            return false;
         }
-        BOOL(1)
-    }
-
-    let mut hit = HitState {
-        own_pid,
-        pt,
-        inside: false,
-    };
-    let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM(&mut hit as *mut HitState as isize)) };
-    !hit.inside
-}
-
-fn dpi_for_point(pt: POINT) -> u32 {
-    let monitor = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
-    if !monitor.is_invalid() {
-        let mut dpi_x = 0u32;
-        let mut dpi_y = 0u32;
-        if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok()
-            && dpi_x > 0
-        {
-            return dpi_x;
-        }
-    }
-    let sys = unsafe { GetDpiForSystem() };
-    if sys > 0 { sys } else { 96 }
+        true
+    });
+    !inside
 }
 
 #[cfg(test)]
@@ -987,22 +920,57 @@ mod tests {
     }
 
     #[test]
-    fn queues_space_and_digits_during_search_transition() {
+    fn classifies_search_editing_and_caps_lock_keys() {
         let none = ModifierState::default();
-        assert!(should_queue_during_search_transition(
-            u32::from(VK_SPACE.0),
-            none
-        ));
-        assert!(should_queue_during_search_transition(u32::from(b'1'), none));
-        assert!(should_queue_during_search_transition(u32::from(b'A'), none));
-        assert!(!should_queue_during_search_transition(
-            u32::from(VK_ESCAPE.0),
-            none
-        ));
-        assert!(!should_queue_during_search_transition(
-            u32::from(b'V'),
-            ModifierState { ctrl: true, ..none }
-        ));
+        assert_eq!(
+            classify_browse_key(u32::from(VK_BACK.0), none),
+            BrowseKeyAction::Navigation {
+                key: "Backspace".to_owned()
+            }
+        );
+        assert_eq!(
+            classify_browse_key(u32::from(VK_BACK.0), ModifierState { ctrl: true, ..none }),
+            BrowseKeyAction::Navigation {
+                key: "Backspace".to_owned()
+            }
+        );
+        assert_eq!(
+            classify_browse_key(u32::from(VK_HOME.0), none),
+            BrowseKeyAction::Navigation {
+                key: "Home".to_owned()
+            }
+        );
+        assert_eq!(
+            classify_browse_key(u32::from(VK_END.0), none),
+            BrowseKeyAction::Navigation {
+                key: "End".to_owned()
+            }
+        );
+        assert_eq!(
+            classify_browse_key(
+                u32::from(b'H'),
+                ModifierState {
+                    caps_lock: true,
+                    ..none
+                }
+            ),
+            BrowseKeyAction::Printable {
+                key: "H".to_owned()
+            }
+        );
+        assert_eq!(
+            classify_browse_key(
+                u32::from(b'H'),
+                ModifierState {
+                    shift: true,
+                    caps_lock: true,
+                    ..none
+                }
+            ),
+            BrowseKeyAction::Printable {
+                key: "h".to_owned()
+            }
+        );
     }
 
     #[test]

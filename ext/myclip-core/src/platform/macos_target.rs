@@ -14,6 +14,7 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSRunningApplication, NSWorkspace,
 };
+use objc2_core_graphics::{CGDisplayBounds, CGError, CGEvent, CGGetActiveDisplayList};
 use objc2_foundation::{NSBundle, NSDictionary, NSString};
 
 use super::{
@@ -68,18 +69,6 @@ unsafe extern "C" {
         c_str: *const c_char,
         encoding: u32,
     ) -> *const c_void;
-}
-
-#[link(name = "CoreGraphics", kind = "framework")]
-unsafe extern "C" {
-    fn CGEventCreate(source: *const c_void) -> *mut c_void;
-    fn CGEventGetLocation(event: *const c_void) -> CGPoint;
-    fn CGGetActiveDisplayList(
-        max_displays: u32,
-        active_displays: *mut u32,
-        display_count: *mut u32,
-    ) -> i32;
-    fn CGDisplayBounds(display: u32) -> CGRect;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -282,13 +271,10 @@ fn write_app_icon_png(icon: &NSImage, dest_path: &Path) -> bool {
 /// Returns the current mouse cursor location in NSH screen coordinates
 /// (top-left of primary display is `(0, 0)`, `y` grows down, in points).
 fn mouse_cursor_position() -> ScreenPoint {
-    // SAFETY: `CGEventCreate(NULL)` creates a synthetic event stamped with current cursor location.
-    let event = unsafe { CGEventCreate(ptr::null()) };
-    let Some(guard) = CfGuard::new(event.cast_const()) else {
+    let Some(event) = CGEvent::new(None) else {
         return ScreenPoint { x: 0.0, y: 0.0 };
     };
-    // SAFETY: `guard.as_ptr()` is a valid CGEventRef.
-    let loc = unsafe { CGEventGetLocation(guard.as_ptr()) };
+    let loc = CGEvent::location(Some(&event));
     ScreenPoint {
         x: if loc.x.is_finite() { loc.x } else { 0.0 },
         y: if loc.y.is_finite() { loc.y } else { 0.0 },
@@ -301,15 +287,20 @@ pub(crate) fn active_display_bounds() -> Vec<ScreenRect> {
     let mut count: u32 = 0;
     // SAFETY: `ids` has capacity 32 and `count` is a valid out-pointer.
     let status = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
-    if status != 0 || count == 0 {
+    if status != CGError::Success || count == 0 {
         return Vec::new();
     }
     let len = (count as usize).min(ids.len());
     ids[..len]
         .iter()
         .map(|&id| {
-            // SAFETY: `id` is an active CGDirectDisplayID returned by `CGGetActiveDisplayList`.
-            ScreenRect::from(unsafe { CGDisplayBounds(id) })
+            let rect = CGDisplayBounds(id);
+            ScreenRect {
+                x: rect.origin.x,
+                y: rect.origin.y,
+                width: rect.size.width,
+                height: rect.size.height,
+            }
         })
         .collect()
 }

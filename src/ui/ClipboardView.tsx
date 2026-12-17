@@ -1,5 +1,7 @@
 import process from "process";
 import {
+	type AnimatedNode,
+	type AnimatedValue,
 	cleanup,
 	colorScheme,
 	computed,
@@ -7,7 +9,9 @@ import {
 	createMotion,
 	effect,
 	Image,
+	linkedSignal,
 	platform,
+	reduceMotion,
 	signal,
 	Text,
 	token,
@@ -19,16 +23,19 @@ import type { InputRef, Point, ViewRef } from "nsh/types";
 import {
 	activeCategory,
 	bindPickerKeymap,
+	CLIP_IMAGE_ROW_HEIGHT,
+	CLIP_ROW_HEIGHT,
 	cancelHoverPreview,
 	clearSearch,
 	clipItems,
+	clipListHeight,
 	clipRowBoundsVersion,
 	contextMenuOpen,
 	copyClip,
 	deleteClip,
-	flushPendingWindowsSearchKeys,
 	getClipRowBounds,
 	handlePickerKeyDown,
+	hasImageThumbnail,
 	listMutationVersion,
 	listTransitionDirection,
 	listTransitionVersion,
@@ -38,10 +45,15 @@ import {
 	type PickerCategory,
 	pageIndex,
 	pasteClip,
+	pickerFooterExpanded,
+	pickerFooterVisible,
 	pickerShowVersion,
 	pickerVisible,
+	prevPage,
+	rowIndexToDigit,
 	scheduleHoverPreview,
 	searchActive,
+	searchCursor,
 	searchQuery,
 	selectCategory,
 	selectedClip,
@@ -49,6 +61,7 @@ import {
 	selectIndex,
 	setClipListOffsetY,
 	setClipRowBounds,
+	setPickerHovered,
 	setSearchInput,
 	setSearchInputFocused,
 	togglePinClip,
@@ -66,7 +79,13 @@ import type { IconName } from "./Icon";
 import { Reicon } from "./Icon";
 import {
 	animateLayoutEase,
+	DURATION_EXIT,
 	DURATION_MICRO,
+	DURATION_PANEL,
+	DURATION_PRESS,
+	DURATION_REDUCED,
+	EASE_IN,
+	EASE_OUT,
 	EASE_OUT_CSS,
 	easeStyle,
 	playEnter,
@@ -82,70 +101,87 @@ interface ClipMetaInfo {
 
 const CATEGORY_SWATCH: Record<
 	PickerCategory,
-	{ light: string; dark: string; activeLight: string; activeDark: string }
+	{
+		light: string;
+		dark: string;
+		activeLight: string;
+		activeDark: string;
+		circle: boolean;
+	}
 > = {
 	all: {
-		light: "#c4dcff",
-		dark: "#3b6db3",
-		activeLight: "#5c9bff",
-		activeDark: "#5a9eff",
+		light: "#a8caff",
+		dark: "#3d6cb0",
+		activeLight: "#8eb9ff",
+		activeDark: "#5b94eb",
+		circle: true,
 	},
 	pinned: {
-		light: "#ffedb5",
-		dark: "#7a6124",
-		activeLight: "#f5cc56",
-		activeDark: "#d6a438",
+		light: "#f8caa2",
+		dark: "#8f623c",
+		activeLight: "#f4b784",
+		activeDark: "#c4854f",
+		circle: true,
 	},
 	text: {
-		light: "#f9d2dc",
-		dark: "#7d384c",
-		activeLight: "#f09ab2",
-		activeDark: "#c95b7a",
+		light: "#f6c1cf",
+		dark: "#7d3e50",
+		activeLight: "#f0a5b8",
+		activeDark: "#b85d77",
+		circle: false,
 	},
 	image: {
-		light: "#bfecc4",
-		dark: "#2c6640",
-		activeLight: "#6ed488",
-		activeDark: "#45ad68",
+		light: "#b0e5ba",
+		dark: "#2f6842",
+		activeLight: "#90da9e",
+		activeDark: "#4da369",
+		circle: false,
 	},
 	files: {
-		light: "#eeb3f5",
-		dark: "#64377a",
-		activeLight: "#d580e8",
-		activeDark: "#a664cf",
+		light: "#c8c6fb",
+		dark: "#4e4b8c",
+		activeLight: "#b0adf8",
+		activeDark: "#7470c7",
+		circle: false,
 	},
 };
 
 const PICKER_PALETTE = {
 	light: {
-		selectedIndex: "#ffffffcc",
+		surfaceBg: "rgba(255, 255, 255, 0.68)",
+		surfaceBorder: "rgba(0, 0, 0, 0.1)",
+		rowText: "#181818",
+		rowTextSelected: "#ffffff",
+		selectedIndex: "rgba(255, 255, 255, 0.85)",
 		unselectedIndex: "#8e8e93",
-		pillBg: "#e9ecff",
-		pillText: "#686d82",
-		pillSelectedBg: "#e9ecff",
-		pillSelectedText: "#5d6478",
-		fileIconBg: "#f2f3f8",
-		fileIconSelectedBg: "#ffffff2e",
-		fileIconTint: "#4a4f5e",
-		footerPillBg: "#e9ecff",
-		footerPillText: "#5d6478",
-		toolbarIcon: "#1d1d1f",
+		pillBg: "#eaedfb",
+		pillText: "#5f667a",
+		pillSelectedBg: "rgba(255, 255, 255, 0.85)",
+		pillSelectedText: "#505d78",
+		fileIconTint: "#5a5f6d",
+		footerPillBg: "#eaedfb",
+		footerPillIcon: "#5f667a",
+		toolbarIcon: "#2c2c2e",
 		pinDot: "#f59e0b",
+		unselectedTab: "#181818cc",
 	},
 	dark: {
-		selectedIndex: "#ffffffcc",
+		surfaceBg: "rgba(24, 24, 28, 0.68)",
+		surfaceBorder: "rgba(255, 255, 255, 0.14)",
+		rowText: "#f5f5f7",
+		rowTextSelected: "#ffffff",
+		selectedIndex: "rgba(255, 255, 255, 0.85)",
 		unselectedIndex: "#8e8e93",
 		pillBg: "#2c2e3b",
 		pillText: "#a4a8be",
-		pillSelectedBg: "#ffffff2e",
-		pillSelectedText: "#ffffffeb",
-		fileIconBg: "#2c2d34",
-		fileIconSelectedBg: "#ffffff29",
+		pillSelectedBg: "rgba(255, 255, 255, 0.2)",
+		pillSelectedText: "rgba(255, 255, 255, 0.92)",
 		fileIconTint: "#c7cad4",
 		footerPillBg: "#2c2e3b",
-		footerPillText: "#b8bccf",
+		footerPillIcon: "#a4a8be",
 		toolbarIcon: "#d1d1d6",
 		pinDot: "#fbbf24",
+		unselectedTab: "#f5f5f7cc",
 	},
 } as const;
 
@@ -153,28 +189,59 @@ function currentPalette() {
 	return PICKER_PALETTE[colorScheme()];
 }
 
+const SURFACE_MACOS_BACKDROP = {
+	backdrop: {
+		material: "popover",
+		blending: "behindWindow",
+		state: "active",
+	},
+} as const;
+
+const SURFACE_WINDOWS_BACKDROP = {
+	backdrop: {
+		material: "blur",
+	},
+} as const;
+
+function surfaceBg(): string {
+	// macOS NSVisualEffectView already tints the popover; Windows blur needs a translucent fill.
+	return platform.os === "macos" ? "transparent" : currentPalette().surfaceBg;
+}
+
 function isDarkScheme(): boolean {
 	return colorScheme() === "dark";
+}
+
+export function resolveDataFileUrl(
+	raw: string | null | undefined,
+	dataDir: string | null = process.dataDir,
+): string | null {
+	if (!raw || raw.length === 0) {
+		return null;
+	}
+	if (raw.startsWith("file://")) {
+		return raw;
+	}
+	const normalized = raw.replaceAll("\\", "/");
+	if (/^[a-zA-Z]:\//.test(normalized)) {
+		return `file:///${normalized}`;
+	}
+	if (normalized.startsWith("/")) {
+		return `file://${normalized}`;
+	}
+	if (!dataDir) {
+		return null;
+	}
+	const base = dataDir.replaceAll("\\", "/").replace(/\/+$/, "");
+	const prefix = base.startsWith("/") ? "" : "/";
+	return `file://${prefix}${base}/${normalized.replace(/^\/+/, "")}`;
 }
 
 function resolveRawThumbPath(
 	raw: unknown,
 	dataDir: string | null,
 ): string | null {
-	if (typeof raw !== "string" || raw.length === 0) {
-		return null;
-	}
-	if (raw.startsWith("file://")) {
-		return raw;
-	}
-	if (raw.startsWith("/")) {
-		return `file://${raw}`;
-	}
-	if (!dataDir) {
-		return null;
-	}
-	const base = dataDir.endsWith("/") ? dataDir.slice(0, -1) : dataDir;
-	return `file://${base}/${raw}`;
+	return typeof raw === "string" ? resolveDataFileUrl(raw, dataDir) : null;
 }
 
 export function resolveThumbnailUrl(
@@ -247,7 +314,7 @@ function rowBadgeText(item: ClipItem, meta: ClipMetaInfo): string | null {
 		if (meta.fileCount !== null && meta.fileCount > 1) {
 			return `${meta.fileCount} 项`;
 		}
-		return "文件";
+		return null;
 	}
 	return null;
 }
@@ -314,7 +381,7 @@ function IconButton(props: {
 			testID={props.testID}
 			accessibilityLabel={props.label}
 			onPress={props.onPress}
-			class="h-[24px] w-[24px] items-center justify-center rounded-[5px] transition-all duration-100 active:scale-[0.92] motion-reduce:active:scale-100"
+			class="h-[28px] w-[28px] items-center justify-center rounded-[6px] transition-all duration-100 active:scale-[0.92] motion-reduce:active:scale-100"
 			classList={{
 				"bg-muted": Boolean(props.active),
 				"hover:bg-muted": !props.active,
@@ -323,146 +390,444 @@ function IconButton(props: {
 		>
 			<Reicon
 				name={props.icon}
-				size={14}
-				boxClass="h-[14px] w-[14px]"
+				size={16}
+				boxClass="h-[16px] w-[16px]"
 				color={props.active ? token("primary") : currentPalette().toolbarIcon}
 			/>
 		</View>
 	);
 }
 
-function SearchBarContent(props: { onInputRef: (node: InputRef) => void }) {
-	let inputRef: InputRef | undefined;
-	const motion = createMotion({ initial: { opacity: 0, translateY: -6 } });
+const SEARCH_BAR_HEIGHT = 32;
+const SEARCH_BAR_ENTER_OFFSET_Y = 8;
+const SEARCH_BAR_ENTER_SCALE = 0.95;
+const WINDOWS_SEARCH_BEFORE_LIMIT = 14;
+const SEARCH_CARET_BLINK_MS = 530;
 
-	playEnter(motion, {
-		fromOpacity: 0,
-		fromY: -6,
-		duration: DURATION_MICRO,
+function WindowsSearchField() {
+	const caretVisible = signal(true);
+	let blinkTimer: ReturnType<typeof setInterval> | null = null;
+
+	const clearBlinkTimer = () => {
+		if (blinkTimer !== null) {
+			clearInterval(blinkTimer);
+			blinkTimer = null;
+		}
+	};
+
+	const parts = computed(() => {
+		const chars = Array.from(searchQuery());
+		const pos = Math.max(0, Math.min(chars.length, searchCursor()));
+		const beforeChars = chars.slice(0, pos);
+		const before =
+			beforeChars.length > WINDOWS_SEARCH_BEFORE_LIMIT
+				? `…${beforeChars.slice(-WINDOWS_SEARCH_BEFORE_LIMIT).join("")}`
+				: beforeChars.join("");
+		const after = chars.slice(pos).join("");
+		return { empty: chars.length === 0, before, after };
+	});
+
+	effect(() => {
+		const active = pickerVisible() && searchActive();
+		searchQuery();
+		searchCursor();
+		const reduced = reduceMotion();
+
+		clearBlinkTimer();
+		caretVisible.set(true);
+		if (!active || reduced) {
+			return;
+		}
+		blinkTimer = setInterval(() => {
+			caretVisible.update((v) => !v);
+		}, SEARCH_CARET_BLINK_MS);
 	});
 
 	cleanup(() => {
-		motion.stop();
+		clearBlinkTimer();
 	});
 
 	return (
 		<View
-			class="mx-[6px] mt-[6px] h-[28px] flex-row items-center gap-2 rounded-[7px] bg-muted px-2.5"
-			style={motion.style}
+			testID="picker-search-input"
+			class="min-w-0 flex-1 flex-row items-center overflow-hidden"
 		>
-			<Reicon
-				name="search"
-				size={13}
-				boxClass="h-[13px] w-[13px]"
-				color={token("muted-foreground")}
-			/>
-			<Input
-				testID="picker-search-input"
-				ref={(node) => {
-					inputRef = node;
-					props.onInputRef(node);
-					if (searchActive() && pickerVisible()) {
-						node.focus();
-					}
-				}}
-				value={searchQuery()}
-				placeholder="搜索"
-				autoFocus
-				submitBehavior="submit"
-				onFocus={() => {
-					setSearchInputFocused(true);
-					const len = searchQuery().length;
-					if (len > 0) {
-						inputRef?.setSelection(len);
-					}
-				}}
-				onBlur={() => {
-					setSearchInputFocused(false);
-				}}
-				onChange={(e) => setSearchInput(e.value)}
-				onSubmit={() => {
-					const item = selectedClip();
-					if (item) {
-						void pasteClip(item, { plain: false });
-					}
-				}}
-				class="flex-1 bg-transparent text-[13px] leading-[18px] text-foreground"
-			/>
+			<If
+				when={!parts().empty}
+				else={
+					<>
+						<View
+							testID="picker-search-caret"
+							class="mr-[1px] h-[14px] w-[1.5px] shrink-0 rounded-[1px] bg-primary"
+							style={{ opacity: caretVisible() ? 1 : 0 }}
+						/>
+						<Text
+							class="min-w-0 flex-1 text-[13px] leading-[18px] text-muted-foreground"
+							style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+						>
+							搜索
+						</Text>
+					</>
+				}
+			>
+				<If when={parts().before.length > 0}>
+					<Text
+						class="shrink-0 text-[13px] leading-[18px] font-medium text-foreground"
+						style={{ numberOfLines: 1 }}
+					>
+						{parts().before}
+					</Text>
+				</If>
+				<View
+					testID="picker-search-caret"
+					class="h-[14px] w-[1.5px] shrink-0 rounded-[1px] bg-primary"
+					style={{ opacity: caretVisible() ? 1 : 0 }}
+				/>
+				<If when={parts().after.length > 0}>
+					<Text
+						class="min-w-0 flex-1 text-[13px] leading-[18px] font-medium text-foreground"
+						style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+					>
+						{parts().after}
+					</Text>
+				</If>
+			</If>
 		</View>
 	);
 }
 
-function PickerSearchBar(props: { onInputRef: (node: InputRef) => void }) {
+function FloatingSearchBar() {
+	let inputRef: InputRef | undefined;
+	let focusRequested = false;
+	let closeTimer: ReturnType<typeof setTimeout> | null = null;
+	const initialActive = searchActive();
+	const exitFinished = linkedSignal(() => {
+		pickerVisible();
+		searchActive();
+		return false;
+	});
+	const rendered = computed((prev: boolean | undefined) => {
+		const visible = pickerVisible();
+		const active = searchActive();
+		const finished = exitFinished();
+		if (!visible) {
+			return false;
+		}
+		if (active) {
+			return true;
+		}
+		return Boolean(prev) && !finished;
+	});
+	const exitPreviewText = computed((prev: string | undefined) =>
+		searchActive() ? searchQuery() : (prev ?? ""),
+	);
+	const opacity = createAnimatedValue(initialActive ? 1 : 0);
+	const translateY = createAnimatedValue(
+		initialActive ? 0 : SEARCH_BAR_ENTER_OFFSET_Y,
+	);
+	const scale = createAnimatedValue(initialActive ? 1 : SEARCH_BAR_ENTER_SCALE);
+	let lastActive = initialActive;
+
+	const clearCloseTimer = () => {
+		if (closeTimer !== null) {
+			clearTimeout(closeTimer);
+			closeTimer = null;
+		}
+	};
+
+	const stopAnimations = () => {
+		void opacity.stop();
+		void translateY.stop();
+		void scale.stop();
+	};
+
+	const resetHidden = () => {
+		clearCloseTimer();
+		stopAnimations();
+		opacity.set(0);
+		translateY.set(SEARCH_BAR_ENTER_OFFSET_Y);
+		scale.set(SEARCH_BAR_ENTER_SCALE);
+	};
+
+	// Keep exitPreviewText subscribed while searchActive() is true so prev captures the last query.
+	effect(() => {
+		exitPreviewText();
+	});
+
+	effect(() => {
+		const visible = pickerVisible();
+		const active = searchActive();
+
+		if (!visible) {
+			lastActive = false;
+			resetHidden();
+			return;
+		}
+		if (active === lastActive) {
+			return;
+		}
+		lastActive = active;
+		clearCloseTimer();
+		stopAnimations();
+
+		if (active) {
+			if (reduceMotion()) {
+				translateY.set(0);
+				scale.set(1);
+				void opacity.timing(1, {
+					duration: DURATION_REDUCED,
+					easing: EASE_OUT,
+				});
+				return;
+			}
+			void opacity.timing(1, {
+				duration: DURATION_MICRO,
+				easing: EASE_OUT,
+			});
+			void translateY.timing(0, {
+				duration: DURATION_MICRO,
+				easing: EASE_OUT,
+			});
+			void scale.timing(1, {
+				duration: DURATION_MICRO,
+				easing: EASE_OUT,
+			});
+			return;
+		}
+
+		const exitDuration = reduceMotion() ? DURATION_REDUCED : DURATION_EXIT;
+		if (reduceMotion()) {
+			translateY.set(0);
+			scale.set(1);
+			void opacity.timing(0, {
+				duration: exitDuration,
+				easing: EASE_IN,
+			});
+		} else {
+			void opacity.timing(0, {
+				duration: exitDuration,
+				easing: EASE_IN,
+			});
+			void translateY.timing(SEARCH_BAR_ENTER_OFFSET_Y, {
+				duration: exitDuration,
+				easing: EASE_IN,
+			});
+			void scale.timing(SEARCH_BAR_ENTER_SCALE, {
+				duration: exitDuration,
+				easing: EASE_IN,
+			});
+		}
+		closeTimer = setTimeout(() => {
+			closeTimer = null;
+			if (!searchActive()) {
+				exitFinished.set(true);
+				opacity.set(0);
+				translateY.set(SEARCH_BAR_ENTER_OFFSET_Y);
+				scale.set(SEARCH_BAR_ENTER_SCALE);
+			}
+		}, exitDuration);
+	});
+
+	cleanup(() => {
+		clearCloseTimer();
+		stopAnimations();
+	});
+
 	return (
-		<If when={searchActive()}>
-			<SearchBarContent onInputRef={props.onInputRef} />
-		</If>
+		<View
+			style={{
+				position: "absolute",
+				right: 10,
+				bottom: 6,
+				pointerEvents: searchActive() ? "auto" : "none",
+				opacity,
+				transform: [{ translateY }, { scale }],
+			}}
+		>
+			<If when={rendered()}>
+				<View
+					testID="picker-search-bar"
+					class="w-[172px] flex-row items-center gap-[8px] rounded-[10px] border border-border bg-popover px-[11px]"
+					style={{ height: SEARCH_BAR_HEIGHT }}
+				>
+					<Reicon
+						name="search"
+						size={14}
+						boxClass="h-[14px] w-[14px] shrink-0"
+						color={token("muted-foreground")}
+					/>
+					<If
+						when={searchActive()}
+						else={
+							<Text
+								class="min-w-0 flex-1 text-[13px] leading-[18px]"
+								classList={{
+									"text-foreground": exitPreviewText().length > 0,
+									"text-muted-foreground": exitPreviewText().length === 0,
+								}}
+								style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+							>
+								{exitPreviewText().length > 0 ? exitPreviewText() : "搜索"}
+							</Text>
+						}
+					>
+						<If
+							when={platform.os === "windows"}
+							else={
+								<Input
+									testID="picker-search-input"
+									ref={(node) => {
+										inputRef = node;
+										focusRequested = false;
+									}}
+									value={searchQuery()}
+									placeholder="搜索"
+									autoFocus
+									submitBehavior="submit"
+									onLayout={() => {
+										if (
+											focusRequested ||
+											!inputRef ||
+											!pickerVisible() ||
+											!searchActive()
+										) {
+											return;
+										}
+										focusRequested = true;
+										inputRef.focus();
+									}}
+									onFocus={() => {
+										if (!pickerVisible() || !searchActive()) {
+											return;
+										}
+										setSearchInputFocused(true);
+										const len = searchQuery().length;
+										if (len > 0) {
+											inputRef?.setSelection(len);
+										}
+									}}
+									onBlur={() => {
+										setSearchInputFocused(false);
+									}}
+									onChange={(e) => setSearchInput(e.value)}
+									onSubmit={() => {
+										const item = selectedClip();
+										if (item) {
+											void pasteClip(item, { plain: false });
+										}
+									}}
+									class="min-w-0 flex-1 bg-transparent text-[13px] leading-[18px] font-medium text-foreground"
+								/>
+							}
+						>
+							<WindowsSearchField />
+						</If>
+					</If>
+				</View>
+			</If>
+		</View>
 	);
 }
 
-function ClipRow(props: { item: ClipItem; index: number }) {
+function fallbackRowGeometry(
+	items: readonly ClipItem[],
+	index: number,
+): { y: number; height: number } {
+	let y = 0;
+	for (let i = 0; i < index && i < items.length; i += 1) {
+		y += hasImageThumbnail(items[i]) ? CLIP_IMAGE_ROW_HEIGHT : CLIP_ROW_HEIGHT;
+	}
+	const current = items[index];
+	const height =
+		current && hasImageThumbnail(current)
+			? CLIP_IMAGE_ROW_HEIGHT
+			: CLIP_ROW_HEIGHT;
+	return { y, height };
+}
+
+function ClipRow(props: {
+	item: ClipItem;
+	index: number;
+	highlightY: AnimatedValue;
+}) {
 	const isSelected = () => props.index === selectedIndex();
+	const displayDigit = () => String(rowIndexToDigit(props.index));
 	const meta = () => parseClipMeta(props.item);
 	const thumbUrl = () => meta().thumbUrl;
 	const badge = () => rowBadgeText(props.item, meta());
 	const isImageWithThumb = () =>
 		props.item.kind === "image" && thumbUrl() !== null;
+	// Per-row bounds signal avoids rebuilding all 10 rows' interpolations on every sibling onLayout.
+	const rowBounds = signal<{ y: number; height: number }>(
+		fallbackRowGeometry(clipItems(), props.index),
+	);
+	// Drive row colors directly from highlightY on the UI thread so text never
+	// turns white before the sliding highlight bar reaches this row.
+	const syncColor = (unselected: string, selected: string): AnimatedNode => {
+		const { y, height } = rowBounds();
+		const edge = Math.max(12, Math.round(height * 0.55));
+		return props.highlightY.interpolate({
+			inputRange: [y - edge, y - 3, y + 3, y + edge],
+			outputRange: [unselected, selected, selected, unselected],
+			extrapolate: "clamp",
+		});
+	};
 
 	return (
 		<View
 			accessible
 			role="button"
 			testID={`clip-row-${props.index}`}
-			accessibilityLabel={`${props.index} ${props.item.preview}`}
+			accessibilityLabel={`${displayDigit()} ${props.item.preview}`}
 			accessibilityState={{ selected: isSelected() }}
-			onPress={(e) => {
-				if (e.clickCount >= 2) {
-					void pasteClip(props.item, { plain: false });
-				} else {
-					selectIndex(props.index);
-				}
+			onPress={() => {
+				selectIndex(props.index);
+				void pasteClip(props.item, { plain: false });
 			}}
 			onMouseEnter={() => scheduleHoverPreview(props.index)}
 			onMouseLeave={() => cancelHoverPreview()}
-			onLayout={(e) =>
-				setClipRowBounds(props.index, e.bounds.origin.y, e.bounds.size.height)
-			}
+			onLayout={(e) => {
+				const y = e.bounds.origin.y;
+				const height = e.bounds.size.height;
+				setClipRowBounds(props.index, y, height);
+				const prev = rowBounds();
+				if (
+					Math.abs(prev.y - y) >= 0.5 ||
+					Math.abs(prev.height - height) >= 0.5
+				) {
+					rowBounds.set({ y, height });
+				}
+			}}
 			onContextMenu={(e) => {
 				selectIndex(props.index);
 				void openRowContextMenu(props.item, e.pagePosition);
 			}}
-			class="flex-row items-center gap-2 rounded-[7px] px-[8px] transition-all duration-100 active:scale-[0.988] motion-reduce:active:scale-100"
-			classList={{
-				"h-[44px]": isImageWithThumb(),
-				"h-[30px]": !isImageWithThumb(),
-				"hover:bg-muted/80": !isSelected(),
+			class="flex-row items-center gap-[8px] rounded-[8px] px-[10px]"
+			style={{
+				height: isImageWithThumb() ? CLIP_IMAGE_ROW_HEIGHT : CLIP_ROW_HEIGHT,
 			}}
-			style={easeStyle()}
 		>
 			<Text
-				class="w-[15px] text-center text-[12px] leading-4 font-normal tabular-nums transition-colors duration-100"
+				class="w-[16px] text-center text-[13px] leading-[18px] font-normal tabular-nums"
 				style={{
-					transitionTimingFunction: EASE_OUT_CSS,
-					color: isSelected()
-						? currentPalette().selectedIndex
-						: currentPalette().unselectedIndex,
+					color: syncColor(
+						currentPalette().unselectedIndex,
+						currentPalette().selectedIndex,
+					),
 				}}
 			>
-				{String(props.index)}
+				{displayDigit()}
 			</Text>
 
 			<If when={thumbUrl()}>
 				{(src) => (
-					<View
-						class="h-[32px] w-[32px] shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-border"
-						style={{ backgroundColor: "#ffffff" }}
-					>
+					<View class="h-[38px] w-[38px] shrink-0 overflow-hidden rounded-[7px]">
 						<Image
 							src={src()}
 							style={{
-								width: 30,
-								height: 30,
-								borderRadius: 5,
+								width: 38,
+								height: 38,
+								borderRadius: 7,
 								objectFit: "cover",
 							}}
 						/>
@@ -471,33 +836,22 @@ function ClipRow(props: { item: ClipItem; index: number }) {
 			</If>
 
 			<If when={props.item.kind === "files"}>
-				<View
-					class="h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[5px] transition-colors duration-100"
-					style={{
-						transitionTimingFunction: EASE_OUT_CSS,
-						backgroundColor: isSelected()
-							? currentPalette().fileIconSelectedBg
-							: currentPalette().fileIconBg,
-					}}
-				>
-					<Reicon
-						name="file"
-						size={12}
-						boxClass="h-[12px] w-[12px]"
-						color={isSelected() ? "#ffffff" : currentPalette().fileIconTint}
-					/>
-				</View>
+				<Reicon
+					name="file"
+					size={15}
+					boxClass="h-[16px] w-[16px] shrink-0"
+					color={isSelected() ? "#ffffff" : currentPalette().fileIconTint}
+				/>
 			</If>
 
 			<If when={!isImageWithThumb()} else={<View class="flex-1" />}>
 				<Text
-					class="flex-1 text-[13px] leading-[18px] font-normal transition-colors duration-100"
-					classList={{
-						"text-primary-foreground": isSelected(),
-						"text-foreground": !isSelected(),
-					}}
+					class="min-w-0 flex-1 text-[14px] leading-[20px] font-medium"
 					style={{
-						transitionTimingFunction: EASE_OUT_CSS,
+						color: syncColor(
+							currentPalette().rowText,
+							currentPalette().rowTextSelected,
+						),
 						numberOfLines: 1,
 						textOverflow: "ellipsis",
 					}}
@@ -509,12 +863,12 @@ function ClipRow(props: { item: ClipItem; index: number }) {
 			<If when={props.item.pinned}>
 				<View
 					testID={`clip-pin-${props.index}`}
-					class="h-[5px] w-[5px] shrink-0 rounded-full transition-colors duration-100"
+					class="h-[5px] w-[5px] shrink-0 rounded-full"
 					style={{
-						transitionTimingFunction: EASE_OUT_CSS,
-						backgroundColor: isSelected()
-							? currentPalette().selectedIndex
-							: currentPalette().pinDot,
+						backgroundColor: syncColor(
+							currentPalette().pinDot,
+							currentPalette().selectedIndex,
+						),
 					}}
 				/>
 			</If>
@@ -522,21 +876,21 @@ function ClipRow(props: { item: ClipItem; index: number }) {
 			<If when={badge()}>
 				{(label) => (
 					<View
-						class="h-[18px] shrink-0 items-center justify-center rounded-[5px] px-[7px] transition-colors duration-100"
+						class="h-[22px] shrink-0 items-center justify-center rounded-[6px] px-[8px]"
 						style={{
-							transitionTimingFunction: EASE_OUT_CSS,
-							backgroundColor: isSelected()
-								? currentPalette().pillSelectedBg
-								: currentPalette().pillBg,
+							backgroundColor: syncColor(
+								currentPalette().pillBg,
+								currentPalette().pillSelectedBg,
+							),
 						}}
 					>
 						<Text
-							class="text-[11px] leading-[14px] font-medium tabular-nums transition-colors duration-100"
+							class="text-[12px] leading-[16px] font-medium tabular-nums"
 							style={{
-								transitionTimingFunction: EASE_OUT_CSS,
-								color: isSelected()
-									? currentPalette().pillSelectedText
-									: currentPalette().pillText,
+								color: syncColor(
+									currentPalette().pillText,
+									currentPalette().pillSelectedText,
+								),
 							}}
 						>
 							{label()}
@@ -571,26 +925,6 @@ function EmptyClipState() {
 	);
 }
 
-function fallbackRowGeometry(
-	items: readonly ClipItem[],
-	index: number,
-): { y: number; height: number } {
-	let y = 0;
-	for (let i = 0; i < index && i < items.length; i += 1) {
-		const isThumb =
-			items[i].kind === "image" && parseClipMeta(items[i]).thumbUrl !== null;
-		y += isThumb ? 44 : 30;
-	}
-	const current = items[index];
-	const height =
-		current &&
-		current.kind === "image" &&
-		parseClipMeta(current).thumbUrl !== null
-			? 44
-			: 30;
-	return { y, height };
-}
-
 function ClipList() {
 	let listInnerRef: ViewRef | undefined;
 	let highlightRef: ViewRef | undefined;
@@ -613,14 +947,13 @@ function ClipList() {
 			getClipRowBounds(clampedIdx) ?? fallbackRowGeometry(items, clampedIdx)
 		);
 	});
-	const highlightHeight = computed(() => highlightTarget()?.height ?? 30);
 
 	const highlightY = createAnimatedValue(0);
 	const listMotion = createMotion();
 
 	let hasPositionedHighlight = false;
 	let lastHighlightY = 0;
-	let lastHighlightH = 30;
+	let lastHighlightH = CLIP_ROW_HEIGHT;
 	let lastShowVer = pickerShowVersion();
 	let lastHighlightTransVer = listTransitionVersion();
 	let lastHighlightPage = pageIndex();
@@ -662,6 +995,7 @@ function ClipList() {
 
 		if (snap) {
 			lastHighlightY = target.y;
+			void highlightY.stop();
 			highlightY.set(target.y);
 		} else if (moved) {
 			lastHighlightY = target.y;
@@ -669,23 +1003,19 @@ function ClipList() {
 		}
 	});
 
-	// Directional micro-slide on page or category switch.
+	// Subtle fade on page or category switch without horizontal displacement.
 	effect(() => {
 		const transVer = listTransitionVersion();
 		if (transVer === lastMotionTransVer) {
 			return;
 		}
 		lastMotionTransVer = transVer;
-		const dir = listTransitionDirection();
-		if (dir === "none") {
+		if (listTransitionDirection() === "none") {
 			return;
 		}
-		const fromX =
-			dir === "next" ? 10 : dir === "prev" ? -10 : dir === "cat-right" ? 8 : -8;
 		playEnter(listMotion, {
-			fromX,
-			fromOpacity: 0.5,
-			duration: DURATION_MICRO,
+			fromOpacity: 0.78,
+			duration: DURATION_PRESS,
 		});
 	});
 
@@ -710,11 +1040,8 @@ function ClipList() {
 				outerY = e.bounds.origin.y;
 				syncListOffsetY();
 			}}
-			class="flex-1 overflow-hidden px-[6px] pb-[4px]"
-			classList={{
-				"pt-[4px]": searchActive(),
-				"pt-[6px]": !searchActive(),
-			}}
+			class="shrink overflow-hidden px-[8px] pt-[8px] pb-[4px]"
+			style={{ height: clipListHeight() }}
 		>
 			<If when={clipItems().length > 0} else={<EmptyClipState />}>
 				<View
@@ -732,16 +1059,18 @@ function ClipList() {
 						ref={(node) => {
 							highlightRef = node;
 						}}
-						class="absolute right-0 left-0 rounded-[7px] bg-primary"
+						class="absolute right-0 left-0 rounded-[8px] bg-primary"
 						style={{
 							pointerEvents: "none",
 							top: 0,
-							height: highlightHeight(),
+							height: highlightTarget()?.height ?? CLIP_ROW_HEIGHT,
 							transform: [{ translateY: highlightY }],
 						}}
 					/>
 					<Each of={clipItems()} key={(item) => item.id}>
-						{(item, index) => <ClipRow item={item()} index={index()} />}
+						{(item, index) => (
+							<ClipRow item={item()} index={index()} highlightY={highlightY} />
+						)}
 					</Each>
 				</View>
 			</If>
@@ -759,7 +1088,6 @@ function CategoryTabs() {
 		return tabBounds.get(current) ?? null;
 	});
 	const indicatorReady = computed(() => activeTabBounds() !== null);
-	const indicatorWidth = computed(() => activeTabBounds()?.width ?? 0);
 
 	const indicatorX = createAnimatedValue(8);
 	let hasSnapped = false;
@@ -793,19 +1121,19 @@ function CategoryTabs() {
 	});
 
 	return (
-		<View class="relative h-[28px] shrink-0 flex-row items-center gap-1 px-[8px]">
+		<View class="relative h-[34px] shrink-0 flex-row items-center gap-1 px-[10px]">
 			<If when={indicatorReady()}>
 				<View
 					ref={(node) => {
 						indicatorRef = node;
 					}}
-					class="absolute rounded-[5px] bg-muted"
+					class="absolute rounded-[7px] bg-muted"
 					style={{
 						pointerEvents: "none",
-						top: 3,
-						bottom: 3,
+						top: 4,
+						bottom: 4,
 						left: 0,
-						width: indicatorWidth(),
+						width: activeTabBounds()?.width ?? 0,
 						transform: [{ translateX: indicatorX }],
 					}}
 				/>
@@ -813,13 +1141,14 @@ function CategoryTabs() {
 			<Each of={PICKER_CATEGORIES} key={(category) => category.id}>
 				{(category) => {
 					const active = () => category().id === activeCategory();
+					const swatch = () => CATEGORY_SWATCH[category().id];
 					const swatchColor = () => {
-						const swatch = CATEGORY_SWATCH[category().id];
+						const s = swatch();
 						const dark = isDarkScheme();
 						if (active()) {
-							return dark ? swatch.activeDark : swatch.activeLight;
+							return dark ? s.activeDark : s.activeLight;
 						}
-						return dark ? swatch.dark : swatch.light;
+						return dark ? s.dark : s.light;
 					};
 					return (
 						<View
@@ -843,7 +1172,7 @@ function CategoryTabs() {
 								tabBoundsVersion.update((v) => v + 1);
 							}}
 							onPress={() => selectCategory(category().id)}
-							class="flex-row items-center gap-1 rounded-[5px] px-[6px] py-[3px] transition-all duration-100 active:scale-[0.96] motion-reduce:active:scale-100"
+							class="flex-row items-center gap-[6px] rounded-[7px] px-[8px] py-[4px] transition-all duration-100 active:scale-[0.96] motion-reduce:active:scale-100"
 							classList={{
 								"bg-muted": active() && !indicatorReady(),
 								"hover:bg-muted/70": !active(),
@@ -851,10 +1180,10 @@ function CategoryTabs() {
 							style={easeStyle()}
 						>
 							<View
-								class="h-[10px] w-[10px] shrink-0 rounded-[3px] transition-all duration-150 motion-reduce:scale-100"
+								class="h-[11px] w-[11px] shrink-0 transition-colors duration-150"
 								classList={{
-									"scale-110": active(),
-									"scale-100": !active(),
+									"rounded-full": swatch().circle,
+									"rounded-[3px]": !swatch().circle,
 								}}
 								style={{
 									transitionTimingFunction: EASE_OUT_CSS,
@@ -862,12 +1191,12 @@ function CategoryTabs() {
 								}}
 							/>
 							<Text
-								class="text-[11px] leading-[15px] transition-colors duration-100"
-								classList={{
-									"font-medium text-foreground": active(),
-									"font-normal text-foreground/80": !active(),
+								class="text-[12px] leading-[16px] font-normal"
+								style={{
+									color: active()
+										? token("foreground")
+										: currentPalette().unselectedTab,
 								}}
-								style={easeStyle()}
 							>
 								{category().label}
 							</Text>
@@ -911,7 +1240,7 @@ function AccessibilityNoticePill() {
 					clearPasteFallbackNotice();
 				}
 			}}
-			class="h-[22px] max-w-[148px] flex-row items-center gap-1.5 rounded-[5px] px-[7px] transition-all duration-100 hover:opacity-90 active:scale-[0.96] motion-reduce:active:scale-100"
+			class="h-[22px] max-w-[118px] shrink flex-row items-center gap-1.5 rounded-[5px] px-[7px] transition-all duration-100 hover:opacity-90 active:scale-[0.96] motion-reduce:active:scale-100"
 			style={{
 				...motion.style,
 				transitionTimingFunction: EASE_OUT_CSS,
@@ -936,68 +1265,226 @@ function AccessibilityNoticePill() {
 	);
 }
 
-function PickerFooter() {
+function PageButton(props: {
+	direction: "prev" | "next";
+	label: string;
+	testID: string;
+	onPress: () => void;
+}) {
 	return (
-		<View class="h-[32px] shrink-0 flex-row items-center gap-1.5 px-[10px]">
-			<If when={totalPages() > 1}>
+		<View
+			accessible
+			role="button"
+			testID={props.testID}
+			accessibilityLabel={props.label}
+			onPress={props.onPress}
+			class="h-[26px] flex-row items-center gap-[5px] rounded-[6px] px-[3px] transition-all duration-100 hover:bg-muted/70 active:scale-[0.95] motion-reduce:active:scale-100"
+			style={easeStyle()}
+		>
+			<View
+				class="h-[22px] flex-row items-center justify-center gap-[2px] rounded-[5px] px-[6px]"
+				style={{ backgroundColor: currentPalette().footerPillBg }}
+			>
+				<If when={props.direction === "prev"}>
+					<Reicon
+						name="key-shift"
+						size={11}
+						boxClass="h-[11px] w-[11px]"
+						color={currentPalette().footerPillIcon}
+					/>
+				</If>
+				<Reicon
+					name="key-tab"
+					size={12}
+					boxClass="h-[12px] w-[12px]"
+					color={currentPalette().footerPillIcon}
+				/>
+			</View>
+			<Reicon
+				name={props.direction === "prev" ? "chevron-up" : "chevron-down"}
+				size={12}
+				boxClass="h-[12px] w-[12px]"
+				color={token("muted-foreground")}
+			/>
+		</View>
+	);
+}
+
+const canPrevPage = () => pageIndex() > 0;
+const canNextPage = () => pageIndex() < totalPages() - 1;
+
+function PickerPager() {
+	return (
+		<If when={canPrevPage() || canNextPage()}>
+			<View class="flex-row items-center gap-1">
+				<If when={canPrevPage()}>
+					<PageButton
+						direction="prev"
+						label="上一页"
+						testID="footer-prev-page"
+						onPress={() => prevPage()}
+					/>
+				</If>
+				<If when={canNextPage()}>
+					<PageButton
+						direction="next"
+						label="下一页"
+						testID="footer-next-page"
+						onPress={() => nextPage()}
+					/>
+				</If>
+			</View>
+		</If>
+	);
+}
+
+const CATEGORY_TABS_HEIGHT = 34;
+const FOOTER_DRAWER_HEIGHT = 38;
+const LOWER_CAP_HEIGHT = CATEGORY_TABS_HEIGHT + 1;
+const LOWER_EXPANDED_HEIGHT = LOWER_CAP_HEIGHT + FOOTER_DRAWER_HEIGHT;
+
+function PickerBottomSection() {
+	const initialExpanded = pickerFooterExpanded();
+	const drawerY = createAnimatedValue(
+		initialExpanded ? 0 : -FOOTER_DRAWER_HEIGHT,
+	);
+	const drawerOpacity = createAnimatedValue(initialExpanded ? 1 : 0);
+	let lastExpanded = initialExpanded;
+
+	effect(() => {
+		const visible = pickerVisible();
+		const expanded = pickerFooterExpanded();
+		if (!visible) {
+			lastExpanded = false;
+			void drawerY.stop();
+			void drawerOpacity.stop();
+			drawerY.set(-FOOTER_DRAWER_HEIGHT);
+			drawerOpacity.set(0);
+			return;
+		}
+		if (expanded === lastExpanded) {
+			return;
+		}
+		lastExpanded = expanded;
+		void drawerY.stop();
+		void drawerOpacity.stop();
+		if (reduceMotion()) {
+			drawerY.set(expanded ? 0 : -FOOTER_DRAWER_HEIGHT);
+			void drawerOpacity.timing(expanded ? 1 : 0, {
+				duration: DURATION_REDUCED,
+				easing: EASE_OUT,
+			});
+			return;
+		}
+		void drawerY.timing(expanded ? 0 : -FOOTER_DRAWER_HEIGHT, {
+			duration: DURATION_PANEL,
+			easing: EASE_OUT,
+		});
+		void drawerOpacity.timing(expanded ? 1 : 0, {
+			duration: expanded ? 150 : 120,
+			easing: EASE_OUT,
+		});
+	});
+
+	cleanup(() => {
+		void drawerY.stop();
+		void drawerOpacity.stop();
+	});
+
+	return (
+		<View
+			class="relative w-full shrink-0 overflow-hidden"
+			style={{
+				height: pickerFooterVisible()
+					? LOWER_EXPANDED_HEIGHT
+					: LOWER_CAP_HEIGHT,
+			}}
+		>
+			{/* Single unbroken rounded bottom shell slides with drawerY at full opacity so corners stay rounded on every frame. */}
+			<View
+				macos={SURFACE_MACOS_BACKDROP}
+				windows={SURFACE_WINDOWS_BACKDROP}
+				class="h-[73px] w-full shrink-0 rounded-b-[12px] border-x border-b"
+				style={{
+					backgroundColor: surfaceBg(),
+					borderColor: currentPalette().surfaceBorder,
+					transform: [{ translateY: drawerY }],
+				}}
+			/>
+
+			<View
+				style={{
+					position: "absolute",
+					top: 0,
+					left: 1,
+					right: 1,
+					height: CATEGORY_TABS_HEIGHT,
+				}}
+			>
+				<CategoryTabs />
+			</View>
+
+			<View
+				class="overflow-hidden"
+				style={{
+					position: "absolute",
+					top: CATEGORY_TABS_HEIGHT,
+					left: 1,
+					right: 1,
+					height: FOOTER_DRAWER_HEIGHT,
+					pointerEvents: pickerFooterExpanded() ? "auto" : "none",
+				}}
+			>
 				<View
-					accessible
-					role="button"
-					accessibilityLabel="下一页"
-					onPress={() => nextPage()}
-					class="h-[22px] items-center justify-center rounded-[5px] px-[7px] transition-all duration-100 hover:opacity-80 active:scale-[0.95] motion-reduce:active:scale-100"
+					testID="picker-footer"
+					class="h-[38px] flex-row items-center gap-1.5 border-t px-[9px]"
 					style={{
-						transitionTimingFunction: EASE_OUT_CSS,
-						backgroundColor: currentPalette().footerPillBg,
+						borderTopColor: currentPalette().surfaceBorder,
+						opacity: drawerOpacity,
+						transform: [{ translateY: drawerY }],
 					}}
 				>
-					<Text
-						testID="picker-page-indicator"
-						class="text-[11px] leading-[14px] font-medium tabular-nums"
-						style={{ color: currentPalette().footerPillText }}
-					>
-						{`${pageIndex() + 1} / ${totalPages()}`}
-					</Text>
+					<PickerPager />
+
+					<If when={pasteFallbackNotice() !== null || isAccessibilityDenied()}>
+						<AccessibilityNoticePill />
+					</If>
+
+					<View class="h-full flex-1" desktop={{ windowDrag: true }} />
+
+					<View testID="footer-actions" class="flex-row items-center gap-1.5">
+						<IconButton
+							icon="search"
+							label="搜索"
+							testID="footer-search"
+							active={searchActive()}
+							onPress={() => {
+								if (searchActive() && searchQuery().length === 0) {
+									clearSearch();
+								} else {
+									openSearch();
+								}
+							}}
+						/>
+						<IconButton
+							icon="plain-text"
+							label="纯文本粘贴"
+							testID="footer-plain-text"
+							onPress={() => {
+								const item = selectedClip();
+								if (item) {
+									void pasteClip(item, { plain: true });
+								}
+							}}
+						/>
+						<IconButton
+							icon="settings"
+							label="设置"
+							testID="footer-settings"
+							onPress={openSettingsWindow}
+						/>
+					</View>
 				</View>
-			</If>
-
-			<If when={pasteFallbackNotice() !== null || isAccessibilityDenied()}>
-				<AccessibilityNoticePill />
-			</If>
-
-			<View class="h-full flex-1" desktop={{ windowDrag: true }} />
-
-			<View class="flex-row items-center gap-1">
-				<IconButton
-					icon="search"
-					label="搜索"
-					testID="footer-search"
-					active={searchActive()}
-					onPress={() => {
-						if (searchActive() && searchQuery().length === 0) {
-							clearSearch();
-						} else {
-							openSearch();
-						}
-					}}
-				/>
-				<IconButton
-					icon="plain-text"
-					label="纯文本粘贴"
-					testID="footer-plain-text"
-					onPress={() => {
-						const item = selectedClip();
-						if (item) {
-							void pasteClip(item, { plain: true });
-						}
-					}}
-				/>
-				<IconButton
-					icon="settings"
-					label="设置"
-					testID="footer-settings"
-					onPress={openSettingsWindow}
-				/>
 			</View>
 		</View>
 	);
@@ -1005,23 +1492,12 @@ function PickerFooter() {
 
 export function ClipboardView() {
 	let rootRef: ViewRef | undefined;
-	let searchInputRef: InputRef | undefined;
-	let windowsFocusTimer: ReturnType<typeof setTimeout> | null = null;
 	const surfaceMotion = createMotion();
 	let prevShowVer = pickerShowVersion();
-	let prevSearchActive = searchActive();
-
-	const clearWindowsFocusTimer = () => {
-		if (windowsFocusTimer !== null) {
-			clearTimeout(windowsFocusTimer);
-			windowsFocusTimer = null;
-		}
-	};
 
 	bindPickerKeymap();
 
 	cleanup(() => {
-		clearWindowsFocusTimer();
 		surfaceMotion.stop();
 	});
 
@@ -1032,8 +1508,6 @@ export function ClipboardView() {
 			prevShowVer = showVer;
 			playEnter(surfaceMotion, {
 				fromOpacity: 0,
-				fromScale: 0.97,
-				fromY: -4,
 				duration: 160,
 			});
 		} else if (!visible) {
@@ -1042,64 +1516,40 @@ export function ClipboardView() {
 	});
 
 	effect(() => {
-		const visible = pickerVisible();
-		const searching = searchActive();
-		if (visible && searching !== prevSearchActive) {
-			animateLayoutEase(rootRef, DURATION_MICRO);
-		}
-		prevSearchActive = searching;
-
-		clearWindowsFocusTimer();
-		if (!visible) {
-			return;
-		}
-		if (searching) {
-			searchInputRef?.focus();
-			if (platform.os === "windows") {
-				windowsFocusTimer = setTimeout(() => {
-					windowsFocusTimer = null;
-					if (pickerVisible() && searchActive()) {
-						if (isAvailable) {
-							Window.get("picker")?.focus();
-						}
-						searchInputRef?.focus();
-						flushPendingWindowsSearchKeys();
-					}
-				}, 20);
-			}
-		} else {
+		if (platform.os !== "windows" && pickerVisible() && !searchActive()) {
 			rootRef?.focus();
 		}
 	});
 
 	return (
-		<View
-			testID="picker-root"
-			focusable
-			ref={(node) => {
-				rootRef = node;
-			}}
-			onKeyDown={(e) => {
-				if (handlePickerKeyDown(e) && searchActive()) {
-					searchInputRef?.focus();
-				}
-			}}
-			class="flex-1 overflow-hidden rounded-[10px] border border-border bg-background"
-			style={surfaceMotion.style}
-		>
-			<PickerSearchBar
-				onInputRef={(node) => {
-					searchInputRef = node;
+		<View class="flex-1 justify-start">
+			<View
+				testID="picker-root"
+				focusable
+				ref={(node) => {
+					rootRef = node;
 				}}
-			/>
+				onMouseEnter={() => setPickerHovered(true)}
+				onMouseLeave={() => setPickerHovered(false)}
+				onKeyDown={(e) => handlePickerKeyDown(e)}
+				class="w-full"
+				style={surfaceMotion.style}
+			>
+				<View
+					macos={SURFACE_MACOS_BACKDROP}
+					windows={SURFACE_WINDOWS_BACKDROP}
+					class="relative w-full overflow-hidden rounded-t-[12px] border-x border-t"
+					style={{
+						backgroundColor: surfaceBg(),
+						borderColor: currentPalette().surfaceBorder,
+					}}
+				>
+					<ClipList />
+					<FloatingSearchBar />
+				</View>
 
-			<ClipList />
-
-			<CategoryTabs />
-
-			<View class="h-[1px] bg-border" />
-
-			<PickerFooter />
+				<PickerBottomSection />
+			</View>
 		</View>
 	);
 }

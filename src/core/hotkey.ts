@@ -17,6 +17,14 @@ export interface SystemShortcutEvent {
 	shortcut: string;
 }
 
+export interface RecordedKeyEvent {
+	key: string;
+	shift: boolean;
+	ctrl: boolean;
+	alt: boolean;
+	win: boolean;
+}
+
 export interface OutsidePressEvent {
 	x: number;
 	y: number;
@@ -29,14 +37,31 @@ export function setSystemShortcut(
 	return Hotkey.setSystemShortcut(shortcut, onPress);
 }
 
+export function recordWindowsShortcut(
+	listener: ((event: RecordedKeyEvent) => void) | null,
+): void {
+	if (platform.os !== "windows") {
+		return;
+	}
+	try {
+		Hotkey.recordShortcut(listener);
+	} catch {
+		// Ignore when native hotkey module is unavailable (e.g. unit tests).
+	}
+}
+
 export function captureBrowseKeys(
 	listener: ((key: CapturedKeyEvent) => void) | null,
 ): void {
 	Hotkey.captureKeys(listener);
 }
 
-export function replayPendingSearchKeys(): void {
-	Hotkey.replayPendingKeys();
+export function raiseWindowsPicker(): void {
+	try {
+		Hotkey.raisePicker();
+	} catch {
+		// Window display still works when the native helper is unavailable.
+	}
 }
 
 export function onOutsidePickerPress(
@@ -46,12 +71,11 @@ export function onOutsidePickerPress(
 }
 
 /**
- * Windows picker browse mode must pass `focusable={false}` alongside `activate={false}`
- * so mouse clicks do not steal foreground focus (Stage 0 V1); switching to search mode
- * toggles `focusable={true}` before calling `Window.get("picker")?.focus()`.
+ * Windows keeps the picker non-activating (`WS_EX_NOACTIVATE`) across both browse
+ * and search modes so focus-sensitive popups (e.g. uTools, Explorer rename) stay open.
  */
-export function isPickerFocusable(isSearchMode: boolean, os: string): boolean {
-	return os === "windows" ? isSearchMode : true;
+export function isPickerFocusable(_isSearchMode: boolean, os: string): boolean {
+	return os !== "windows";
 }
 
 /**
