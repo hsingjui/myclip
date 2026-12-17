@@ -576,17 +576,13 @@ fn macos_clipboard_contents_all_formats_with_self_write_marker() {
     let p1 = f1.to_string_lossy().into_owned();
     let p2 = f2.to_string_lossy().into_owned();
 
-    let files = build_clipboard_contents(&ClipboardWritePayload::Files(vec![
-        p1.clone(),
-        p2.clone(),
-    ]))
-    .unwrap();
+    let files =
+        build_clipboard_contents(&ClipboardWritePayload::Files(vec![p1.clone(), p2.clone()]))
+            .unwrap();
     assert!(should_skip_formats(&custom_formats(&files)));
-    assert!(
-        files
-            .iter()
-            .any(|c| matches!(c, ClipboardContent::Files(paths) if paths == &vec![p1.clone(), p2.clone()]))
-    );
+    assert!(files.iter().any(
+        |c| matches!(c, ClipboardContent::Files(paths) if paths == &vec![p1.clone(), p2.clone()])
+    ));
 
     // Sanity check: invalid or missing payloads fail before touching the clipboard.
     assert!(matches!(
@@ -607,7 +603,10 @@ fn macos_clipboard_contents_all_formats_with_self_write_marker() {
     ));
     assert!(matches!(
         build_clipboard_contents(&ClipboardWritePayload::Files(vec![
-            dir.path().join("missing.txt").to_string_lossy().into_owned()
+            dir.path()
+                .join("missing.txt")
+                .to_string_lossy()
+                .into_owned()
         ])),
         Err(PasteError::AllFilesMissing)
     ));

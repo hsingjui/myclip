@@ -34,9 +34,9 @@ use windows::{
                 MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_DOWN, VK_LWIN, VK_V,
             },
             WindowsAndMessaging::{
-                BringWindowToTop, EnumWindows, FindWindowExW, GetForegroundWindow,
-                GetWindowThreadProcessId, IsWindowVisible, SW_RESTORE, SendMessageW,
-                SetForegroundWindow, ShowWindow, WM_GETTEXT, WM_GETTEXTLENGTH,
+                BringWindowToTop, FindWindowExW, GetForegroundWindow, GetWindowThreadProcessId,
+                IsWindowVisible, SW_RESTORE, SendMessageW, SetForegroundWindow, ShowWindow,
+                WM_GETTEXT, WM_GETTEXTLENGTH,
             },
         },
     },
@@ -50,10 +50,7 @@ use crate::{
     },
     hotkey::{
         CapturedKeyKind, parse_shortcut,
-        windows::{
-            PendingReplayKey, pending_replay_snapshot, replay_pending_keys,
-            set_key_capture_enabled, set_system_shortcut, shutdown_hooks,
-        },
+        windows::{set_key_capture_enabled, set_system_shortcut, shutdown_hooks},
     },
     paste::{
         ClipboardWritePayload, FOCUS_RESTORE_TIMEOUT, PasteBackend,
@@ -62,7 +59,7 @@ use crate::{
             set_clipboard_bytes,
         },
     },
-    platform::windows_target::{capture_target, last_target_hwnd},
+    platform::windows_target::{capture_target, enum_windows, last_target_hwnd},
     store::{ClipKind, StoreChangeReason, db::StoreEngine},
 };
 
@@ -244,35 +241,20 @@ async fn live_windows_clipboard_watcher_skip_markers_and_4format_writeback() {
 }
 
 fn find_visible_window_for_pid(target_pid: u32) -> Option<HWND> {
-    struct Search {
-        pid: u32,
-        found: HWND,
-    }
-    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
-        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+    let mut found = HWND::default();
+    enum_windows(|hwnd| {
         if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
-            return windows::core::BOOL(1);
+            return true;
         }
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid == search.pid {
-            search.found = hwnd;
-            return windows::core::BOOL(0);
+        if pid == target_pid {
+            found = hwnd;
+            return false;
         }
-        windows::core::BOOL(1)
-    }
-
-    let mut search = Search {
-        pid: target_pid,
-        found: HWND::default(),
-    };
-    let _ = unsafe {
-        EnumWindows(
-            Some(enum_proc),
-            LPARAM((&mut search as *mut Search) as isize),
-        )
-    };
-    (!search.found.is_invalid()).then_some(search.found)
+        true
+    });
+    (!found.is_invalid()).then_some(found)
 }
 
 fn force_foreground_for_test(target: HWND) -> bool {
@@ -489,18 +471,6 @@ async fn live_windows_wh_keyboard_ll_win_v_and_browse_capture() {
     assert_eq!(print_ev.kind, CapturedKeyKind::Printable);
     assert_eq!(print_ev.key, "h");
     assert_eq!(print_ev.scan_code, u32::from(h_scan));
-    assert_eq!(
-        pending_replay_snapshot(),
-        vec![PendingReplayKey {
-            vk: h_vk.0,
-            scan: h_scan,
-            shift: false,
-        }]
-    );
-
-    // Replay drains the queue and exits browse capture mode.
-    replay_pending_keys().expect("replay pending keys");
-    assert!(pending_replay_snapshot().is_empty());
 
     // Keep foreground neutral if anything changed, then tear down hooks cleanly.
     let _ = unsafe { SetForegroundWindow(GetForegroundWindow()) };

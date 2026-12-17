@@ -5,7 +5,9 @@
 
 use std::{
     ffi::c_void,
-    ptr, thread,
+    ptr,
+    sync::Mutex,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -22,24 +24,29 @@ use windows::{
             },
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
             Threading::{
-                GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+                AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess,
+                OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
             },
         },
         UI::{
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-                KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY,
+                KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, SetFocus, VIRTUAL_KEY,
                 VK_CONTROL, VK_LWIN, VK_RWIN, VK_V,
             },
             WindowsAndMessaging::{
-                GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+                GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, MSG,
+                PM_NOREMOVE, PeekMessageW, SetForegroundWindow,
             },
         },
     },
     core::PCWSTR,
 };
 
-use crate::{capture::SELF_WRITE_FORMAT, platform::windows_target::last_target_hwnd};
+use crate::{
+    capture::SELF_WRITE_FORMAT,
+    platform::windows_target::{TargetWindows, gui_thread_info, last_target_windows},
+};
 
 use super::{
     AccessibilityStatus, ClipboardWritePayload, FOCUS_RESTORE_TIMEOUT, PasteBackend, PasteError,
@@ -52,6 +59,10 @@ pub const MYCLIP_SYNTHETIC_EXTRA_INFO: usize = 0x4D59_434C; // "MYCL"
 
 /// Polling interval while waiting for focus restoration or modifier key release.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+// shortcut: Win32 focus can precede editor readiness; prefer a readiness signal if this delay isn't enough.
+const FOCUS_SETTLE_DELAY: Duration = Duration::from_millis(120);
+static LAST_FOCUS_HANDOFF: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Maximum time to wait for `LWin`/`RWin` release before sending `Ctrl+V`.
 const WIN_KEY_RELEASE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -79,7 +90,7 @@ impl PasteBackend for WindowsPasteBackend {
         timeout: Duration,
     ) -> Result<bool, PasteError> {
         restore_focus_windows(
-            last_target_hwnd(),
+            last_target_windows().map(|target| target.hwnd),
             target_pid.or_else(last_target_pid),
             timeout,
         )
@@ -91,7 +102,25 @@ impl PasteBackend for WindowsPasteBackend {
                 "UIPI: foreground window is elevated while MyClip is not".into(),
             ));
         }
+        let target = last_target_windows();
         wait_for_win_keys_released(WIN_KEY_RELEASE_TIMEOUT);
+        let handoff = LAST_FOCUS_HANDOFF
+            .lock()
+            .ok()
+            .and_then(|mut stamp| stamp.take());
+        if let Some(remaining) =
+            handoff.and_then(|stamp| FOCUS_SETTLE_DELAY.checked_sub(stamp.elapsed()))
+        {
+            thread::sleep(remaining);
+        }
+        if !target
+            .as_ref()
+            .is_some_and(|target| is_target_focused(HWND(target.hwnd as *mut c_void), Some(target)))
+        {
+            return Err(PasteError::Platform(
+                "paste target no longer has keyboard focus".into(),
+            ));
+        }
         send_ctrl_v()
     }
 }
@@ -110,7 +139,11 @@ pub fn write_payload_windows(payload: &ClipboardWritePayload) -> Result<(), Past
                 contents.push(ClipboardContent::Text(text.clone()));
             }
             if let Some(html_src) = html {
-                contents.push(ClipboardContent::Html(html_src.clone()));
+                let content = match encode_cf_html_context(html_src) {
+                    Some(bytes) => ClipboardContent::Other("HTML Format".to_owned(), bytes),
+                    None => ClipboardContent::Html(html_src.clone()),
+                };
+                contents.push(content);
             }
             if let Some(rtf_src) = rtf {
                 contents.push(ClipboardContent::Rtf(rtf_src.clone()));
@@ -141,6 +174,39 @@ pub fn write_payload_windows(payload: &ClipboardWritePayload) -> Result<(), Past
         .map_err(|err| PasteError::Platform(err.to_string()))?;
 
     append_custom_clipboard_formats(raw_png)
+}
+
+/// Rebuilds CF_HTML offsets without treating the surrounding HTML as selected content.
+fn encode_cf_html_context(html: &str) -> Option<Vec<u8>> {
+    let html = html.trim_end_matches('\0');
+    // shortcut: history stores HTML context, not the original offsets. Retain raw CF_HTML if markerless sources need exact round-trips.
+    let (_, after_start) = html.split_once("<!--StartFragment")?;
+    let fragment_and_suffix = after_start
+        .strip_prefix("-->")
+        .or_else(|| after_start.strip_prefix(" -->"))?;
+    let (fragment, after_end) = fragment_and_suffix.split_once("<!--EndFragment")?;
+    if !after_end.starts_with("-->") && !after_end.starts_with(" -->") {
+        return None;
+    }
+
+    let header = |start_html, end_html, start_fragment, end_fragment| {
+        format!(
+            "Version:0.9\r\nStartHTML:{start_html:010}\r\nEndHTML:{end_html:010}\r\nStartFragment:{start_fragment:010}\r\nEndFragment:{end_fragment:010}\r\n"
+        )
+    };
+    let start_html = header(0, 0, 0, 0).len();
+    let start_fragment = start_html + html.len() - fragment_and_suffix.len();
+    let mut bytes = header(
+        start_html,
+        start_html + html.len(),
+        start_fragment,
+        start_fragment + fragment.len(),
+    )
+    .into_bytes();
+    debug_assert_eq!(bytes.len(), start_html);
+    bytes.extend_from_slice(html.as_bytes());
+    bytes.push(0);
+    Some(bytes)
 }
 
 /// Appends the `SELF_WRITE_FORMAT` marker (and optional raw `"PNG"` bytes) to the
@@ -229,9 +295,8 @@ impl Drop for ClipboardOpenGuard {
     }
 }
 
-/// Restores foreground focus to the recorded target `HWND` (must be called BEFORE
-/// `picker.hide()` while MyClip still holds foreground privileges) and polls up to
-/// `timeout` (capped at 300 ms).
+/// Restores the recorded window and its focused control. Call before `picker.hide()`
+/// while MyClip still has foreground privileges. Polls up to `timeout` (capped at 300 ms).
 pub fn restore_focus_windows(
     target_hwnd_raw: Option<isize>,
     target_pid: Option<i32>,
@@ -261,37 +326,72 @@ pub fn restore_focus_windows(
         return Ok(false);
     }
 
-    if is_target_foreground(target_hwnd, hwnd_pid) {
+    let target = last_target_windows().filter(|target| target.hwnd == hwnd_raw);
+    if is_target_focused(target_hwnd, target.as_ref()) {
         return Ok(true);
     }
 
-    let _ = unsafe { SetForegroundWindow(target_hwnd) };
+    if unsafe { GetForegroundWindow() } != target_hwnd {
+        let _ = unsafe { SetForegroundWindow(target_hwnd) };
+    }
 
     let deadline = Instant::now() + timeout.min(FOCUS_RESTORE_TIMEOUT);
+    let mut focus_to_restore = target.as_ref();
     loop {
-        if is_target_foreground(target_hwnd, hwnd_pid) {
+        if is_target_focused(target_hwnd, target.as_ref()) {
+            if let Ok(mut handoff) = LAST_FOCUS_HANDOFF.lock() {
+                *handoff = Some(Instant::now());
+            }
             return Ok(true);
         }
-        let now = Instant::now();
-        if now >= deadline {
+        if Instant::now() >= deadline {
             return Ok(false);
         }
-        let remaining = deadline.saturating_duration_since(now);
+        if unsafe { GetForegroundWindow() } == target_hwnd
+            && let Some(target) = focus_to_restore.take()
+        {
+            if let Some(hwnd) = target.native_control() {
+                restore_control_focus(target_hwnd, hwnd);
+            } else {
+                target.restore_editor_focus();
+            }
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
         thread::sleep(POLL_INTERVAL.min(remaining));
     }
 }
 
-fn is_target_foreground(target_hwnd: HWND, target_pid: u32) -> bool {
-    let fg = unsafe { GetForegroundWindow() };
-    if fg == target_hwnd {
-        return true;
+fn is_target_focused(target_hwnd: HWND, target: Option<&TargetWindows>) -> bool {
+    let focused_hwnd = target.and_then(TargetWindows::native_control);
+    // Foreground activation can precede restoration of keyboard focus in the target thread.
+    gui_thread_info(0).is_some_and(|info| {
+        info.hwndActive == target_hwnd
+            && !info.hwndFocus.is_invalid()
+            && focused_hwnd.is_none_or(|hwnd| info.hwndFocus == hwnd)
+    }) && target.is_none_or(TargetWindows::editor_has_focus)
+        && unsafe { GetForegroundWindow() } == target_hwnd
+}
+
+fn restore_control_focus(target_hwnd: HWND, focused_hwnd: HWND) {
+    if unsafe { GetAncestor(focused_hwnd, GA_ROOT) } != target_hwnd {
+        return;
     }
-    if fg.is_invalid() {
-        return false;
+    let focus_tid = unsafe { GetWindowThreadProcessId(focused_hwnd, None) };
+    let current_tid = unsafe { GetCurrentThreadId() };
+    if focus_tid == 0 {
+        return;
     }
-    let mut fg_pid = 0u32;
-    unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
-    fg_pid == target_pid
+    let attached = current_tid != focus_tid && {
+        // The paste worker may not have a message queue yet. SetFocus needs a shared queue.
+        let _ = unsafe { PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE) };
+        unsafe { AttachThreadInput(current_tid, focus_tid, true) }.as_bool()
+    };
+    if (current_tid == focus_tid || attached) && unsafe { GetForegroundWindow() } == target_hwnd {
+        let _ = unsafe { SetFocus(Some(focused_hwnd)) };
+    }
+    if attached {
+        let _ = unsafe { AttachThreadInput(current_tid, focus_tid, false) };
+    }
 }
 
 /// Returns `true` when this process is non-elevated and the current foreground window

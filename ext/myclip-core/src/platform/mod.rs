@@ -43,7 +43,7 @@ pub struct ScreenRect {
 pub struct CaptureTarget {
     /// Focused text caret rectangle in screen coordinates, or `null` when unavailable.
     pub caret: Option<ScreenRect>,
-    /// Focused text input bounds on macOS when the text caret is unavailable.
+    /// Focused text input bounds when the text caret is unavailable.
     pub focused_input: Option<ScreenRect>,
     /// Current mouse cursor position in screen coordinates.
     pub cursor: ScreenPoint,
@@ -180,8 +180,7 @@ pub fn resolve_app_info(app_id: &str, data_dir: &Path) -> (Option<String>, Optio
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = data_dir;
-        windows_target::resolve_app_info(trimmed)
+        windows_target::resolve_app_info(trimmed, data_dir)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {

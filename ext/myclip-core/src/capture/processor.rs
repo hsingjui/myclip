@@ -262,9 +262,23 @@ fn upsert_and_map(
     clip: NewClip,
     created_thumb: Option<&Path>,
 ) -> Result<CaptureOutcome, StoreError> {
+    #[cfg(target_os = "windows")]
+    let source_app = clip.source_app.clone();
     match store.upsert_clip_blocking(clip) {
-        Ok(UpsertOutcome::Inserted(id)) => Ok(CaptureOutcome::Inserted(id)),
-        Ok(UpsertOutcome::Deduplicated(id)) => Ok(CaptureOutcome::Deduplicated(id)),
+        Ok(UpsertOutcome::Inserted(id)) => {
+            #[cfg(target_os = "windows")]
+            if let Some(app_id) = source_app.as_deref() {
+                let _ = crate::platform::resolve_app_info(app_id, store.data_dir());
+            }
+            Ok(CaptureOutcome::Inserted(id))
+        }
+        Ok(UpsertOutcome::Deduplicated(id)) => {
+            #[cfg(target_os = "windows")]
+            if let Some(app_id) = source_app.as_deref() {
+                let _ = crate::platform::resolve_app_info(app_id, store.data_dir());
+            }
+            Ok(CaptureOutcome::Deduplicated(id))
+        }
         Ok(UpsertOutcome::Skipped) => {
             if let Some(path) = created_thumb {
                 let _ = fs::remove_file(path);
