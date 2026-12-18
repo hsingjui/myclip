@@ -8,10 +8,14 @@ pub mod hotkey;
 pub mod paste;
 pub mod platform;
 pub mod store;
+#[cfg(windows)]
+mod windows_updater;
 
 /// Registers native modules exported to TypeScript (`import ... from "myclip-core"`).
 #[native_module("myclip-core")]
 fn native(registry: &mut Registry) {
+    #[cfg(windows)]
+    nsh_core::runtime::set_updater_transport(windows_updater::get);
     registry.module::<store::Store>();
     registry.module::<capture::Capture>();
     registry.module::<paste::Paste>();
