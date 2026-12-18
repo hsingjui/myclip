@@ -293,33 +293,66 @@ export function PickerSurface(props: { drawerY: AnimatedValue }) {
 					</>
 				)}
 			</If>
-			<View
-				class="absolute inset-0 overflow-hidden"
-				classList={{
-					"rounded-t-[10px]": isMacUi(),
-					"rounded-t-[12px]": !isMacUi(),
-				}}
+			<If
+				when={surface().windowsBackdrop}
+				else={
+					<View
+						class="absolute inset-0 overflow-hidden"
+						classList={{
+							"rounded-t-[10px]": isMacUi(),
+							"rounded-t-[12px]": !isMacUi(),
+						}}
+					>
+						{/* Single unbroken rounded bottom shell slides with drawerY at full opacity so corners stay rounded on every frame. */}
+						<View
+							macos={{ backdrop: surface().macosBackdrop }}
+							class="absolute right-0 left-0"
+							classList={{
+								"rounded-b-[10px]": isMacUi(),
+								"rounded-b-[12px]": !isMacUi(),
+							}}
+							style={{
+								top: 0,
+								bottom: -overhang(),
+								glassEffect: surface().glassEffect,
+								glassTintColor: surface().glassTintColor,
+								backdropFilter: surface().backdropFilter,
+								backgroundColor: surface().backgroundColor,
+								transform: [{ translateY: props.drawerY }],
+							}}
+						/>
+					</View>
+				}
 			>
-				{/* Single unbroken rounded bottom shell slides with drawerY at full opacity so corners stay rounded on every frame. */}
-				<View
-					macos={{ backdrop: surface().macosBackdrop }}
-					windows={{ backdrop: surface().windowsBackdrop }}
-					class="absolute right-0 left-0"
-					classList={{
-						"rounded-b-[10px]": isMacUi(),
-						"rounded-b-[12px]": !isMacUi(),
-					}}
-					style={{
-						top: 0,
-						bottom: -overhang(),
-						glassEffect: surface().glassEffect,
-						glassTintColor: surface().glassTintColor,
-						backdropFilter: surface().backdropFilter,
-						backgroundColor: surface().backgroundColor,
-						transform: [{ translateY: props.drawerY }],
-					}}
-				/>
-			</View>
+				{(backdrop) => (
+					<>
+						{/* Windows blur clips to an ancestor's bounding rect, so give the top cap its own rounded corners instead of relying on parent clipping. */}
+						<View
+							windows={{ backdrop: backdrop() }}
+							class="absolute top-0 right-0 left-0 rounded-t-[12px]"
+							style={{
+								height: SHADOW_SPLIT_Y,
+								backgroundColor: surface().backgroundColor,
+							}}
+						/>
+						<View
+							class="absolute right-0 bottom-0 left-0 overflow-hidden"
+							style={{ top: SHADOW_SPLIT_Y }}
+						>
+							<View
+								windows={{ backdrop: backdrop() }}
+								class="absolute right-0 left-0 rounded-b-[12px]"
+								style={{
+									top: -SHADOW_SPLIT_Y,
+									bottom: -overhang(),
+									backgroundColor: surface().backgroundColor,
+									transform: [{ translateY: props.drawerY }],
+								}}
+							/>
+						</View>
+					</>
+				)}
+			</If>
 			<View
 				class="absolute top-0 right-0 left-0 border-x border-t"
 				classList={{
