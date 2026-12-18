@@ -138,6 +138,8 @@ function createStoreStub(initialItems: ClipItem[]) {
 		trimWhitespace: boolean;
 		stripTrackingParams: boolean;
 	}> = [];
+	const pruneCalls: Array<{ keepPinned: boolean }> = [];
+	const clearCalls: Array<{ since?: number; keepPinned: boolean }> = [];
 	let captureCalls = 0;
 
 	function filterItems(query: ClipListQuery): ClipItem[] {
@@ -182,6 +184,13 @@ function createStoreStub(initialItems: ClipItem[]) {
 				cleanupDeferredCalls.push(deferred);
 			},
 			"Store.setLimits": () => {},
+			"Store.clear": (opts: { since?: number; keepPinned: boolean }) => {
+				clearCalls.push(opts);
+			},
+			"Store.prune": (opts: { keepPinned: boolean }) => {
+				pruneCalls.push(opts);
+				return { removedClips: 0, freedBytes: 0, removedOrphans: 0 };
+			},
 			"Store.setCaptureOptions": (opts: {
 				saveImages: boolean;
 				saveFiles: boolean;
@@ -231,6 +240,8 @@ function createStoreStub(initialItems: ClipItem[]) {
 		copyOpts,
 		captureOptionCalls,
 		pasteOptionCalls,
+		pruneCalls,
+		clearCalls,
 		getCaptureCalls: () => captureCalls,
 	};
 }
@@ -1317,7 +1328,7 @@ describe("settings pages & runtime wiring", () => {
 		expect(stub.copyOpts[1]).toEqual({ id: 1, opts: { plain: false } });
 	});
 
-	test("shows a clear-history failure and returns to idle", async () => {
+	test("requires custom confirmation before clearing history and handles failure", async () => {
 		const stub = createStoreStub(makeSampleClips());
 		const app = await open("./App.tsx", {
 			platform: "macos",
@@ -1327,8 +1338,11 @@ describe("settings pages & runtime wiring", () => {
 				...stub.modules,
 				"myclip-core": {
 					...stub.modules["myclip-core"],
-					"Store.clear": () => {
-						throw new Error("disk full");
+					"Store.clear": (opts: { since?: number; keepPinned: boolean }) => {
+						stub.clearCalls.push(opts);
+						if (stub.clearCalls.length > 1) {
+							throw new Error("disk full");
+						}
 					},
 				},
 			},
@@ -1336,13 +1350,151 @@ describe("settings pages & runtime wiring", () => {
 
 		await openSettingsFromPicker(app);
 		await app.press("label:存储");
-		await app.press("label:清空历史");
+
+		// Cancelling the custom confirmation dialog must not call Store.clear.
+		await app.press("id:settings-clear-now");
+		expect(app.shows("id:confirm-dialog-card")).toBe(true);
+		const findByTestId = (
+			nodes: ReturnType<typeof app.layoutTree>,
+			id: string,
+		): ReturnType<typeof app.layoutTree>[number] | null => {
+			for (const node of nodes) {
+				if (node.testID === id) return node;
+				const found = findByTestId(node.children, id);
+				if (found) return found;
+			}
+			return null;
+		};
+		const cardNode = findByTestId(app.layoutTree(), "confirm-dialog-card");
+		expect(cardNode).not.toBeNull();
+		expect(cardNode!.frame.x).toBeGreaterThan(100);
+		expect(cardNode!.frame.y).toBeGreaterThan(100);
+		expect(cardNode!.frame.width).toBe(400);
+		expect(app.texts()).toContain("确认清空历史？");
+		expect(app.texts()).toContain("清空范围：全部");
+		expect(app.texts()).toContain("收藏项目：保留（不清空）");
+		expect(app.shows("id:confirm-dialog-warning")).toBe(false);
+		expect(app.dialogs()).toHaveLength(0);
+
+		await app.press("id:confirm-dialog-cancel");
+		expect(app.shows("id:confirm-dialog-card")).toBe(false);
+		expect(stub.clearCalls).toHaveLength(0);
+
+		// Confirming with 含收藏 enabled shows warning and passes keepPinned: false.
+		await app.press("id:settings-clear-include-pinned");
+		await app.press("id:settings-clear-now");
+		expect(app.shows("id:confirm-dialog-warning")).toBe(true);
+		await app.press("id:confirm-dialog-confirm");
+		await app.clock?.runFor(20);
+		expect(app.shows("id:confirm-dialog-card")).toBe(false);
+		expect(stub.clearCalls).toEqual([{ keepPinned: false }]);
+		expect(app.texts()).toContain("已清空");
+
+		await app.clock?.runFor(1600);
+		expect(app.texts()).toContain("清空历史");
+
+		// Failure surfaces on the button and resets back to idle.
+		await app.press("id:settings-clear-now");
+		await app.press("id:confirm-dialog-confirm");
 		await app.clock?.runFor(20);
 		expect(app.texts()).toContain("清空失败");
 
 		await app.clock?.runFor(1600);
 		expect(app.texts()).toContain("清空历史");
 		expect(app.texts()).not.toContain("清空失败");
+	});
+
+	test("requires custom confirmation before pruning and respects the pinned toggle", async () => {
+		const stub = createStoreStub(makeSampleClips());
+		let pruneCount = 0;
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			locale: "zh-CN",
+			clock: {},
+			modules: {
+				...stub.modules,
+				"myclip-core": {
+					...stub.modules["myclip-core"],
+					"Store.prune": (opts: { keepPinned: boolean }) => {
+						stub.pruneCalls.push(opts);
+						pruneCount += 1;
+						return pruneCount === 1
+							? { removedClips: 3, freedBytes: 96, removedOrphans: 0 }
+							: { removedClips: 0, freedBytes: 0, removedOrphans: 0 };
+					},
+				},
+			},
+		});
+
+		await openSettingsFromPicker(app);
+		await app.press("label:存储");
+		expect(app.shows("id:settings-prune-include-pinned")).toBe(true);
+		expect(app.shows("id:settings-prune-now")).toBe(true);
+
+		// Cancelling the custom confirmation dialog must not invoke Store.prune.
+		await app.press("id:settings-prune-now");
+		expect(app.shows("id:confirm-dialog-card")).toBe(true);
+		expect(app.texts()).toContain("确认立即清理？");
+		expect(app.texts()).toContain("收藏项目：保留（不清理）");
+		expect(app.shows("id:confirm-dialog-warning")).toBe(false);
+		expect(app.dialogs()).toHaveLength(0);
+
+		await app.press("id:confirm-dialog-cancel");
+		expect(app.shows("id:confirm-dialog-card")).toBe(false);
+		expect(stub.pruneCalls).toHaveLength(0);
+
+		// Confirming with default toggle runs Store.prune({ keepPinned: true }).
+		await app.press("id:settings-prune-now");
+		await app.press("id:confirm-dialog-confirm");
+		await app.clock?.runFor(20);
+		expect(app.shows("id:confirm-dialog-card")).toBe(false);
+		expect(stub.pruneCalls).toEqual([{ keepPinned: true }]);
+		expect(app.texts()).toContain("已清理 3 条");
+
+		await app.clock?.runFor(2100);
+		expect(app.texts()).toContain("立即清理");
+
+		// Enabling 清理收藏项目 shows the warning banner and passes keepPinned: false.
+		await app.press("id:settings-prune-include-pinned");
+		await app.press("id:settings-prune-now");
+		expect(app.shows("id:confirm-dialog-warning")).toBe(true);
+		expect(app.texts()).toContain("收藏项目：一并清理");
+		await app.press("id:confirm-dialog-confirm");
+		await app.clock?.runFor(20);
+		expect(stub.pruneCalls).toEqual([
+			{ keepPinned: true },
+			{ keepPinned: false },
+		]);
+		expect(app.texts()).toContain("无需清理");
+	});
+
+	test("shows a prune failure and returns to idle", async () => {
+		const stub = createStoreStub(makeSampleClips());
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			locale: "zh-CN",
+			clock: {},
+			modules: {
+				...stub.modules,
+				"myclip-core": {
+					...stub.modules["myclip-core"],
+					"Store.prune": () => {
+						throw new Error("io error");
+					},
+				},
+			},
+		});
+
+		await openSettingsFromPicker(app);
+		await app.press("label:存储");
+		await app.press("id:settings-prune-now");
+		await app.press("id:confirm-dialog-confirm");
+		await app.clock?.runFor(20);
+		expect(app.texts()).toContain("清理失败");
+
+		await app.clock?.runFor(2100);
+		expect(app.texts()).toContain("立即清理");
+		expect(app.texts()).not.toContain("清理失败");
 	});
 
 	test("rolls the page back when a page fetch fails", async () => {

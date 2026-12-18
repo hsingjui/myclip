@@ -6,6 +6,8 @@ import type {
 	ClipListQuery,
 	ClipListResult,
 	ClipPreview,
+	PruneOptions,
+	PruneResult,
 	StoreChangeEvent,
 	StoreLimits,
 	StoreUsage,
@@ -40,6 +42,10 @@ export function setClipPinned(
 
 export function clearClips(opts: ClearOptions): Promise<void> {
 	return Store.clear(opts);
+}
+
+export function pruneClips(opts: PruneOptions): Promise<PruneResult> {
+	return Store.prune(opts);
 }
 
 export function setStoreLimits(opts: StoreLimits): Promise<void> {

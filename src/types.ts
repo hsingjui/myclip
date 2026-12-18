@@ -33,6 +33,16 @@ export interface ClearOptions {
 	keepPinned: boolean;
 }
 
+export interface PruneOptions {
+	keepPinned: boolean;
+}
+
+export interface PruneResult {
+	removedClips: number;
+	freedBytes: number;
+	removedOrphans: number;
+}
+
 export interface StoreLimits {
 	maxAgeDays?: number | null;
 	maxCount: number;

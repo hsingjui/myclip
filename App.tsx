@@ -36,6 +36,7 @@ import {
 	activeSettingsPage,
 	bindQuickMenuShortcutHandler,
 	cancelShortcutRecording,
+	dismissSettingsConfirm,
 	initSettings,
 	settingsWindowOpen,
 	unregisterQuickMenuShortcut,
@@ -191,6 +192,7 @@ function App() {
 					settingsWindowOpen.set(event.open);
 					if (!event.open) {
 						cancelShortcutRecording();
+						dismissSettingsConfirm();
 					}
 				}}
 				title={t("settings.windowTitle")}

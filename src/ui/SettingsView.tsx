@@ -1,6 +1,7 @@
 import {
 	cleanup,
 	colorScheme,
+	computed,
 	createMotion,
 	effect,
 	reduceMotion,
@@ -14,6 +15,7 @@ import { t } from "nsh/i18n";
 import type { ViewRef } from "nsh/types";
 import type {
 	SettingRowDef,
+	SettingsConfirmRequest,
 	SettingsIconName,
 	SettingsPageId,
 	SettingsSectionDef,
@@ -25,6 +27,8 @@ import {
 	cancelShortcutRecording,
 	canGoBack,
 	canGoForward,
+	confirmSettingsAction,
+	dismissSettingsConfirm,
 	getQuickMenuMaterialOptions,
 	getSettingsPageSections,
 	goBackSettingsPage,
@@ -32,6 +36,7 @@ import {
 	handleShortcutRecordingKeyDown,
 	initSettings,
 	isMacOS,
+	pendingSettingsConfirm,
 	recordingShortcutKey,
 	selectSettingsPage,
 	settingsNavDirection,
@@ -40,6 +45,7 @@ import {
 	toggleSidebar,
 	visibleSettingsNavItems,
 } from "../core/settings";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Reicon } from "./Icon";
 import {
 	animateLayoutEase,
@@ -159,6 +165,7 @@ function settingRowKey(row: SettingRowDef): string {
 		case "action":
 			return `action:${row.id}`;
 		case "usage":
+		case "prune-history":
 		case "clear-history":
 		case "accessibility-status":
 		case "accessibility-drag":
@@ -281,9 +288,15 @@ export function SettingsView() {
 
 	cleanup(() => {
 		cancelShortcutRecording();
+		dismissSettingsConfirm();
 		contentMotion.stop();
 		titleMotion.stop();
 	});
+
+	const shownConfirm = computed(
+		(previous: SettingsConfirmRequest | null | undefined) =>
+			pendingSettingsConfirm() ?? previous ?? null,
+	);
 
 	return (
 		<View
@@ -423,6 +436,19 @@ export function SettingsView() {
 					</View>
 				</Scroll>
 			</View>
+
+			<ConfirmDialog
+				open={pendingSettingsConfirm() !== null}
+				title={shownConfirm()?.title ?? ""}
+				description={shownConfirm()?.description ?? ""}
+				details={shownConfirm()?.details}
+				warning={shownConfirm()?.warning}
+				confirmLabel={shownConfirm()?.confirmLabel}
+				cancelLabel={shownConfirm()?.cancelLabel}
+				destructive={shownConfirm()?.destructive}
+				onConfirm={confirmSettingsAction}
+				onCancel={dismissSettingsConfirm}
+			/>
 		</View>
 	);
 }

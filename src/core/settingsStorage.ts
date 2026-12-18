@@ -1,7 +1,7 @@
 import type { KeyEvent } from "nsh";
-import type { ClipItem, StoreLimits, StoreUsage } from "../types";
 import { Storage } from "nsh";
 import { t } from "nsh/i18n";
+import type { ClipItem, PruneResult, StoreLimits, StoreUsage } from "../types";
 import { createLogger } from "./logger";
 
 const log = createLogger("settings");
@@ -188,6 +188,141 @@ export function formatUsageSummary(usage: StoreUsage): string {
 	return usage.count === 1
 		? t("settings.storage.usageSummaryOne", { size })
 		: t("settings.storage.usageSummary", { count: usage.count, size });
+}
+
+function formatByteLimitLabel(bytes: number): string {
+	if (bytes <= 0) {
+		return t("common.unlimited");
+	}
+	const gb = 1024 * 1024 * 1024;
+	const mb = 1024 * 1024;
+	if (bytes >= gb && bytes % gb === 0) {
+		return `${bytes / gb} GB`;
+	}
+	if (bytes >= mb && bytes % mb === 0) {
+		return `${bytes / mb} MB`;
+	}
+	return formatByteSize(bytes);
+}
+
+export interface ConfirmContent {
+	title: string;
+	description: string;
+	details: string[];
+	warning?: string;
+	confirmLabel: string;
+}
+
+/**
+ * Builds the confirmation dialog content shown before running an on-demand rule-based cleanup.
+ */
+export function buildPruneConfirmContent(
+	values: StorageLimitSettings & { storageSaveImages: boolean },
+	includePinned: boolean,
+): ConfirmContent {
+	const limits = settingsToStoreLimits(values);
+	const retentionValue =
+		limits.maxAgeDays == null
+			? t("common.forever")
+			: limits.maxAgeDays === 1
+				? t("settings.option.retentionDays.one")
+				: t("settings.option.retentionDays.many", { count: limits.maxAgeDays });
+	const maxItemsValue =
+		limits.maxCount === 0
+			? t("common.unlimited")
+			: t("settings.option.maxItems.many", { count: limits.maxCount });
+	const details = [
+		t("settings.storage.confirmPrune.detailRetention", {
+			value: retentionValue,
+		}),
+		t("settings.storage.confirmPrune.detailMaxItems", {
+			value: maxItemsValue,
+		}),
+		t("settings.storage.confirmPrune.detailMaxBytes", {
+			value: formatByteLimitLabel(limits.maxBytes),
+		}),
+	];
+	if (values.storageSaveImages) {
+		details.push(
+			t("settings.storage.confirmPrune.detailMaxImageBytes", {
+				value: formatByteLimitLabel(limits.maxImageBytes),
+			}),
+		);
+	}
+	details.push(
+		t("settings.storage.confirmPrune.detailPinned", {
+			value: includePinned
+				? t("settings.storage.confirmPrune.pinnedInclude")
+				: t("settings.storage.confirmPrune.pinnedKeep"),
+		}),
+	);
+	return {
+		title: t("settings.storage.confirmPrune.title"),
+		description: t("settings.storage.confirmPrune.description"),
+		details,
+		warning: includePinned
+			? t("settings.storage.confirmPrune.warning")
+			: undefined,
+		confirmLabel: t("settings.storage.confirmPrune.confirmLabel"),
+	};
+}
+
+function getClearRangeLabel(range: ClearHistoryRange): string {
+	switch (range) {
+		case "1h":
+			return t("settings.option.clearRange.oneHour");
+		case "today":
+			return t("settings.option.clearRange.today");
+		case "all":
+			return t("settings.option.clearRange.all");
+	}
+}
+
+/**
+ * Builds the confirmation dialog content shown before clearing clipboard history.
+ */
+export function buildClearHistoryConfirmContent(
+	range: ClearHistoryRange,
+	includePinned: boolean,
+): ConfirmContent {
+	const rangeLabel = getClearRangeLabel(range);
+	const description =
+		range === "all"
+			? t("settings.storage.confirmClear.descriptionAll")
+			: range === "1h"
+				? t("settings.storage.confirmClear.descriptionOneHour")
+				: t("settings.storage.confirmClear.descriptionToday");
+	return {
+		title: t("settings.storage.confirmClear.title"),
+		description,
+		details: [
+			t("settings.storage.confirmClear.detailRange", { value: rangeLabel }),
+			t("settings.storage.confirmClear.detailPinned", {
+				value: includePinned
+					? t("settings.storage.confirmClear.pinnedInclude")
+					: t("settings.storage.confirmClear.pinnedKeep"),
+			}),
+		],
+		warning: includePinned
+			? t("settings.storage.confirmClear.warning")
+			: undefined,
+		confirmLabel: t("settings.storage.confirmClear.confirmLabel"),
+	};
+}
+
+/**
+ * Formats the transient button feedback label after an on-demand cleanup finishes.
+ */
+export function formatPruneDoneLabel(result: PruneResult): string {
+	if (result.removedClips > 0) {
+		return result.removedClips === 1
+			? t("settings.storage.prune.doneCountOne")
+			: t("settings.storage.prune.doneCount", { count: result.removedClips });
+	}
+	if (result.removedOrphans > 0) {
+		return t("settings.storage.prune.doneOrphans");
+	}
+	return t("settings.storage.prune.doneNothing");
 }
 
 const MODIFIER_ONLY_KEYS = new Set([

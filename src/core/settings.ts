@@ -1,8 +1,8 @@
 import type { KeyEvent } from "nsh";
 import { Clipboard, computed, platform, setColorScheme, signal } from "nsh";
 import { Application } from "nsh/desktop";
-import type { StoreUsage } from "../types";
 import { setLocale, t } from "nsh/i18n";
+import type { PruneResult, StoreUsage } from "../types";
 import { recordWindowsShortcut } from "./hotkey";
 import { createLogger } from "./logger";
 import { openAccessibilitySettings, setPasteOptions } from "./paste";
@@ -17,11 +17,14 @@ import {
 	setShortcutConflict,
 	suspendQuickMenuShortcut,
 } from "./quickMenuShortcut";
-import type { ClearHistoryRange } from "./settingsStorage";
+import type { ClearHistoryRange, ConfirmContent } from "./settingsStorage";
 import {
+	buildClearHistoryConfirmContent,
+	buildPruneConfirmContent,
 	clipboardTextMatchesDeletedClip,
 	computeClearSince,
 	DEFAULT_STORE_LIMITS,
+	formatPruneDoneLabel,
 	formatShortcutLabel,
 	formatUsageSummary,
 	keyEventToShortcut,
@@ -35,6 +38,7 @@ import {
 	getStoreUsage,
 	listClips,
 	onStoreChange,
+	pruneClips,
 	setStoreCaptureOptions,
 	setStoreLimits,
 } from "./store";
@@ -46,7 +50,7 @@ export type SettingsPageId =
 	| "permissions"
 	| "quick-menu"
 	| "paste"
-	| "storage"
+	| "storage";
 
 export type SettingsIconName =
 	| "settings"
@@ -245,6 +249,10 @@ export type SettingRowDef =
 	  }
 	| {
 			kind: "usage";
+			label: string;
+	  }
+	| {
+			kind: "prune-history";
 			label: string;
 	  }
 	| {
@@ -644,6 +652,10 @@ export function getSettingsPageSections(
 								label: t("settings.row.usage"),
 							},
 							{
+								kind: "prune-history",
+								label: t("settings.row.pruneHistory"),
+							},
+							{
 								kind: "clear-history",
 								label: t("settings.row.clearHistory"),
 							},
@@ -685,6 +697,24 @@ export const clearHistoryRange = signal<ClearHistoryRange>("all");
 export const clearHistoryIncludePinned = signal(false);
 export type ClearHistoryStatus = "idle" | "pending" | "done" | "error";
 export const clearHistoryStatus = signal<ClearHistoryStatus>("idle");
+export const pruneIncludePinned = signal(false);
+export type PruneHistoryStatus = "idle" | "pending" | "done" | "error";
+export const pruneHistoryStatus = signal<PruneHistoryStatus>("idle");
+const pruneHistoryLastResult = signal<PruneResult | null>(null);
+export const pruneHistoryDoneLabel = computed(() => {
+	const result = pruneHistoryLastResult();
+	return result
+		? formatPruneDoneLabel(result)
+		: t("settings.storage.prune.done");
+});
+export interface SettingsConfirmRequest extends ConfirmContent {
+	kind: "prune" | "clear";
+	cancelLabel: string;
+	destructive: boolean;
+}
+export const pendingSettingsConfirm = signal<SettingsConfirmRequest | null>(
+	null,
+);
 export const recordingShortcutKey = signal<ShortcutSettingKey | null>(null);
 
 export {
@@ -694,6 +724,7 @@ export {
 } from "./quickMenuShortcut";
 
 let clearHistoryResetTimer: ReturnType<typeof setTimeout> | null = null;
+let pruneHistoryResetTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const storeUsageLabel = computed(() => formatUsageSummary(storeUsage()));
 
@@ -857,6 +888,7 @@ export function selectSettingsPage(pageId: SettingsPageId) {
 		return;
 	}
 	cancelShortcutRecording();
+	dismissSettingsConfirm();
 	settingsNavDirection.set("tab");
 	const next = navHistory().slice(0, navHistoryIndex() + 1);
 	next.push(pageId);
@@ -875,6 +907,7 @@ export function goBackSettingsPage() {
 		return;
 	}
 	cancelShortcutRecording();
+	dismissSettingsConfirm();
 	settingsNavDirection.set("back");
 	navHistoryIndex.update((index) => index - 1);
 }
@@ -884,6 +917,7 @@ export function goForwardSettingsPage() {
 		return;
 	}
 	cancelShortcutRecording();
+	dismissSettingsConfirm();
 	settingsNavDirection.set("forward");
 	navHistoryIndex.update((index) => index + 1);
 }
@@ -1012,6 +1046,85 @@ export function isSettingModified(key: SettingKey): boolean {
 	return settingsValues()[key] !== DEFAULT_SETTINGS[key];
 }
 
+export function dismissSettingsConfirm(): void {
+	if (pendingSettingsConfirm() !== null) {
+		pendingSettingsConfirm.set(null);
+	}
+}
+
+export function requestPruneHistoryConfirm(): void {
+	if (pruneHistoryStatus() === "pending" || pendingSettingsConfirm() !== null) {
+		return;
+	}
+	const content = buildPruneConfirmContent(
+		settingsValues(),
+		pruneIncludePinned(),
+	);
+	pendingSettingsConfirm.set({
+		kind: "prune",
+		...content,
+		cancelLabel: t("common.cancel"),
+		destructive: true,
+	});
+}
+
+export function requestClearHistoryConfirm(): void {
+	if (clearHistoryStatus() === "pending" || pendingSettingsConfirm() !== null) {
+		return;
+	}
+	const content = buildClearHistoryConfirmContent(
+		clearHistoryRange(),
+		clearHistoryIncludePinned(),
+	);
+	pendingSettingsConfirm.set({
+		kind: "clear",
+		...content,
+		cancelLabel: t("common.cancel"),
+		destructive: true,
+	});
+}
+
+export function confirmSettingsAction(): void {
+	const request = pendingSettingsConfirm();
+	if (!request) {
+		return;
+	}
+	pendingSettingsConfirm.set(null);
+	if (request.kind === "prune") {
+		void pruneHistoryNow();
+	} else {
+		void clearHistoryNow();
+	}
+}
+
+export async function pruneHistoryNow(): Promise<void> {
+	if (pruneHistoryStatus() === "pending") {
+		return;
+	}
+	const includePinned = pruneIncludePinned();
+	if (pruneHistoryResetTimer !== null) {
+		clearTimeout(pruneHistoryResetTimer);
+		pruneHistoryResetTimer = null;
+	}
+	pruneHistoryStatus.set("pending");
+	let outcome: PruneHistoryStatus = "error";
+	try {
+		const result = await pruneClips({ keepPinned: !includePinned });
+		pruneHistoryLastResult.set(result);
+		await refreshStoreUsage();
+		outcome = "done";
+	} catch (error) {
+		log.error("failed to prune history", error);
+		// Surface the failure on the button instead of an unhandled rejection.
+	} finally {
+		pruneHistoryStatus.set(outcome);
+		pruneHistoryResetTimer = setTimeout(() => {
+			pruneHistoryResetTimer = null;
+			pruneHistoryStatus.set("idle");
+		}, 2000);
+	}
+}
+
 export async function clearHistoryNow(): Promise<void> {
 	if (clearHistoryStatus() === "pending") {
 		return;
@@ -1029,18 +1142,18 @@ export async function clearHistoryNow(): Promise<void> {
 
 		// Per docs/technical-design.md §2.5: when clearing all history, also clear
 		// the system clipboard if its current text belongs to a deleted clip.
-		let shouldClearSystemClipboard = false;
+		let clipboardTextToClear: string | undefined;
 		if (since === undefined) {
 			try {
 				if (await Clipboard.hasText()) {
 					const currentText = await Clipboard.readText();
 					if (currentText.trim().length > 0) {
 						const { items } = await listClips({ limit: 50 });
-						shouldClearSystemClipboard = clipboardTextMatchesDeletedClip(
-							currentText,
-							items,
-							keepPinned,
-						);
+						if (
+							clipboardTextMatchesDeletedClip(currentText, items, keepPinned)
+						) {
+							clipboardTextToClear = currentText;
+						}
 					}
 				}
 			} catch {
@@ -1049,11 +1162,13 @@ export async function clearHistoryNow(): Promise<void> {
 		}
 
 		await clearClips({ since, keepPinned });
-		if (shouldClearSystemClipboard) {
+		if (clipboardTextToClear !== undefined) {
 			try {
-				await Clipboard.writeText("");
+				if ((await Clipboard.readText()) === clipboardTextToClear) {
+					await Clipboard.writeText("");
+				}
 			} catch {
-				// Ignore clipboard write failures.
+				// Ignore clipboard access failures.
 			}
 		}
 		await refreshStoreUsage();
