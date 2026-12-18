@@ -5,6 +5,7 @@ import {
 	createMotion,
 	effect,
 	Image,
+	platform,
 	Scroll,
 	signal,
 	Text,
@@ -22,7 +23,7 @@ import {
 	selectedIndex,
 	targetAppName,
 } from "../core/clipboard";
-import type { PreviewLayout } from "../core/positioning";
+import { popupShadowPad, type PreviewLayout } from "../core/positioning";
 import { settingsValues } from "../core/settings";
 import type { ClipItem, ClipPreview, PreviewFileEntry } from "../types";
 import {
@@ -457,6 +458,10 @@ interface ActivePreviewState {
 	layout: PreviewLayout;
 }
 
+function isMacUi(): boolean {
+	return platform.os === "macos";
+}
+
 function PreviewCard(props: { state: () => ActivePreviewState }) {
 	const initialLayout = props.state().layout;
 	const cardMotion = createMotion({
@@ -503,58 +508,82 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 	const surface = computed(() => quickMenuSurface());
 
 	return (
-		<View class="relative min-h-0 flex-1" style={cardMotion.style}>
+		<View
+			class="min-h-0 flex-1"
+			style={{
+				paddingTop: popupShadowPad().top,
+				paddingRight: popupShadowPad().right,
+				paddingBottom: popupShadowPad().bottom,
+				paddingLeft: popupShadowPad().left,
+			}}
+		>
 			<View
-				testID="picker-preview"
-				macos={{ backdrop: surface().macosBackdrop }}
-				windows={{ backdrop: surface().windowsBackdrop }}
-				class="min-h-0 flex-1 overflow-hidden rounded-[12px] border"
+				class="relative min-h-0 flex-1"
+				classList={{
+					"rounded-[10px]": isMacUi(),
+					"rounded-[12px]": !isMacUi(),
+				}}
 				style={{
-					glassEffect: surface().glassEffect,
-					glassTintColor: surface().glassTintColor,
-					backdropFilter: surface().backdropFilter,
-					backgroundColor: surface().backgroundColor,
-					borderColor: surface().borderColor,
+					...cardMotion.style,
+					boxShadow: surface().boxShadow,
 				}}
 			>
-				<View class="min-h-0 flex-1" style={bodyMotion.style}>
-					<If when={isImagePreview(props.state().detail)}>
-						<ImagePreviewBody
-							detail={props.state().detail}
-							fallbackThumbUrl={resolveThumbnailUrl(props.state().item.meta)}
-							contentWidth={props.state().layout.cardSize.width - 24}
-							contentHeight={
-								props.state().layout.cardSize.height -
-								PREVIEW_FOOTER_HEIGHT -
-								18
+				<View
+					testID="picker-preview"
+					macos={{ backdrop: surface().macosBackdrop }}
+					windows={{ backdrop: surface().windowsBackdrop }}
+					class="min-h-0 flex-1 overflow-hidden border"
+					classList={{
+						"rounded-[10px]": isMacUi(),
+						"rounded-[12px]": !isMacUi(),
+					}}
+					style={{
+						glassEffect: surface().glassEffect,
+						glassTintColor: surface().glassTintColor,
+						backdropFilter: surface().backdropFilter,
+						backgroundColor: surface().backgroundColor,
+						borderColor: surface().borderColor,
+					}}
+				>
+					<View class="min-h-0 flex-1" style={bodyMotion.style}>
+						<If when={isImagePreview(props.state().detail)}>
+							<ImagePreviewBody
+								detail={props.state().detail}
+								fallbackThumbUrl={resolveThumbnailUrl(props.state().item.meta)}
+								contentWidth={props.state().layout.cardSize.width - 24}
+								contentHeight={
+									props.state().layout.cardSize.height -
+									PREVIEW_FOOTER_HEIGHT -
+									18
+								}
+							/>
+						</If>
+						<If
+							when={
+								props.state().detail.kind === "files" &&
+								!isImagePreview(props.state().detail)
 							}
-						/>
-					</If>
-					<If
-						when={
-							props.state().detail.kind === "files" &&
-							!isImagePreview(props.state().detail)
-						}
-					>
-						<FilesPreviewBody
-							detail={props.state().detail}
-							fallbackText={props.state().item.preview}
-						/>
-					</If>
-					<If
-						when={
-							props.state().detail.kind === "text" ||
-							props.state().detail.kind === "rich"
-						}
-					>
-						<TextPreviewBody detail={props.state().detail} />
-					</If>
-				</View>
+						>
+							<FilesPreviewBody
+								detail={props.state().detail}
+								fallbackText={props.state().item.preview}
+							/>
+						</If>
+						<If
+							when={
+								props.state().detail.kind === "text" ||
+								props.state().detail.kind === "rich"
+							}
+						>
+							<TextPreviewBody detail={props.state().detail} />
+						</If>
+					</View>
 
-				<PreviewFooter
-					item={props.state().item}
-					detail={props.state().detail}
-				/>
+					<PreviewFooter
+						item={props.state().item}
+						detail={props.state().detail}
+					/>
+				</View>
 			</View>
 		</View>
 	);

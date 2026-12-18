@@ -23,7 +23,9 @@ import {
 	computePickerPosition,
 	computePickerPositionFromTray,
 	computePreviewLayout,
+	expandBoundsForShadow,
 	findDisplayForPoint,
+	insetBoundsFromShadow,
 	type PickerFallbackPosition,
 	type PickerPopupPosition,
 	type PreviewLayout,
@@ -47,14 +49,28 @@ const PREVIEW_CACHE_MAX = 32;
 export const DEFAULT_SUMMON_SHORTCUT = "mod+shift+v";
 export const CLIP_ROW_HEIGHT = 34;
 export const CLIP_IMAGE_ROW_HEIGHT = 48;
-const IMAGE_ROW_EXTRA_HEIGHT = CLIP_IMAGE_ROW_HEIGHT - CLIP_ROW_HEIGHT;
-const BASE_LIST_HEIGHT = PAGE_SIZE * CLIP_ROW_HEIGHT + 12;
+export const MACOS_CLIP_IMAGE_ROW_HEIGHT = 44;
 const FOOTER_EXTRA_HEIGHT = 38;
 const HOVER_LEAVE_DELAY_MS = 80;
 const WARM_REFRESH_DEBOUNCE_MS = 100;
 const FOOTER_COLLAPSE_SETTLE_MS = 200;
 export const PICKER_SIZE = { width: 368, height: 388 } as const;
+export const MACOS_PICKER_SIZE = { width: 368, height: 386 } as const;
 export const PREVIEW_FOOTER_HEIGHT = 56;
+
+export function clipImageRowHeight(): number {
+	return platform.os === "macos"
+		? MACOS_CLIP_IMAGE_ROW_HEIGHT
+		: CLIP_IMAGE_ROW_HEIGHT;
+}
+
+export function pickerBaseSize(): Size {
+	return platform.os === "macos" ? MACOS_PICKER_SIZE : PICKER_SIZE;
+}
+
+function baseListHeight(): number {
+	return PAGE_SIZE * CLIP_ROW_HEIGHT + (platform.os === "macos" ? 10 : 12);
+}
 
 export function rowIndexToDigit(index: number): number {
 	return (index + 1) % 10;
@@ -188,19 +204,20 @@ export const clipRowGap = computed(() =>
 
 export const clipListHeight = computed(
 	() =>
-		BASE_LIST_HEIGHT +
+		baseListHeight() +
 		Math.max(0, clipItems().length - 1) * clipRowGap() +
-		imageRowsCount() * IMAGE_ROW_EXTRA_HEIGHT,
+		imageRowsCount() * (clipImageRowHeight() - CLIP_ROW_HEIGHT),
 );
 
 export const pickerSize = computed<Size>(() => {
+	const base = pickerBaseSize();
 	const extra =
 		clipListHeight() -
-		BASE_LIST_HEIGHT +
+		baseListHeight() +
 		(pickerFooterVisible() ? FOOTER_EXTRA_HEIGHT : 0);
 	return {
-		width: PICKER_SIZE.width,
-		height: PICKER_SIZE.height + extra,
+		width: base.width,
+		height: base.height + extra,
 	};
 });
 
@@ -215,7 +232,7 @@ export const pickerBounds = computed<Bounds>(() => {
 		return { origin, size };
 	}
 	const { origin: visOrigin, size: visSize } = display.visibleBounds;
-	const maxHeight = Math.max(PICKER_SIZE.height, visSize.height - 16);
+	const maxHeight = Math.max(pickerBaseSize().height, visSize.height - 16);
 	const height = Math.min(size.height, maxHeight);
 	const maxY = visOrigin.y + visSize.height - height;
 	const y = Math.max(visOrigin.y, Math.min(origin.y, maxY));
@@ -461,7 +478,8 @@ export function setClipRowBounds(
 	clipRowBoundsVersion.update((v) => v + 1);
 }
 
-export function handlePickerBoundsChange(bounds: Bounds): void {
+export function handlePickerBoundsChange(windowBounds: Bounds): void {
+	const bounds = insetBoundsFromShadow(windowBounds);
 	const applied = lastAppliedPickerBounds;
 	if (
 		applied &&
@@ -538,15 +556,14 @@ const previewAnchorRowCenterY = computed<number>(() => {
 		return clipListOffsetY() + measured.y + measured.height / 2;
 	}
 	const gap = clipRowGap();
-	let y = 8;
+	const imageRowH = clipImageRowHeight();
+	let y = platform.os === "macos" ? 6 : 8;
 	for (let i = 0; i < resolvedIdx && i < items.length; i += 1) {
-		y +=
-			(hasImageThumbnail(items[i]) ? CLIP_IMAGE_ROW_HEIGHT : CLIP_ROW_HEIGHT) +
-			gap;
+		y += (hasImageThumbnail(items[i]) ? imageRowH : CLIP_ROW_HEIGHT) + gap;
 	}
 	const rowH =
 		items[resolvedIdx] && hasImageThumbnail(items[resolvedIdx])
-			? CLIP_IMAGE_ROW_HEIGHT
+			? imageRowH
 			: CLIP_ROW_HEIGHT;
 	return y + rowH / 2;
 });
@@ -583,7 +600,7 @@ export function syncPreviewWindow(): void {
 		}
 		return;
 	}
-	win.setBounds(layout.windowBounds);
+	win.setBounds(expandBoundsForShadow(layout.windowBounds));
 	if (!previewWindowShown) {
 		previewWindowShown = true;
 		win.show();
@@ -967,7 +984,7 @@ export function syncPickerWindowSize(): void {
 		return;
 	}
 	lastAppliedPickerBounds = bounds;
-	win.setBounds({ origin: bounds.origin, size: bounds.size });
+	win.setBounds(expandBoundsForShadow(bounds));
 }
 
 export function showPicker(options?: { trayBounds?: Bounds | null }): void {
@@ -1062,7 +1079,7 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 	if (isAvailable) {
 		const win = Window.get("picker");
 		if (win) {
-			win.setBounds({ origin, size });
+			win.setBounds(expandBoundsForShadow({ origin, size }));
 			win.show();
 			// Per Stage 0 macOS V1/V2: non-activating NSPanel must be focused after show()
 			// to become key window and receive keyboard/IME input without activating the app.

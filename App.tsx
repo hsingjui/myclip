@@ -1,10 +1,11 @@
-import { cleanup, computed, effect, mount, platform } from "nsh";
+import { cleanup, computed, effect, mount, platform, setTheme } from "nsh";
 import { Application, isAvailable, Window } from "nsh/desktop";
+import nshConfig from "./nsh.json";
 import {
 	fetchPickerPage,
 	handlePickerBoundsChange,
 	handlePickerFocusChange,
-	PICKER_SIZE,
+	pickerBaseSize,
 	pickerFocusable,
 	pickerVisible,
 	previewLayout,
@@ -27,6 +28,10 @@ import {
 	setPermissionsSettingsVisible,
 } from "./src/core/permissions";
 import {
+	expandSizeForShadow,
+	usesCustomPopupShadow,
+} from "./src/core/positioning";
+import {
 	activeSettingsPage,
 	bindQuickMenuShortcutHandler,
 	cancelShortcutRecording,
@@ -41,6 +46,19 @@ import { PreviewView } from "./src/ui/PreviewView";
 import { SettingsView } from "./src/ui/SettingsView";
 
 function App() {
+	if (platform.os === "macos") {
+		const macosThemeVars: Record<string, string | number> = {
+			...nshConfig.theme.cssVars.theme,
+		};
+		delete macosThemeVars["font-sans"];
+		setTheme({
+			cssVars: {
+				...nshConfig.theme.cssVars,
+				theme: macosThemeVars,
+			},
+		});
+	}
+
 	settingsWindowOpen.set(false);
 
 	if (isAvailable) {
@@ -124,9 +142,9 @@ function App() {
 				closeOnEscape={false}
 				closeOnBlur={false}
 				title="MyClip"
-				defaultSize={PICKER_SIZE}
+				defaultSize={expandSizeForShadow(pickerBaseSize())}
 				transparent
-				shadow
+				shadow={!usesCustomPopupShadow()}
 				onBoundsChange={(event) => handlePickerBoundsChange(event.bounds)}
 				onFocusChange={(event) => handlePickerFocusChange(event.focused)}
 				ref={(win) => {
@@ -149,9 +167,9 @@ function App() {
 				closeOnEscape={false}
 				closeOnBlur={false}
 				title="MyClip Preview"
-				defaultSize={{ width: 368, height: 98 }}
+				defaultSize={expandSizeForShadow({ width: 368, height: 98 })}
 				transparent
-				shadow
+				shadow={!usesCustomPopupShadow()}
 				ref={(win) => {
 					if (isAvailable && !previewLayout()) {
 						win.hide();

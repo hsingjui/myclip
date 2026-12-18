@@ -1,9 +1,76 @@
+import { platform } from "nsh";
 import type { Display } from "nsh/desktop";
 import type { Bounds, Point, Size } from "nsh/types";
 
 export const CARET_VERTICAL_GAP = 4;
 export const CURSOR_OFFSET = 8;
 const MAX_CARET_HEIGHT = 200;
+
+export interface ShadowPad {
+	readonly top: number;
+	readonly right: number;
+	readonly bottom: number;
+	readonly left: number;
+}
+
+/** Transparent outer inset around macOS popup cards reserved for custom drop shadows. */
+const MACOS_POPUP_SHADOW_PAD: ShadowPad = {
+	top: 14,
+	right: 18,
+	bottom: 24,
+	left: 18,
+};
+
+const ZERO_SHADOW_PAD: ShadowPad = {
+	top: 0,
+	right: 0,
+	bottom: 0,
+	left: 0,
+};
+
+export function usesCustomPopupShadow(): boolean {
+	return platform.os === "macos";
+}
+
+export function popupShadowPad(): ShadowPad {
+	return usesCustomPopupShadow() ? MACOS_POPUP_SHADOW_PAD : ZERO_SHADOW_PAD;
+}
+
+export function expandSizeForShadow(size: Size): Size {
+	const pad = popupShadowPad();
+	return {
+		width: size.width + pad.left + pad.right,
+		height: size.height + pad.top + pad.bottom,
+	};
+}
+
+export function expandBoundsForShadow(bounds: Bounds): Bounds {
+	const pad = popupShadowPad();
+	return {
+		origin: {
+			x: bounds.origin.x - pad.left,
+			y: bounds.origin.y - pad.top,
+		},
+		size: {
+			width: bounds.size.width + pad.left + pad.right,
+			height: bounds.size.height + pad.top + pad.bottom,
+		},
+	};
+}
+
+export function insetBoundsFromShadow(bounds: Bounds): Bounds {
+	const pad = popupShadowPad();
+	return {
+		origin: {
+			x: bounds.origin.x + pad.left,
+			y: bounds.origin.y + pad.top,
+		},
+		size: {
+			width: Math.max(0, bounds.size.width - pad.left - pad.right),
+			height: Math.max(0, bounds.size.height - pad.top - pad.bottom),
+		},
+	};
+}
 
 export interface ScreenRect {
 	x: number;

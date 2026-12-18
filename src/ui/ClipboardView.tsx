@@ -19,6 +19,7 @@ import {
 } from "nsh";
 import { Input } from "nsh/base";
 import type {
+	BoxShadowLayer,
 	InputRef,
 	MacOsBackdrop,
 	MacOsBackdropMaterial,
@@ -29,11 +30,11 @@ import {
 	activeCategory,
 	activateClip,
 	bindPickerKeymap,
-	CLIP_IMAGE_ROW_HEIGHT,
 	CLIP_ROW_HEIGHT,
 	cancelHoverPreview,
 	chooseRowContextMenuAction,
 	clearSearch,
+	clipImageRowHeight,
 	clipItems,
 	clipListHeight,
 	clipRowBoundsVersion,
@@ -83,6 +84,7 @@ import {
 	openOnboarding,
 	pasteFallbackNotice,
 } from "../core/permissions";
+import { popupShadowPad, usesCustomPopupShadow } from "../core/positioning";
 import { settingsValues } from "../core/settings";
 import { openSettingsWindow } from "../core/tray";
 import type { ClipItem } from "../types";
@@ -193,6 +195,10 @@ const PICKER_PALETTE = {
 		pillText: "#5f667a",
 		pillSelectedBg: "rgba(255, 255, 255, 0.85)",
 		pillSelectedText: "#505d78",
+		macPillBg: "#eef1fa",
+		macPillText: "#7a8299",
+		macPillSelectedBg: "rgba(255, 255, 255, 0.88)",
+		macPillSelectedText: "#5b6782",
 		fileIconTint: "#5a5f6d",
 		footerPillBg: "#eaedfb",
 		footerPillIcon: "#5f667a",
@@ -210,6 +216,10 @@ const PICKER_PALETTE = {
 		pillText: "#a4a8be",
 		pillSelectedBg: "rgba(255, 255, 255, 0.2)",
 		pillSelectedText: "rgba(255, 255, 255, 0.92)",
+		macPillBg: "#282a36",
+		macPillText: "#8e93aa",
+		macPillSelectedBg: "rgba(255, 255, 255, 0.18)",
+		macPillSelectedText: "rgba(255, 255, 255, 0.9)",
 		fileIconTint: "#c7cad4",
 		footerPillBg: "#2c2e3b",
 		footerPillIcon: "#a4a8be",
@@ -229,6 +239,21 @@ const MACOS_BACKDROP_MATERIALS = new Set<MacOsBackdropMaterial>([
 	"hudWindow",
 ]);
 
+const POPUP_SHADOW_LAYERS: Record<"light" | "dark", BoxShadowLayer[]> = {
+	light: [
+		{ x: 0, y: 4, blur: 14, color: "rgba(0, 0, 0, 0.12)" },
+		{ x: 0, y: 1, blur: 2, color: "rgba(0, 0, 0, 0.06)" },
+	],
+	dark: [
+		{ x: 0, y: 6, blur: 16, color: "rgba(0, 0, 0, 0.42)" },
+		{ x: 0, y: 1, blur: 3, color: "rgba(0, 0, 0, 0.24)" },
+	],
+};
+
+function isMacUi(): boolean {
+	return platform.os === "macos";
+}
+
 export interface QuickMenuSurface {
 	macosBackdrop: MacOsBackdrop | undefined;
 	windowsBackdrop: WindowsBackdrop | undefined;
@@ -237,12 +262,23 @@ export interface QuickMenuSurface {
 	backdropFilter: string | undefined;
 	backgroundColor: string;
 	borderColor: string;
+	boxShadow: BoxShadowLayer[] | undefined;
 }
 
 export function quickMenuSurface(): QuickMenuSurface {
 	const { quickMenuBackdropMaterial, quickMenuBackdropOpacity } =
 		settingsValues();
+	const scheme = colorScheme();
+	const dark = scheme === "dark";
+	const boxShadow = usesCustomPopupShadow()
+		? POPUP_SHADOW_LAYERS[scheme]
+		: undefined;
 	if (quickMenuBackdropMaterial === "solid") {
+		const solidBorder = isMacUi()
+			? dark
+				? "rgba(255, 255, 255, 0.12)"
+				: "rgba(0, 0, 0, 0.08)"
+			: token("border");
 		return {
 			macosBackdrop: undefined,
 			windowsBackdrop: undefined,
@@ -250,11 +286,11 @@ export function quickMenuSurface(): QuickMenuSurface {
 			glassTintColor: undefined,
 			backdropFilter: undefined,
 			backgroundColor: token("background"),
-			borderColor: token("border"),
+			borderColor: solidBorder,
+			boxShadow,
 		};
 	}
 
-	const dark = colorScheme() === "dark";
 	const opacity = Math.min(95, Math.max(20, quickMenuBackdropOpacity));
 	const rgb = dark ? "24, 24, 28" : "255, 255, 255";
 	const borderColor = dark ? "rgba(255, 255, 255, 0.14)" : "rgba(0, 0, 0, 0.1)";
@@ -274,6 +310,7 @@ export function quickMenuSurface(): QuickMenuSurface {
 				backdropFilter: "blur(20px)",
 				backgroundColor: "transparent",
 				borderColor,
+				boxShadow,
 			};
 		}
 
@@ -294,6 +331,7 @@ export function quickMenuSurface(): QuickMenuSurface {
 			backdropFilter: undefined,
 			backgroundColor: tintColor ?? "transparent",
 			borderColor,
+			boxShadow,
 		};
 	}
 
@@ -305,6 +343,7 @@ export function quickMenuSurface(): QuickMenuSurface {
 		backdropFilter: undefined,
 		backgroundColor: `rgba(${rgb}, ${Math.round(opacity) / 100})`,
 		borderColor,
+		boxShadow,
 	};
 }
 
@@ -917,17 +956,14 @@ function fallbackRowGeometry(
 	index: number,
 ): { y: number; height: number } {
 	const gap = clipRowGap();
+	const imageRowH = clipImageRowHeight();
 	let y = 0;
 	for (let i = 0; i < index && i < items.length; i += 1) {
-		y +=
-			(hasImageThumbnail(items[i]) ? CLIP_IMAGE_ROW_HEIGHT : CLIP_ROW_HEIGHT) +
-			gap;
+		y += (hasImageThumbnail(items[i]) ? imageRowH : CLIP_ROW_HEIGHT) + gap;
 	}
 	const current = items[index];
 	const height =
-		current && hasImageThumbnail(current)
-			? CLIP_IMAGE_ROW_HEIGHT
-			: CLIP_ROW_HEIGHT;
+		current && hasImageThumbnail(current) ? imageRowH : CLIP_ROW_HEIGHT;
 	return { y, height };
 }
 
@@ -992,11 +1028,23 @@ function ClipRow(props: {
 			}}
 			onContextMenu={(e) => {
 				selectIndex(props.index);
-				openRowContextMenu(props.item, e.pagePosition, e.pointerType === null);
+				const pad = popupShadowPad();
+				openRowContextMenu(
+					props.item,
+					{
+						x: e.pagePosition.x - pad.left,
+						y: e.pagePosition.y - pad.top,
+					},
+					e.pointerType === null,
+				);
 			}}
-			class="flex-row items-center gap-[8px] rounded-[8px] px-[10px]"
+			class="flex-row items-center gap-[8px]"
+			classList={{
+				"rounded-[7px] px-[8px]": isMacUi(),
+				"rounded-[8px] px-[10px]": !isMacUi(),
+			}}
 			style={{
-				height: isImageWithThumb() ? CLIP_IMAGE_ROW_HEIGHT : CLIP_ROW_HEIGHT,
+				height: isImageWithThumb() ? clipImageRowHeight() : CLIP_ROW_HEIGHT,
 				opacity: filesMissing() ? 0.45 : 1,
 			}}
 		>
@@ -1017,13 +1065,19 @@ function ClipRow(props: {
 
 			<If when={thumbUrl()}>
 				{(src) => (
-					<View class="h-[38px] w-[38px] shrink-0 overflow-hidden rounded-[7px]">
+					<View
+						class="shrink-0 overflow-hidden"
+						classList={{
+							"h-[34px] w-[34px] rounded-[6px]": isMacUi(),
+							"h-[38px] w-[38px] rounded-[7px]": !isMacUi(),
+						}}
+					>
 						<Image
 							src={src()}
 							style={{
-								width: 38,
-								height: 38,
-								borderRadius: 7,
+								width: isMacUi() ? 34 : 38,
+								height: isMacUi() ? 34 : 38,
+								borderRadius: isMacUi() ? 6 : 7,
 								objectFit: "cover",
 							}}
 						/>
@@ -1060,7 +1114,11 @@ function ClipRow(props: {
 
 			<If when={!isImageWithThumb()} else={<View class="flex-1" />}>
 				<Text
-					class="min-w-0 flex-1 text-[14px] leading-[20px] font-medium"
+					class="min-w-0 flex-1 text-[14px] leading-[20px]"
+					classList={{
+						"font-normal": isMacUi(),
+						"font-medium": !isMacUi(),
+					}}
 					style={{
 						color: syncColor(
 							currentPalette().rowText,
@@ -1090,20 +1148,36 @@ function ClipRow(props: {
 			<If when={badge()}>
 				{(label) => (
 					<View
-						class="h-[22px] shrink-0 items-center justify-center rounded-[6px] px-[8px]"
+						class="shrink-0 items-center justify-center"
+						classList={{
+							"h-[20px] rounded-[5px] px-[6px]": isMacUi(),
+							"h-[22px] rounded-[6px] px-[8px]": !isMacUi(),
+						}}
 						style={{
 							backgroundColor: syncColor(
-								currentPalette().pillBg,
-								currentPalette().pillSelectedBg,
+								isMacUi()
+									? currentPalette().macPillBg
+									: currentPalette().pillBg,
+								isMacUi()
+									? currentPalette().macPillSelectedBg
+									: currentPalette().pillSelectedBg,
 							),
 						}}
 					>
 						<Text
-							class="text-[12px] leading-[16px] font-medium tabular-nums"
+							class="tabular-nums"
+							classList={{
+								"text-[11px] leading-[14px] font-normal": isMacUi(),
+								"text-[12px] leading-[16px] font-medium": !isMacUi(),
+							}}
 							style={{
 								color: syncColor(
-									currentPalette().pillText,
-									currentPalette().pillSelectedText,
+									isMacUi()
+										? currentPalette().macPillText
+										: currentPalette().pillText,
+									isMacUi()
+										? currentPalette().macPillSelectedText
+										: currentPalette().pillSelectedText,
 								),
 							}}
 						>
@@ -1254,7 +1328,11 @@ function ClipList() {
 				outerY = e.bounds.origin.y;
 				syncListOffsetY();
 			}}
-			class="shrink overflow-hidden px-[8px] pt-[8px] pb-[4px]"
+			class="shrink overflow-hidden pb-[4px]"
+			classList={{
+				"px-[6px] pt-[6px]": isMacUi(),
+				"px-[8px] pt-[8px]": !isMacUi(),
+			}}
 			style={{ height: clipListHeight() }}
 		>
 			<If when={clipItems().length > 0} else={<EmptyClipState />}>
@@ -1273,7 +1351,11 @@ function ClipList() {
 						ref={(node) => {
 							highlightRef = node;
 						}}
-						class="absolute right-0 left-0 rounded-[8px] bg-primary"
+						class="absolute right-0 left-0 bg-primary"
+						classList={{
+							"rounded-[7px]": isMacUi(),
+							"rounded-[8px]": !isMacUi(),
+						}}
 						style={{
 							pointerEvents: "none",
 							top: 0,
@@ -1335,7 +1417,13 @@ function CategoryTabs() {
 	});
 
 	return (
-		<View class="relative h-[34px] shrink-0 flex-row items-center gap-1 px-[10px]">
+		<View
+			class="relative h-[34px] shrink-0 flex-row items-center gap-1"
+			classList={{
+				"px-[8px]": isMacUi(),
+				"px-[10px]": !isMacUi(),
+			}}
+		>
 			<If when={indicatorReady()}>
 				<View
 					ref={(node) => {
@@ -1394,8 +1482,10 @@ function CategoryTabs() {
 							style={easeStyle()}
 						>
 							<View
-								class="h-[11px] w-[11px] shrink-0 transition-colors duration-150"
+								class="shrink-0 transition-colors duration-150"
 								classList={{
+									"h-[10px] w-[10px]": isMacUi(),
+									"h-[11px] w-[11px]": !isMacUi(),
 									"rounded-full": swatch().circle,
 									"rounded-[3px]": !swatch().circle,
 								}}
@@ -1615,7 +1705,11 @@ function createFooterDrawer() {
 	return { drawerY, drawerOpacity };
 }
 
-const SURFACE_RADIUS = 12;
+function surfaceRadius(): number {
+	return isMacUi() ? 10 : 12;
+}
+
+const SHADOW_SPLIT_Y = 48;
 const overhang = () => (pickerFooterVisible() ? 0 : FOOTER_DRAWER_HEIGHT);
 
 function PickerSurface(props: { drawerY: AnimatedValue }) {
@@ -1623,12 +1717,72 @@ function PickerSurface(props: { drawerY: AnimatedValue }) {
 
 	return (
 		<View class="absolute inset-0" style={{ pointerEvents: "none" }}>
-			<View class="absolute inset-0 overflow-hidden rounded-t-[12px]">
+			{/* Split drop shadow on macOS: static top cap + drawer-tracking lower shell so the shadow slides smoothly without clipping. */}
+			<If when={surface().boxShadow}>
+				{(shadow) => (
+					<>
+						<View
+							class="absolute overflow-hidden"
+							style={{
+								top: -popupShadowPad().top,
+								left: -popupShadowPad().left,
+								right: -popupShadowPad().right,
+								height: popupShadowPad().top + SHADOW_SPLIT_Y,
+							}}
+						>
+							<View
+								class="absolute"
+								style={{
+									top: popupShadowPad().top,
+									left: popupShadowPad().left,
+									right: popupShadowPad().right,
+									height: SHADOW_SPLIT_Y + 48,
+									borderRadius: surfaceRadius(),
+									boxShadow: shadow(),
+								}}
+							/>
+						</View>
+						<View
+							class="absolute overflow-hidden"
+							style={{
+								top: SHADOW_SPLIT_Y,
+								left: -popupShadowPad().left,
+								right: -popupShadowPad().right,
+								bottom: -popupShadowPad().bottom,
+							}}
+						>
+							<View
+								class="absolute"
+								style={{
+									top: -SHADOW_SPLIT_Y,
+									left: popupShadowPad().left,
+									right: popupShadowPad().right,
+									bottom: popupShadowPad().bottom - overhang(),
+									borderRadius: surfaceRadius(),
+									boxShadow: shadow(),
+									transform: [{ translateY: props.drawerY }],
+								}}
+							/>
+						</View>
+					</>
+				)}
+			</If>
+			<View
+				class="absolute inset-0 overflow-hidden"
+				classList={{
+					"rounded-t-[10px]": isMacUi(),
+					"rounded-t-[12px]": !isMacUi(),
+				}}
+			>
 				{/* Single unbroken rounded bottom shell slides with drawerY at full opacity so corners stay rounded on every frame. */}
 				<View
 					macos={{ backdrop: surface().macosBackdrop }}
 					windows={{ backdrop: surface().windowsBackdrop }}
-					class="absolute right-0 left-0 rounded-b-[12px]"
+					class="absolute right-0 left-0"
+					classList={{
+						"rounded-b-[10px]": isMacUi(),
+						"rounded-b-[12px]": !isMacUi(),
+					}}
 					style={{
 						top: 0,
 						bottom: -overhang(),
@@ -1641,17 +1795,25 @@ function PickerSurface(props: { drawerY: AnimatedValue }) {
 				/>
 			</View>
 			<View
-				class="absolute top-0 right-0 left-0 rounded-t-[12px] border-x border-t"
-				style={{ height: SURFACE_RADIUS, borderColor: surface().borderColor }}
+				class="absolute top-0 right-0 left-0 border-x border-t"
+				classList={{
+					"rounded-t-[10px]": isMacUi(),
+					"rounded-t-[12px]": !isMacUi(),
+				}}
+				style={{ height: surfaceRadius(), borderColor: surface().borderColor }}
 			/>
 			<View
 				class="absolute right-0 bottom-0 left-0 overflow-hidden"
-				style={{ top: SURFACE_RADIUS }}
+				style={{ top: surfaceRadius() }}
 			>
 				<View
-					class="absolute right-0 left-0 rounded-b-[12px] border-x border-b"
+					class="absolute right-0 left-0 border-x border-b"
+					classList={{
+						"rounded-b-[10px]": isMacUi(),
+						"rounded-b-[12px]": !isMacUi(),
+					}}
 					style={{
-						top: -SURFACE_RADIUS,
+						top: -surfaceRadius(),
 						bottom: -overhang(),
 						borderColor: surface().borderColor,
 						transform: [{ translateY: props.drawerY }],
@@ -1788,7 +1950,15 @@ export function ClipboardView() {
 	});
 
 	return (
-		<View class="flex-1 justify-start">
+		<View
+			class="flex-1 justify-start"
+			style={{
+				paddingTop: popupShadowPad().top,
+				paddingRight: popupShadowPad().right,
+				paddingBottom: popupShadowPad().bottom,
+				paddingLeft: popupShadowPad().left,
+			}}
+		>
 			<View
 				testID="picker-root"
 				focusable
@@ -1803,7 +1973,11 @@ export function ClipboardView() {
 			>
 				<PickerSurface drawerY={drawerY} />
 				<View
-					class="relative w-full overflow-hidden rounded-t-[12px] border-x border-t"
+					class="relative w-full overflow-hidden border-x border-t"
+					classList={{
+						"rounded-t-[10px]": isMacUi(),
+						"rounded-t-[12px]": !isMacUi(),
+					}}
 					style={{ borderColor: "transparent" }}
 				>
 					<ClipList />
