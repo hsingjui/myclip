@@ -3,6 +3,8 @@
 pub mod cleanup;
 pub mod db;
 pub(crate) mod hot_cache;
+mod mutations;
+mod queries;
 pub mod schema;
 pub mod types;
 
