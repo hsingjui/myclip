@@ -305,6 +305,7 @@ fn force_foreground_for_test(target: HWND) -> bool {
 }
 
 #[test]
+#[ignore = "needs classic Win32 Notepad; Windows 11 Notepad runs in another process. Run with --ignored"]
 fn live_windows_notepad_caret_and_ctrl_v_paste() {
     let _guard = WINDOWS_DESKTOP_LOCK.blocking_lock();
 
