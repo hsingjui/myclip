@@ -366,12 +366,17 @@ pub fn hash_rich(plain: &str, html: &str) -> String {
     hex_encode(&hasher.finalize())
 }
 
+/// Prefix of image clip hashes; the rest is the PNG's hex SHA-256, which also names its blob.
+pub const IMAGE_HASH_PREFIX: &str = "img:";
+
 /// Computes the deduplication hash for an image clip (PNG bytes).
 pub fn hash_image(png_bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"image\0");
-    hasher.update(png_bytes);
-    hex_encode(&hasher.finalize())
+    image_hash_from_sha(&sha256_hex(png_bytes))
+}
+
+/// Builds an image clip hash from the PNG's precomputed hex SHA-256.
+pub fn image_hash_from_sha(content_sha: &str) -> String {
+    format!("{IMAGE_HASH_PREFIX}{content_sha}")
 }
 
 /// Computes the deduplication hash for an ordered list of file paths.

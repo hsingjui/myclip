@@ -2,9 +2,12 @@
 
 pub mod cleanup;
 pub mod db;
+pub(crate) mod hot_cache;
 pub mod schema;
 pub mod types;
 
+#[cfg(test)]
+mod hot_cache_tests;
 #[cfg(test)]
 mod tests;
 

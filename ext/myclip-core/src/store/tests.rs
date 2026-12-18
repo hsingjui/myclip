@@ -1243,3 +1243,285 @@ async fn capture_options_persist_control_dedup_and_touch_emits_touch_reason() {
     );
     assert!(reopened.get_clip(clip_id).await.unwrap().is_some());
 }
+
+#[tokio::test]
+async fn schema_v3_migrates_to_v4_and_backfills_thumb_path() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("myclip.db");
+    fs::create_dir_all(dir.path().join("thumbs")).unwrap();
+    let thumb_file = dir.path().join("thumbs").join("legacy_v3.png");
+    fs::write(&thumb_file, b"fake-png-thumb").unwrap();
+
+    // Create a minimal v3 database without the `thumb_path` column.
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE clips (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                hash TEXT NOT NULL,
+                preview TEXT NOT NULL,
+                search_text TEXT NOT NULL,
+                search_pinyin TEXT NOT NULL DEFAULT '',
+                byte_size INTEGER NOT NULL,
+                meta TEXT,
+                source_app TEXT,
+                created_at INTEGER NOT NULL,
+                last_used_at INTEGER NOT NULL,
+                use_count INTEGER NOT NULL DEFAULT 0,
+                pinned_at INTEGER
+            );
+            CREATE TABLE clip_formats (
+                clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+                format TEXT NOT NULL,
+                data BLOB,
+                blob_path TEXT,
+                size INTEGER NOT NULL,
+                PRIMARY KEY (clip_id, format)
+            );
+            CREATE TABLE clip_files (
+                clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+                idx INTEGER NOT NULL,
+                path TEXT NOT NULL,
+                name TEXT NOT NULL,
+                is_dir INTEGER NOT NULL,
+                size INTEGER,
+                mtime INTEGER,
+                PRIMARY KEY (clip_id, idx)
+            );
+            PRAGMA user_version = 3;
+            ",
+        )
+        .unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        conn.execute(
+            "INSERT INTO clips (kind, hash, preview, search_text, search_pinyin, byte_size, meta, created_at, last_used_at)
+             VALUES ('image', 'img:legacy', '100x100', 'image 100x100', '', 14, '{\"thumbPath\":\"thumbs/legacy_v3.png\"}', ?1, ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+    }
+
+    let engine = StoreEngine::open(dir.path()).unwrap();
+    // Referenced thumbnail must survive startup orphan GC thanks to backfilled `thumb_path`.
+    assert!(thumb_file.exists());
+    let conn = Connection::open(&db_path).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, i64::from(CURRENT_SCHEMA_VERSION));
+    let backfilled: Option<String> = conn
+        .query_row("SELECT thumb_path FROM clips LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(backfilled.as_deref(), Some("thumbs/legacy_v3.png"));
+    drop(engine);
+}
+
+#[tokio::test]
+async fn hot_cache_matches_sqlite_across_search_pin_dedup_touch_and_eviction() {
+    let dir = TempDir::new().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    let live_results = {
+        let engine = StoreEngine::open(dir.path()).unwrap();
+        engine
+            .set_limits(StoreLimits {
+                max_age_days: Some(30),
+                max_count: 4,
+                max_bytes: 1024 * 1024,
+                max_image_bytes: 1024 * 1024,
+            })
+            .await
+            .unwrap();
+
+        let UpsertOutcome::Inserted(id_pinned) = engine
+            .upsert_clip(text_clip("性能优化核心文档 Rust", now))
+            .await
+            .unwrap()
+        else {
+            panic!("expected insert");
+        };
+        engine.set_pinned(id_pinned, true).await.unwrap();
+
+        for i in 1..=6 {
+            engine
+                .upsert_clip(text_clip(
+                    &format!("项目开发记录 #{i} 剪贴板测试"),
+                    now + i * 1000,
+                ))
+                .await
+                .unwrap();
+        }
+        // Dedup bump an existing entry and touch another.
+        engine
+            .upsert_clip(text_clip("项目开发记录 #4 剪贴板测试", now + 9000))
+            .await
+            .unwrap();
+        engine
+            .touch_used(id_pinned, Some(now + 10_000))
+            .await
+            .unwrap();
+
+        let all = engine
+            .list(ClipListQuery {
+                limit: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let q1 = engine
+            .list(ClipListQuery {
+                query: Some("项".to_owned()),
+                limit: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let q_py = engine
+            .list(ClipListQuery {
+                query: Some("xn".to_owned()),
+                limit: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let q_case = engine
+            .list(ClipListQuery {
+                query: Some("rust".to_owned()),
+                limit: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let pinned = engine
+            .list(ClipListQuery {
+                filter: Some(ClipFilter::Pinned),
+                limit: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let usage = engine.usage().await.unwrap();
+        // 1 pinned + 4 unpinned kept after max_count=4 eviction.
+        assert_eq!(all.total, 5);
+        assert_eq!(pinned.total, 1);
+        assert_eq!(q_py.total, 1);
+        assert_eq!(q_case.total, 1);
+        assert_eq!(all.items[0].id, id_pinned);
+        assert_eq!(all.items[0].use_count, 1);
+        (all, q1, q_py, q_case, pinned, usage)
+    };
+
+    // Reopen fresh from SQLite and verify every query matches the live HotCache output exactly.
+    let reopened = StoreEngine::open(dir.path()).unwrap();
+    assert_eq!(
+        reopened
+            .list(ClipListQuery {
+                limit: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        live_results.0
+    );
+    assert_eq!(
+        reopened
+            .list(ClipListQuery {
+                query: Some("项".to_owned()),
+                limit: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        live_results.1
+    );
+    assert_eq!(
+        reopened
+            .list(ClipListQuery {
+                query: Some("xn".to_owned()),
+                limit: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        live_results.2
+    );
+    assert_eq!(
+        reopened
+            .list(ClipListQuery {
+                query: Some("rust".to_owned()),
+                limit: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        live_results.3
+    );
+    assert_eq!(
+        reopened
+            .list(ClipListQuery {
+                filter: Some(ClipFilter::Pinned),
+                limit: 20,
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        live_results.4
+    );
+    assert_eq!(reopened.usage().await.unwrap(), live_results.5);
+}
+
+#[tokio::test]
+async fn schema_v4_rewrites_legacy_image_hashes_so_recopies_deduplicate() {
+    let dir = TempDir::new().unwrap();
+    let png_bytes = vec![7u8, 8, 9, 10];
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let clip_id = {
+        let engine = StoreEngine::open(dir.path()).unwrap();
+        match engine
+            .upsert_clip(image_clip(png_bytes.clone(), None, now))
+            .await
+            .unwrap()
+        {
+            UpsertOutcome::Inserted(id) => id,
+            other => panic!("expected insert, got {other:?}"),
+        }
+    };
+
+    // Downgrade to a v4 database holding the pre-`img:` image hash format.
+    {
+        let conn = Connection::open(dir.path().join("myclip.db")).unwrap();
+        conn.execute(
+            "UPDATE clips SET hash = 'legacy-image-digest' WHERE id = ?1",
+            [clip_id],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 4).unwrap();
+    }
+
+    let reopened = StoreEngine::open(dir.path()).unwrap();
+    let conn = Connection::open(dir.path().join("myclip.db")).unwrap();
+    let hash: String = conn
+        .query_row("SELECT hash FROM clips WHERE id = ?1", [clip_id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(hash, hash_image(&png_bytes));
+    assert_eq!(
+        reopened
+            .upsert_clip(image_clip(png_bytes, None, now + 1_000))
+            .await
+            .unwrap(),
+        UpsertOutcome::Deduplicated(clip_id)
+    );
+}

@@ -1,10 +1,11 @@
 //! SQLite storage engine with dedicated serialized writer and read-only reader threads.
 
 use std::{
-    fmt, fs, io,
+    fmt, fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
@@ -19,23 +20,31 @@ use tokio::sync::{broadcast, oneshot};
 use super::{
     cleanup::{
         DEFAULT_AGE_CLEANUP_INTERVAL, delete_clip_ids, exec_cleanup_orphans, exec_prune,
-        load_persisted_capture_options, load_persisted_limits, save_persisted_capture_options,
-        save_persisted_limits,
+        extract_thumb_path, load_persisted_capture_options, load_persisted_limits, reclaim_space,
+        save_persisted_capture_options, save_persisted_limits,
     },
+    hot_cache::{HotCache, HotEntry},
     schema::{
         INLINE_BLOB_THRESHOLD, configure_read_connection, configure_write_connection, migrate,
     },
     types::{
         CaptureOptions, ClearOptions, ClipFilter, ClipItem, ClipKind, ClipListQuery,
-        ClipListResult, ClipPreview, NewClip, PreviewFileEntry, StoreChangeEvent,
-        StoreChangeReason, StoreLimits, StoreUsage, StoredClipFile, StoredClipFormat,
-        UpsertOutcome, build_search_pinyin, normalize_search_text, sha256_hex,
+        ClipListResult, ClipPreview, IMAGE_HASH_PREFIX, NewClip, PreviewFileEntry,
+        StoreChangeEvent, StoreChangeReason, StoreLimits, StoreUsage, StoredClipFile,
+        StoredClipFormat, UpsertOutcome, build_search_pinyin, normalize_search_text, sha256_hex,
     },
 };
 
 const MAX_LIST_LIMIT: u32 = 1000;
 const CHANGE_CHANNEL_CAPACITY: usize = 64;
 const MAX_PREVIEW_DISPLAY_CHARS: usize = 20_000;
+/// Maximum bytes read from a disk text blob when precomputed char/line stats exist in `meta`.
+const MAX_PREVIEW_BLOB_READ_BYTES: u64 = (MAX_PREVIEW_DISPLAY_CHARS as u64) * 4 + 16;
+/// Number of incremental prune evictions before running a batched `incremental_vacuum` + checkpoint.
+const PRUNE_RECLAIM_BATCH: usize = 64;
+
+/// A clip together with its stored formats (non-file clips) or file references (file clips).
+pub type ClipPayloadData = (ClipItem, Vec<StoredClipFormat>, Vec<StoredClipFile>);
 
 /// Errors returned by [`StoreEngine`].
 #[derive(Debug)]
@@ -95,6 +104,7 @@ pub struct StoreEngine {
     cleanup_deferred: Arc<AtomicBool>,
     limits: Arc<Mutex<StoreLimits>>,
     capture_options: Arc<Mutex<CaptureOptions>>,
+    hot_cache: Arc<RwLock<HotCache>>,
     changes: broadcast::Sender<StoreChangeEvent>,
 }
 
@@ -124,13 +134,17 @@ impl StoreEngine {
         let initial_limits = load_persisted_limits(&data_dir);
         // Run startup orphan GC and retention age pruning before serving requests (§2.5).
         exec_cleanup_orphans(&write_conn, &data_dir)?;
-        exec_prune(
+        let _ = exec_prune(
             &mut write_conn,
             &data_dir,
             &initial_limits,
             now_epoch_ms(),
             true,
+            true,
         )?;
+
+        let initial_cache = HotCache::load_from_conn(&write_conn)?;
+        let hot_cache = Arc::new(RwLock::new(initial_cache));
 
         let read_conn = Connection::open_with_flags(
             &db_path,
@@ -152,6 +166,7 @@ impl StoreEngine {
         let writer_cleanup_deferred = Arc::clone(&cleanup_deferred);
         let writer_limits = Arc::clone(&limits);
         let writer_capture_options = Arc::clone(&capture_options);
+        let writer_hot_cache = Arc::clone(&hot_cache);
         let writer_changes = changes.clone();
         let writer_thread = thread::Builder::new()
             .name("myclip-store-writer".into())
@@ -163,6 +178,7 @@ impl StoreEngine {
                     writer_cleanup_deferred,
                     writer_limits,
                     writer_capture_options,
+                    writer_hot_cache,
                     writer_changes,
                     age_cleanup_interval,
                     write_rx,
@@ -186,6 +202,7 @@ impl StoreEngine {
             cleanup_deferred,
             limits,
             capture_options,
+            hot_cache,
             changes,
         })
     }
@@ -260,17 +277,66 @@ impl StoreEngine {
 
     /// Queries clipboard history with optional search, category/pinned filter, and pagination.
     pub async fn list(&self, query: ClipListQuery) -> Result<ClipListResult, StoreError> {
+        if let Ok(cache) = self.hot_cache.read()
+            && let Some(result) = cache.list(&query, MAX_LIST_LIMIT)
+        {
+            return Ok(result);
+        }
         self.send_read(|reply| ReadCmd::List { query, reply }).await
     }
 
     /// Returns total clip count and aggregate stored bytes.
     pub async fn usage(&self) -> Result<StoreUsage, StoreError> {
+        if let Ok(cache) = self.hot_cache.read()
+            && let Some(usage) = cache.usage()
+        {
+            return Ok(usage);
+        }
         self.send_read(|reply| ReadCmd::Usage { reply }).await
     }
 
     /// Fetches a single clip by id, or `None` if it does not exist.
     pub async fn get_clip(&self, id: i64) -> Result<Option<ClipItem>, StoreError> {
+        if let Ok(cache) = self.hot_cache.read()
+            && let Some(item) = cache.get_clip(id)
+        {
+            return Ok(item);
+        }
         self.send_read(|reply| ReadCmd::GetClip { id, reply }).await
+    }
+
+    /// Fast-path O(1) deduplication check + bump for callers (e.g. image capture) that want
+    /// to avoid expensive decoding/thumbnail work when an identical hash is already stored.
+    pub fn try_dedup_hash_blocking(
+        &self,
+        hash: &str,
+        source_app: Option<String>,
+    ) -> Result<Option<i64>, StoreError> {
+        if self.is_paused() || !self.capture_options().auto_deduplicate {
+            return Ok(None);
+        }
+        // Check hot cache first to skip waking the writer thread on a cache miss.
+        if let Ok(cache) = self.hot_cache.read()
+            && let Some(found) = cache.find_id_by_hash(hash)
+            && found.is_none()
+        {
+            return Ok(None);
+        }
+        let tx = self.write_tx.as_ref().ok_or(StoreError::Closed)?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(WriteCmd::BumpHashBlocking {
+            hash: hash.to_owned(),
+            source_app,
+            reply: reply_tx,
+        })
+        .map_err(|_| StoreError::Closed)?;
+        reply_rx.recv().map_err(|_| StoreError::Closed)?
+    }
+
+    /// Loads clip metadata together with its formats or file references in a single reader hop.
+    pub async fn get_payload_data(&self, id: i64) -> Result<Option<ClipPayloadData>, StoreError> {
+        self.send_read(|reply| ReadCmd::GetPayloadData { id, reply })
+            .await
     }
 
     /// Loads detailed preview content, stats, and resolved source-app metadata for a clip.
@@ -335,8 +401,23 @@ impl StoreEngine {
 
     /// Updates `last_used_at` and increments `use_count` after a clip is pasted.
     pub async fn touch_used(&self, id: i64, now_ms: Option<i64>) -> Result<(), StoreError> {
-        self.send_write(|reply| WriteCmd::TouchUsed { id, now_ms, reply })
-            .await
+        self.send_write(|reply| WriteCmd::TouchUsed {
+            id,
+            now_ms,
+            reply: Some(reply),
+        })
+        .await
+    }
+
+    /// Fire-and-forget variant of [`Self::touch_used`] so paste/copy returns without waiting on disk.
+    pub fn touch_used_async(&self, id: i64) {
+        if let Some(tx) = &self.write_tx {
+            let _ = tx.send(WriteCmd::TouchUsed {
+                id,
+                now_ms: None,
+                reply: None,
+            });
+        }
     }
 
     /// Runs retention, count, and size pruning against the current limits.
@@ -397,6 +478,10 @@ enum ReadCmd {
         id: i64,
         reply: oneshot::Sender<Result<Option<ClipItem>, StoreError>>,
     },
+    GetPayloadData {
+        id: i64,
+        reply: oneshot::Sender<Result<Option<ClipPayloadData>, StoreError>>,
+    },
     GetPreview {
         id: i64,
         reply: oneshot::Sender<Result<Option<ClipPreview>, StoreError>>,
@@ -420,6 +505,11 @@ enum WriteCmd {
         clip: NewClip,
         reply: mpsc::Sender<Result<UpsertOutcome, StoreError>>,
     },
+    BumpHashBlocking {
+        hash: String,
+        source_app: Option<String>,
+        reply: mpsc::Sender<Result<Option<i64>, StoreError>>,
+    },
     Remove {
         id: i64,
         reply: oneshot::Sender<Result<(), StoreError>>,
@@ -440,7 +530,7 @@ enum WriteCmd {
     TouchUsed {
         id: i64,
         now_ms: Option<i64>,
-        reply: oneshot::Sender<Result<(), StoreError>>,
+        reply: Option<oneshot::Sender<Result<(), StoreError>>>,
     },
     Prune {
         now_ms: Option<i64>,
@@ -466,6 +556,9 @@ fn run_reader(conn: Connection, data_dir: PathBuf, rx: mpsc::Receiver<ReadCmd>) 
             ReadCmd::GetClip { id, reply } => {
                 let _ = reply.send(exec_get_clip(&conn, id));
             }
+            ReadCmd::GetPayloadData { id, reply } => {
+                let _ = reply.send(exec_get_payload_data(&conn, &data_dir, id));
+            }
             ReadCmd::GetPreview { id, reply } => {
                 let _ = reply.send(exec_get_preview(&conn, &data_dir, id));
             }
@@ -487,6 +580,7 @@ fn run_writer(
     cleanup_deferred: Arc<AtomicBool>,
     limits: Arc<Mutex<StoreLimits>>,
     capture_options: Arc<Mutex<CaptureOptions>>,
+    hot_cache: Arc<RwLock<HotCache>>,
     changes: broadcast::Sender<StoreChangeEvent>,
     age_cleanup_interval: Duration,
     rx: mpsc::Receiver<WriteCmd>,
@@ -494,6 +588,7 @@ fn run_writer(
     let mut last_age_prune = Instant::now();
     let mut pending_quota_prune = false;
     let mut pending_age_prune = false;
+    let mut evicted_since_reclaim = 0usize;
 
     loop {
         let wait = age_cleanup_interval.saturating_sub(last_age_prune.elapsed());
@@ -506,12 +601,21 @@ fn run_writer(
                     continue;
                 }
                 let current_limits = limits.lock().map(|guard| guard.clone()).unwrap_or_default();
-                if let Ok(deleted) =
-                    exec_prune(&mut conn, &data_dir, &current_limits, now_epoch_ms(), true)
-                {
+                if let Ok(deleted_ids) = exec_prune(
+                    &mut conn,
+                    &data_dir,
+                    &current_limits,
+                    now_epoch_ms(),
+                    true,
+                    true,
+                ) {
                     pending_age_prune = false;
                     pending_quota_prune = false;
-                    if deleted > 0 {
+                    if !deleted_ids.is_empty() {
+                        evicted_since_reclaim = 0;
+                        if let Ok(mut cache) = hot_cache.write() {
+                            cache.sync_after_delete(&conn, &deleted_ids);
+                        }
                         let _ = changes.send(StoreChangeEvent {
                             reason: StoreChangeReason::Prune,
                             clip_id: None,
@@ -538,6 +642,8 @@ fn run_writer(
                     &current_limits,
                     auto_deduplicate,
                     defer,
+                    &hot_cache,
+                    &mut evicted_since_reclaim,
                     clip,
                 );
                 if let Ok(UpsertOutcome::Inserted(id) | UpsertOutcome::Deduplicated(id)) = &res {
@@ -565,6 +671,8 @@ fn run_writer(
                     &current_limits,
                     auto_deduplicate,
                     defer,
+                    &hot_cache,
+                    &mut evicted_since_reclaim,
                     clip,
                 );
                 if let Ok(UpsertOutcome::Inserted(id) | UpsertOutcome::Deduplicated(id)) = &res {
@@ -578,11 +686,36 @@ fn run_writer(
                 }
                 let _ = reply.send(res);
             }
+            WriteCmd::BumpHashBlocking {
+                hash,
+                source_app,
+                reply,
+            } => {
+                let auto_deduplicate = capture_options
+                    .lock()
+                    .map(|guard| guard.auto_deduplicate)
+                    .unwrap_or(true);
+                let res = if paused.load(Ordering::SeqCst) || !auto_deduplicate {
+                    Ok(None)
+                } else {
+                    exec_bump_hash(&conn, &hot_cache, &hash, source_app)
+                };
+                if let Ok(Some(id)) = &res {
+                    let _ = changes.send(StoreChangeEvent {
+                        reason: StoreChangeReason::Upsert,
+                        clip_id: Some(*id),
+                    });
+                }
+                let _ = reply.send(res);
+            }
             WriteCmd::Remove { id, reply } => {
                 let res = exec_remove(&mut conn, &data_dir, id);
                 if let Ok(removed) = &res
                     && *removed
                 {
+                    if let Ok(mut cache) = hot_cache.write() {
+                        cache.sync_after_delete(&conn, &[id]);
+                    }
                     let _ = changes.send(StoreChangeEvent {
                         reason: StoreChangeReason::Remove,
                         clip_id: Some(id),
@@ -591,10 +724,14 @@ fn run_writer(
                 let _ = reply.send(res.map(|_| ()));
             }
             WriteCmd::SetPinned { id, pinned, reply } => {
-                let res = exec_set_pinned(&conn, id, pinned);
+                let pinned_at = pinned.then(now_epoch_ms);
+                let res = exec_set_pinned(&conn, id, pinned_at);
                 if let Ok(changed) = &res
                     && *changed
                 {
+                    if let Ok(mut cache) = hot_cache.write() {
+                        cache.set_pinned(id, pinned_at);
+                    }
                     let _ = changes.send(StoreChangeEvent {
                         reason: StoreChangeReason::Pin,
                         clip_id: Some(id),
@@ -607,6 +744,10 @@ fn run_writer(
                 if let Ok(deleted) = &res
                     && *deleted > 0
                 {
+                    evicted_since_reclaim = 0;
+                    if let Ok(mut cache) = hot_cache.write() {
+                        cache.reload_from_conn(&conn);
+                    }
                     let _ = changes.send(StoreChangeEvent {
                         reason: StoreChangeReason::Clear,
                         clip_id: None,
@@ -626,13 +767,24 @@ fn run_writer(
                     pending_age_prune = true;
                     let _ = reply.send(Ok(()));
                 } else {
-                    let res = exec_prune(&mut conn, &data_dir, &new_limits, now_epoch_ms(), true);
+                    let res = exec_prune(
+                        &mut conn,
+                        &data_dir,
+                        &new_limits,
+                        now_epoch_ms(),
+                        true,
+                        true,
+                    );
                     last_age_prune = Instant::now();
                     pending_age_prune = false;
                     pending_quota_prune = false;
-                    if let Ok(deleted) = &res
-                        && *deleted > 0
+                    if let Ok(deleted_ids) = &res
+                        && !deleted_ids.is_empty()
                     {
+                        evicted_since_reclaim = 0;
+                        if let Ok(mut cache) = hot_cache.write() {
+                            cache.sync_after_delete(&conn, deleted_ids);
+                        }
                         let _ = changes.send(StoreChangeEvent {
                             reason: StoreChangeReason::Prune,
                             clip_id: None,
@@ -642,16 +794,22 @@ fn run_writer(
                 }
             }
             WriteCmd::TouchUsed { id, now_ms, reply } => {
-                let res = exec_touch_used(&conn, id, now_ms.unwrap_or_else(now_epoch_ms));
+                let ts = now_ms.unwrap_or_else(now_epoch_ms);
+                let res = exec_touch_used(&conn, id, ts);
                 if let Ok(changed) = &res
                     && *changed
                 {
+                    if let Ok(mut cache) = hot_cache.write() {
+                        cache.touch_used(id, ts);
+                    }
                     let _ = changes.send(StoreChangeEvent {
                         reason: StoreChangeReason::Touch,
                         clip_id: Some(id),
                     });
                 }
-                let _ = reply.send(res.map(|_| ()));
+                if let Some(reply) = reply {
+                    let _ = reply.send(res.map(|_| ()));
+                }
             }
             WriteCmd::Prune { now_ms, reply } => {
                 let current_limits = limits.lock().map(|guard| guard.clone()).unwrap_or_default();
@@ -661,19 +819,24 @@ fn run_writer(
                     &current_limits,
                     now_ms.unwrap_or_else(now_epoch_ms),
                     true,
+                    true,
                 );
                 last_age_prune = Instant::now();
                 pending_age_prune = false;
                 pending_quota_prune = false;
-                if let Ok(deleted) = &res
-                    && *deleted > 0
+                if let Ok(deleted_ids) = &res
+                    && !deleted_ids.is_empty()
                 {
+                    evicted_since_reclaim = 0;
+                    if let Ok(mut cache) = hot_cache.write() {
+                        cache.sync_after_delete(&conn, deleted_ids);
+                    }
                     let _ = changes.send(StoreChangeEvent {
                         reason: StoreChangeReason::Prune,
                         clip_id: None,
                     });
                 }
-                let _ = reply.send(res);
+                let _ = reply.send(res.map(|ids| ids.len()));
             }
             WriteCmd::CleanupOrphans { reply } => {
                 let _ = reply.send(exec_cleanup_orphans(&conn, &data_dir));
@@ -691,21 +854,26 @@ fn run_writer(
                         &current_limits,
                         now_epoch_ms(),
                         include_age,
+                        true,
                     );
                     if include_age {
                         last_age_prune = Instant::now();
                     }
                     pending_age_prune = false;
                     pending_quota_prune = false;
-                    if let Ok(deleted) = &pruned
-                        && *deleted > 0
+                    if let Ok(deleted_ids) = &pruned
+                        && !deleted_ids.is_empty()
                     {
+                        evicted_since_reclaim = 0;
+                        if let Ok(mut cache) = hot_cache.write() {
+                            cache.sync_after_delete(&conn, deleted_ids);
+                        }
                         let _ = changes.send(StoreChangeEvent {
                             reason: StoreChangeReason::Prune,
                             clip_id: None,
                         });
                     }
-                    pruned
+                    pruned.map(|ids| ids.len())
                 } else {
                     Ok(0)
                 };
@@ -886,14 +1054,68 @@ fn exec_usage(conn: &Connection) -> Result<StoreUsage, StoreError> {
 }
 
 fn exec_get_clip(conn: &Connection, id: i64) -> Result<Option<ClipItem>, StoreError> {
-    conn.query_row(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, kind, preview, byte_size, source_app, meta, created_at, last_used_at, use_count, pinned_at
          FROM clips WHERE id = ?1",
-        params![id],
-        row_to_clip_item,
-    )
-    .optional()
-    .map_err(StoreError::from)
+    )?;
+    stmt.query_row(params![id], row_to_clip_item)
+        .optional()
+        .map_err(StoreError::from)
+}
+
+fn exec_get_payload_data(
+    conn: &Connection,
+    data_dir: &Path,
+    id: i64,
+) -> Result<Option<ClipPayloadData>, StoreError> {
+    let Some(clip) = exec_get_clip(conn, id)? else {
+        return Ok(None);
+    };
+    let formats = if clip.kind == ClipKind::Files {
+        Vec::new()
+    } else {
+        exec_get_formats(conn, data_dir, id)?
+    };
+    let files = if clip.kind == ClipKind::Files {
+        exec_get_files(conn, id)?
+    } else {
+        Vec::new()
+    };
+    Ok(Some((clip, formats, files)))
+}
+
+/// Reads precomputed `(charCount, lineCount)` from clip JSON metadata when present.
+fn meta_text_stats(meta: Option<&str>) -> Option<(u32, u32)> {
+    let val = meta.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())?;
+    let chars = val
+        .get("charCount")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())?;
+    let lines = val
+        .get("lineCount")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())?;
+    Some((chars, lines))
+}
+
+/// Merges precomputed `charCount` and `lineCount` into optional JSON metadata.
+fn with_text_stats_meta(meta: Option<String>, char_count: u32, line_count: u32) -> String {
+    let mut obj = meta
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+    obj["charCount"] = char_count.into();
+    obj["lineCount"] = line_count.into();
+    obj.to_string()
+}
+
+/// Reads up to `max_bytes` from `path` so large disk blobs do not load completely into RAM for preview.
+fn read_file_prefix(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    let mut buf = Vec::with_capacity((max_bytes as usize).min(64 * 1024));
+    file.take(max_bytes).read_to_end(&mut buf)?;
+    Ok(buf)
 }
 
 fn exec_get_preview(
@@ -921,45 +1143,70 @@ fn exec_get_preview(
 
     match clip.kind {
         ClipKind::Text | ClipKind::Rich => {
-            let raw_row: Option<(Option<Vec<u8>>, Option<String>)> = conn
-                .query_row(
-                    "SELECT data, blob_path FROM clip_formats WHERE clip_id = ?1 AND format = 'text/plain'",
-                    params![id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
+            let mut stmt = conn.prepare_cached(
+                "SELECT data, blob_path FROM clip_formats WHERE clip_id = ?1 AND format = 'text/plain'",
+            )?;
+            let raw_row: Option<(Option<Vec<u8>>, Option<String>)> = stmt
+                .query_row(params![id], |row| Ok((row.get(0)?, row.get(1)?)))
                 .optional()?;
 
-            let full_text = match raw_row {
-                Some((Some(bytes), _)) => String::from_utf8_lossy(&bytes).into_owned(),
-                Some((None, Some(rel))) => fs::read(data_dir.join(rel))
-                    .map(|b| String::from_utf8_lossy(&b).into_owned())
-                    .unwrap_or_else(|_| clip.preview.clone()),
-                _ => clip.preview.clone(),
-            };
+            let cached_stats = meta_text_stats(clip.meta.as_deref());
+            match raw_row {
+                Some((None, Some(rel))) if cached_stats.is_some() => {
+                    let (total_chars, total_lines) = cached_stats.unwrap();
+                    char_count = Some(total_chars);
+                    line_count = Some(total_lines);
+                    let prefix_bytes =
+                        read_file_prefix(&data_dir.join(rel), MAX_PREVIEW_BLOB_READ_BYTES)
+                            .unwrap_or_else(|_| clip.preview.as_bytes().to_vec());
+                    let prefix_str = String::from_utf8_lossy(&prefix_bytes);
+                    if (total_chars as usize) > MAX_PREVIEW_DISPLAY_CHARS {
+                        let end_byte = prefix_str
+                            .char_indices()
+                            .nth(MAX_PREVIEW_DISPLAY_CHARS)
+                            .map_or(prefix_str.len(), |(idx, _)| idx);
+                        text = Some(prefix_str[..end_byte].to_owned());
+                        text_truncated = true;
+                    } else {
+                        text = Some(prefix_str.into_owned());
+                    }
+                }
+                _ => {
+                    let full_text = match raw_row {
+                        Some((Some(bytes), _)) => String::from_utf8_lossy(&bytes).into_owned(),
+                        Some((None, Some(rel))) => fs::read(data_dir.join(rel))
+                            .map(|b| String::from_utf8_lossy(&b).into_owned())
+                            .unwrap_or_else(|_| clip.preview.clone()),
+                        _ => clip.preview.clone(),
+                    };
 
-            let total_chars = full_text.chars().count();
-            let total_lines = full_text.lines().count().max(1);
-            char_count = Some(u32::try_from(total_chars).unwrap_or(u32::MAX));
-            line_count = Some(u32::try_from(total_lines).unwrap_or(u32::MAX));
+                    let (total_chars, total_lines) = cached_stats.unwrap_or_else(|| {
+                        let c = u32::try_from(full_text.chars().count()).unwrap_or(u32::MAX);
+                        let l = u32::try_from(full_text.lines().count().max(1)).unwrap_or(u32::MAX);
+                        (c, l)
+                    });
+                    char_count = Some(total_chars);
+                    line_count = Some(total_lines);
 
-            if total_chars > MAX_PREVIEW_DISPLAY_CHARS {
-                let end_byte = full_text
-                    .char_indices()
-                    .nth(MAX_PREVIEW_DISPLAY_CHARS)
-                    .map_or(full_text.len(), |(idx, _)| idx);
-                text = Some(full_text[..end_byte].to_owned());
-                text_truncated = true;
-            } else {
-                text = Some(full_text);
+                    if (total_chars as usize) > MAX_PREVIEW_DISPLAY_CHARS {
+                        let end_byte = full_text
+                            .char_indices()
+                            .nth(MAX_PREVIEW_DISPLAY_CHARS)
+                            .map_or(full_text.len(), |(idx, _)| idx);
+                        text = Some(full_text[..end_byte].to_owned());
+                        text_truncated = true;
+                    } else {
+                        text = Some(full_text);
+                    }
+                }
             }
         }
         ClipKind::Image => {
-            let blob_path: Option<String> = conn
-                .query_row(
-                    "SELECT blob_path FROM clip_formats WHERE clip_id = ?1 AND format = 'image/png'",
-                    params![id],
-                    |row| row.get(0),
-                )
+            let mut stmt = conn.prepare_cached(
+                "SELECT blob_path FROM clip_formats WHERE clip_id = ?1 AND format = 'image/png'",
+            )?;
+            let blob_path: Option<String> = stmt
+                .query_row(params![id], |row| row.get(0))
                 .optional()?
                 .flatten();
 
@@ -1041,7 +1288,7 @@ fn exec_get_formats(
     data_dir: &Path,
     clip_id: i64,
 ) -> Result<Vec<StoredClipFormat>, StoreError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT format, data, blob_path, size FROM clip_formats WHERE clip_id = ?1 ORDER BY format ASC",
     )?;
     let rows = stmt.query_map(params![clip_id], |row| {
@@ -1072,7 +1319,7 @@ fn exec_get_formats(
 }
 
 fn exec_get_files(conn: &Connection, clip_id: i64) -> Result<Vec<StoredClipFile>, StoreError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT idx, path, name, is_dir, size, mtime FROM clip_files WHERE clip_id = ?1 ORDER BY idx ASC",
     )?;
     let rows = stmt.query_map(params![clip_id], |row| {
@@ -1094,8 +1341,19 @@ fn exec_get_files(conn: &Connection, clip_id: i64) -> Result<Vec<StoredClipFile>
     Ok(out)
 }
 
-fn write_blob_if_missing(data_dir: &Path, bytes: &[u8]) -> Result<String, StoreError> {
-    let hash = sha256_hex(bytes);
+fn write_blob_if_missing(
+    data_dir: &Path,
+    bytes: &[u8],
+    precomputed_sha: Option<&str>,
+) -> Result<String, StoreError> {
+    let owned_hash;
+    let hash = match precomputed_sha {
+        Some(sha) if sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) => sha,
+        _ => {
+            owned_hash = sha256_hex(bytes);
+            owned_hash.as_str()
+        }
+    };
     let prefix = &hash[..2];
     let rel_path = format!("blobs/{prefix}/{hash}");
     let full_path = data_dir.join(&rel_path);
@@ -1114,6 +1372,33 @@ fn write_blob_if_missing(data_dir: &Path, bytes: &[u8]) -> Result<String, StoreE
     Ok(rel_path)
 }
 
+fn exec_bump_hash(
+    conn: &Connection,
+    hot_cache: &Arc<RwLock<HotCache>>,
+    hash: &str,
+    source_app: Option<String>,
+) -> Result<Option<i64>, StoreError> {
+    let mut find_stmt = conn.prepare_cached(
+        "SELECT id FROM clips WHERE hash = ?1 ORDER BY last_used_at DESC, id DESC LIMIT 1",
+    )?;
+    let existing_id: Option<i64> = find_stmt
+        .query_row(params![hash], |row| row.get(0))
+        .optional()?;
+    let Some(id) = existing_id else {
+        return Ok(None);
+    };
+    let now_ms = now_epoch_ms();
+    let mut update_stmt = conn.prepare_cached(
+        "UPDATE clips SET last_used_at = ?1, source_app = COALESCE(?2, source_app) WHERE id = ?3",
+    )?;
+    update_stmt.execute(params![now_ms, source_app, id])?;
+    if let Ok(mut cache) = hot_cache.write() {
+        cache.update_dedup(id, now_ms, source_app, None);
+    }
+    Ok(Some(id))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn exec_upsert(
     conn: &mut Connection,
     data_dir: &Path,
@@ -1121,7 +1406,9 @@ fn exec_upsert(
     limits: &StoreLimits,
     auto_deduplicate: bool,
     defer_prune: bool,
-    clip: NewClip,
+    hot_cache: &Arc<RwLock<HotCache>>,
+    evicted_since_reclaim: &mut usize,
+    mut clip: NewClip,
 ) -> Result<UpsertOutcome, StoreError> {
     if paused {
         return Ok(UpsertOutcome::Skipped);
@@ -1146,48 +1433,79 @@ fn exec_upsert(
     // Since writes are serialized on a single writer thread, check for an existing
     // duplicate before writing any blob files to disk when deduplication is enabled.
     if auto_deduplicate {
-        let existing_id: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM clips WHERE hash = ?1 ORDER BY last_used_at DESC, id DESC LIMIT 1",
-                params![clip.hash],
-                |row| row.get(0),
-            )
+        let mut find_stmt = conn.prepare_cached(
+            "SELECT id FROM clips WHERE hash = ?1 ORDER BY last_used_at DESC, id DESC LIMIT 1",
+        )?;
+        let existing_id: Option<i64> = find_stmt
+            .query_row(params![clip.hash], |row| row.get(0))
             .optional()?;
+        drop(find_stmt);
         if let Some(id) = existing_id {
             // File metadata (size, icon) can change between copies of the same paths.
             let refreshed_meta = clip
                 .meta
                 .as_deref()
-                .filter(|_| clip.kind == ClipKind::Files);
-            conn.execute(
-                "UPDATE clips SET last_used_at = ?1, source_app = COALESCE(?2, source_app), meta = COALESCE(?3, meta) WHERE id = ?4",
-                params![now_ms, clip.source_app, refreshed_meta, id],
+                .filter(|_| clip.kind == ClipKind::Files)
+                .map(str::to_owned);
+            let refreshed_thumb = extract_thumb_path(refreshed_meta.as_deref());
+            let mut update_stmt = conn.prepare_cached(
+                "UPDATE clips SET last_used_at = ?1, source_app = COALESCE(?2, source_app), meta = COALESCE(?3, meta), thumb_path = COALESCE(?4, thumb_path) WHERE id = ?5",
             )?;
+            update_stmt.execute(params![
+                now_ms,
+                clip.source_app,
+                refreshed_meta,
+                refreshed_thumb,
+                id
+            ])?;
+            if let Ok(mut cache) = hot_cache.write() {
+                cache.update_dedup(id, now_ms, clip.source_app, refreshed_meta);
+            }
             return Ok(UpsertOutcome::Deduplicated(id));
         }
     }
 
+    // Precompute char/line stats for large text blobs so `get_preview` can read only a prefix.
+    if matches!(clip.kind, ClipKind::Text | ClipKind::Rich)
+        && let Some(plain_fmt) = clip
+            .formats
+            .iter()
+            .find(|f| f.format == "text/plain" && f.data.len() > INLINE_BLOB_THRESHOLD)
+    {
+        let text = String::from_utf8_lossy(&plain_fmt.data);
+        let chars = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+        let lines = u32::try_from(text.lines().count().max(1)).unwrap_or(u32::MAX);
+        clip.meta = Some(with_text_stats_meta(clip.meta.take(), chars, lines));
+    }
+
     let search_text = normalize_search_text(&clip.search_text);
     let search_pinyin = build_search_pinyin(&search_text);
+    let thumb_path = extract_thumb_path(clip.meta.as_deref());
 
     // Write large/image blobs before starting the DB transaction so disk I/O stays off the lock.
+    let img_sha = if clip.kind == ClipKind::Image {
+        clip.hash.strip_prefix(IMAGE_HASH_PREFIX)
+    } else {
+        None
+    };
     let mut prepared_formats = Vec::with_capacity(clip.formats.len());
     for fmt in clip.formats {
         let size = fmt.data.len() as i64;
         let use_blob = fmt.format.starts_with("image/") || fmt.data.len() > INLINE_BLOB_THRESHOLD;
         if use_blob {
-            let rel_path = write_blob_if_missing(data_dir, &fmt.data)?;
+            let precomputed = (fmt.format == "image/png").then_some(img_sha).flatten();
+            let rel_path = write_blob_if_missing(data_dir, &fmt.data, precomputed)?;
             prepared_formats.push((fmt.format, None, Some(rel_path), size));
         } else {
             prepared_formats.push((fmt.format, Some(fmt.data), None, size));
         }
     }
 
-    let outcome = {
+    let id = {
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO clips (kind, hash, preview, search_text, search_pinyin, byte_size, meta, source_app, created_at, last_used_at, use_count, pinned_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, 0, NULL)",
+            "INSERT INTO clips (kind, hash, preview, search_text, search_pinyin, byte_size, meta, thumb_path, source_app, created_at, last_used_at, use_count, pinned_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, 0, NULL)",
             params![
                 clip.kind.as_str(),
                 clip.hash,
@@ -1196,25 +1514,30 @@ fn exec_upsert(
                 search_pinyin,
                 byte_size,
                 clip.meta,
+                thumb_path,
                 clip.source_app,
                 now_ms,
             ],
         )?;
         let id = tx.last_insert_rowid();
 
-        for (format, data, blob_path, size) in prepared_formats {
-            tx.execute(
+        if !prepared_formats.is_empty() {
+            let mut fmt_stmt = tx.prepare_cached(
                 "INSERT INTO clip_formats (clip_id, format, data, blob_path, size)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, format, data, blob_path, size],
             )?;
+            for (format, data, blob_path, size) in prepared_formats {
+                fmt_stmt.execute(params![id, format, data, blob_path, size])?;
+            }
         }
 
-        for (idx, file) in clip.files.into_iter().enumerate() {
-            tx.execute(
+        if !clip.files.is_empty() {
+            let mut file_stmt = tx.prepare_cached(
                 "INSERT INTO clip_files (clip_id, idx, path, name, is_dir, size, mtime)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
+            )?;
+            for (idx, file) in clip.files.into_iter().enumerate() {
+                file_stmt.execute(params![
                     id,
                     idx as i64,
                     file.path,
@@ -1222,42 +1545,84 @@ fn exec_upsert(
                     i64::from(file.is_dir),
                     file.size,
                     file.mtime,
-                ],
-            )?;
+                ])?;
+            }
         }
 
         tx.commit()?;
-        UpsertOutcome::Inserted(id)
+        id
+    };
+
+    let eviction_plan: Option<Vec<i64>> = if let Ok(mut cache) = hot_cache.write() {
+        cache.insert(HotEntry::new(
+            ClipItem {
+                id,
+                kind: clip.kind,
+                preview: clip.preview,
+                byte_size,
+                source_app: clip.source_app,
+                meta: clip.meta,
+                created_at: now_ms,
+                last_used_at: now_ms,
+                use_count: 0,
+                pinned: false,
+                pinned_at: None,
+            },
+            clip.hash,
+            search_text.to_lowercase(),
+            search_pinyin,
+        ));
+        cache.quota_eviction_ids(limits)
+    } else {
+        None
     };
 
     // After each insert, enforce count and byte limits (skip age check per design doc §2.5),
     // unless automatic cleanup is deferred while the picker window is open.
     if !defer_prune {
-        let _ = exec_prune(conn, data_dir, limits, now_ms, false)?;
+        let deleted_ids = match eviction_plan {
+            Some(ids) if ids.is_empty() => Vec::new(),
+            Some(ids) => {
+                let deleted = delete_clip_ids(conn, data_dir, &ids, false)?;
+                if deleted > 0 { ids } else { Vec::new() }
+            }
+            None => exec_prune(conn, data_dir, limits, now_ms, false, false)?,
+        };
+        if !deleted_ids.is_empty() {
+            if let Ok(mut cache) = hot_cache.write() {
+                cache.sync_after_delete(conn, &deleted_ids);
+            }
+            *evicted_since_reclaim += deleted_ids.len();
+            if *evicted_since_reclaim >= PRUNE_RECLAIM_BATCH {
+                *evicted_since_reclaim = 0;
+                let _ = reclaim_space(conn);
+            }
+        }
+    }
+    if let Ok(mut cache) = hot_cache.write() {
+        cache.enforce_capacity();
     }
 
-    Ok(outcome)
+    Ok(UpsertOutcome::Inserted(id))
 }
 
 fn exec_remove(conn: &mut Connection, data_dir: &Path, id: i64) -> Result<bool, StoreError> {
-    let deleted = delete_clip_ids(conn, data_dir, &[id], false)?;
+    // A user-initiated delete also truncates the WAL so the removed content leaves no old frames.
+    let deleted = delete_clip_ids(conn, data_dir, &[id], true)?;
     Ok(deleted > 0)
 }
 
-fn exec_set_pinned(conn: &Connection, id: i64, pinned: bool) -> Result<bool, StoreError> {
-    let pinned_at = pinned.then(now_epoch_ms);
-    let changed = conn.execute(
-        "UPDATE clips SET pinned_at = ?1 WHERE id = ?2",
-        params![pinned_at, id],
-    )?;
+fn exec_set_pinned(conn: &Connection, id: i64, pinned_at: Option<i64>) -> Result<bool, StoreError> {
+    let mut stmt = conn.prepare_cached("UPDATE clips SET pinned_at = ?1 WHERE id = ?2")?;
+    let changed = stmt.execute(params![pinned_at, id])?;
     Ok(changed > 0)
 }
 
 fn exec_touch_used(conn: &Connection, id: i64, now_ms: i64) -> Result<bool, StoreError> {
-    let changed = conn.execute(
+    let mut stmt = conn.prepare_cached(
         "UPDATE clips SET last_used_at = ?1, use_count = use_count + 1 WHERE id = ?2",
-        params![now_ms, id],
     )?;
+    let changed = stmt.execute(params![now_ms, id])?;
     Ok(changed > 0)
 }
 

@@ -2,10 +2,11 @@
 
 use rusqlite::{Connection, params};
 
+use super::cleanup::extract_thumb_path;
 use super::types::build_search_pinyin;
 
 /// Current SQLite schema version recorded in `PRAGMA user_version`.
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 /// Non-image format payloads up to this size are stored inline in `clip_formats.data`.
 /// Larger payloads and images are stored on disk under `blobs/<prefix>/<sha256>`.
@@ -164,6 +165,30 @@ END;
 INSERT INTO clips_fts(clips_fts) VALUES('rebuild');
 "#;
 
+const MIGRATION_V4_PERF_INDEXES: &str = r#"
+CREATE INDEX IF NOT EXISTS clips_kind_order ON clips (kind, last_used_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS clips_pinned_order ON clips (last_used_at DESC, id DESC) WHERE pinned_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS clips_unpinned_order ON clips (last_used_at DESC, id DESC) WHERE pinned_at IS NULL;
+CREATE INDEX IF NOT EXISTS clips_hash_order ON clips (hash, last_used_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS clips_thumb_path ON clips (thumb_path) WHERE thumb_path IS NOT NULL;
+"#;
+
+/// Rewrites legacy image hashes (`sha256("image\0" + png)`) to `img:<sha256(png)>`
+/// (see `types::IMAGE_HASH_PREFIX`), reading the PNG digest from its content-addressed
+/// blob path `blobs/<2 hex>/<64 hex>` so re-copying an existing image still deduplicates.
+const MIGRATION_V5_IMAGE_HASH: &str = r#"
+UPDATE clips SET hash = 'img:' || (
+  SELECT substr(f.blob_path, 10) FROM clip_formats f
+  WHERE f.clip_id = clips.id AND f.format = 'image/png'
+    AND f.blob_path LIKE 'blobs/__/%' AND length(f.blob_path) = 73
+)
+WHERE kind = 'image' AND hash NOT LIKE 'img:%' AND EXISTS (
+  SELECT 1 FROM clip_formats f
+  WHERE f.clip_id = clips.id AND f.format = 'image/png'
+    AND f.blob_path LIKE 'blobs/__/%' AND length(f.blob_path) = 73
+);
+"#;
+
 /// Configures pragmas for the single serialized write connection.
 pub fn configure_write_connection(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -172,6 +197,9 @@ pub fn configure_write_connection(conn: &Connection) -> rusqlite::Result<()> {
          PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA secure_delete = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16000;
+         PRAGMA mmap_size = 67108864;
          PRAGMA busy_timeout = 5000;",
     )
 }
@@ -180,6 +208,9 @@ pub fn configure_write_connection(conn: &Connection) -> rusqlite::Result<()> {
 pub fn configure_read_connection(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "PRAGMA query_only = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16000;
+         PRAGMA mmap_size = 67108864;
          PRAGMA busy_timeout = 5000;",
     )
 }
@@ -224,6 +255,27 @@ pub fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
         }
         if version < 3 {
             tx.execute_batch(MIGRATION_V3_ALLOW_DUPLICATE_HASH)?;
+        }
+        if version < 4 {
+            tx.execute_batch("ALTER TABLE clips ADD COLUMN thumb_path TEXT;")?;
+            let metas: Vec<(i64, String)> = {
+                let mut stmt = tx.prepare("SELECT id, meta FROM clips WHERE meta IS NOT NULL")?;
+                let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            if !metas.is_empty() {
+                let mut update_stmt =
+                    tx.prepare("UPDATE clips SET thumb_path = ?1 WHERE id = ?2")?;
+                for (id, meta) in metas {
+                    if let Some(thumb) = extract_thumb_path(Some(&meta)) {
+                        update_stmt.execute(params![thumb, id])?;
+                    }
+                }
+            }
+            tx.execute_batch(MIGRATION_V4_PERF_INDEXES)?;
+        }
+        if version < 5 {
+            tx.execute_batch(MIGRATION_V5_IMAGE_HASH)?;
         }
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         tx.commit()

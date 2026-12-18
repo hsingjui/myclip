@@ -151,21 +151,21 @@ pub(crate) fn collect_clip_assets(
         return Ok((blobs, thumbs));
     }
 
-    let mut blob_stmt = conn.prepare(
+    let mut blob_stmt = conn.prepare_cached(
         "SELECT blob_path FROM clip_formats WHERE clip_id = ?1 AND blob_path IS NOT NULL",
     )?;
-    let mut meta_stmt = conn.prepare("SELECT meta FROM clips WHERE id = ?1")?;
+    let mut thumb_stmt = conn
+        .prepare_cached("SELECT thumb_path FROM clips WHERE id = ?1 AND thumb_path IS NOT NULL")?;
 
     for &id in ids {
         let rows = blob_stmt.query_map(params![id], |row| row.get::<_, String>(0))?;
         for path in rows {
             blobs.insert(path?);
         }
-        let meta: Option<String> = meta_stmt
-            .query_row(params![id], |row| row.get(0))
+        if let Some(thumb) = thumb_stmt
+            .query_row(params![id], |row| row.get::<_, String>(0))
             .optional()?
-            .flatten();
-        if let Some(thumb) = extract_thumb_path(meta.as_deref()) {
+        {
             thumbs.insert(thumb);
         }
     }
@@ -173,17 +173,16 @@ pub(crate) fn collect_clip_assets(
     Ok((blobs, thumbs))
 }
 
-/// Collects every thumbnail path currently referenced in `clips.meta`.
+/// Collects every thumbnail path currently referenced in `clips.thumb_path`.
 pub(crate) fn collect_all_referenced_thumbs(
     conn: &Connection,
 ) -> Result<HashSet<String>, StoreError> {
     let mut active = HashSet::new();
-    let mut stmt = conn.prepare("SELECT meta FROM clips WHERE meta IS NOT NULL")?;
+    let mut stmt =
+        conn.prepare_cached("SELECT DISTINCT thumb_path FROM clips WHERE thumb_path IS NOT NULL")?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
     for row in rows {
-        if let Some(thumb) = extract_thumb_path(Some(&row?)) {
-            active.insert(thumb);
-        }
+        active.insert(row?);
     }
     Ok(active)
 }
@@ -197,7 +196,7 @@ pub(crate) fn remove_unreferenced_assets(
 ) -> Result<(), StoreError> {
     if !candidate_blobs.is_empty() {
         let mut stmt =
-            conn.prepare("SELECT EXISTS(SELECT 1 FROM clip_formats WHERE blob_path = ?1)")?;
+            conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM clip_formats WHERE blob_path = ?1)")?;
         for rel_path in candidate_blobs {
             let still_used: i64 = stmt.query_row(params![rel_path], |row| row.get(0))?;
             if still_used == 0 {
@@ -215,9 +214,11 @@ pub(crate) fn remove_unreferenced_assets(
     }
 
     if !candidate_thumbs.is_empty() {
-        let active_thumbs = collect_all_referenced_thumbs(conn)?;
+        let mut stmt =
+            conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM clips WHERE thumb_path = ?1)")?;
         for rel_path in candidate_thumbs {
-            if !active_thumbs.contains(rel_path) {
+            let still_used: i64 = stmt.query_row(params![rel_path], |row| row.get(0))?;
+            if still_used == 0 {
                 let full_path = data_dir.join(rel_path);
                 if let Err(err) = fs::remove_file(&full_path)
                     && err.kind() != io::ErrorKind::NotFound
@@ -286,21 +287,23 @@ pub(crate) fn delete_clip_ids(
 /// Applies retention age (when `include_age` is true), max count, and max byte size limits.
 ///
 /// Pinned clips (`pinned_at IS NOT NULL`) are always exempted from eviction.
+/// Returns the deleted clip ids so callers can incrementally synchronize in-memory caches.
 pub(crate) fn exec_prune(
     conn: &mut Connection,
     data_dir: &Path,
     limits: &StoreLimits,
     now_ms: i64,
     include_age: bool,
-) -> Result<usize, StoreError> {
+    reclaim: bool,
+) -> Result<Vec<i64>, StoreError> {
     let mut to_delete = Vec::new();
     let mut seen = HashSet::new();
 
     // 1. Retention age rule (unpinned only, based on last_used_at).
     if include_age && let Some(days) = limits.max_age_days {
         let cutoff = now_ms.saturating_sub((days as i64).saturating_mul(MS_PER_DAY));
-        let mut stmt =
-            conn.prepare("SELECT id FROM clips WHERE pinned_at IS NULL AND last_used_at < ?1")?;
+        let mut stmt = conn
+            .prepare_cached("SELECT id FROM clips WHERE pinned_at IS NULL AND last_used_at < ?1")?;
         let rows = stmt.query_map(params![cutoff], |row| row.get::<_, i64>(0))?;
         for id in rows {
             let id = id?;
@@ -312,21 +315,34 @@ pub(crate) fn exec_prune(
 
     // 2. Count limit rule (unpinned only, evicts oldest last_used_at first).
     if limits.max_count > 0 {
-        let mut stmt = conn.prepare(
-            "SELECT id FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at DESC, id DESC",
-        )?;
-        let remaining_unpinned: Vec<i64> = stmt
-            .query_map([], |row| row.get::<_, i64>(0))?
-            .filter_map(|r| match r {
-                Ok(id) if !seen.contains(&id) => Some(Ok(id)),
-                Ok(_) => None,
-                Err(err) => Some(Err(err)),
-            })
-            .collect::<Result<_, _>>()?;
-
-        if remaining_unpinned.len() > limits.max_count as usize {
-            for &id in &remaining_unpinned[limits.max_count as usize..] {
+        if seen.is_empty() {
+            // Fast path: let SQLite skip the newest `max_count` rows via the partial index.
+            let mut stmt = conn.prepare_cached(
+                "SELECT id FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at DESC, id DESC LIMIT -1 OFFSET ?1",
+            )?;
+            let rows =
+                stmt.query_map(params![limits.max_count as i64], |row| row.get::<_, i64>(0))?;
+            for id in rows {
+                let id = id?;
                 if seen.insert(id) {
+                    to_delete.push(id);
+                }
+            }
+        } else {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at DESC, id DESC",
+            )?;
+            let mut kept = 0usize;
+            let limit = limits.max_count as usize;
+            let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+            for row in rows {
+                let id = row?;
+                if seen.contains(&id) {
+                    continue;
+                }
+                if kept < limit {
+                    kept += 1;
+                } else if seen.insert(id) {
                     to_delete.push(id);
                 }
             }
@@ -341,7 +357,7 @@ pub(crate) fn exec_prune(
             })?;
         let mut already_freed: i64 = 0;
         if !to_delete.is_empty() {
-            let mut stmt = conn.prepare("SELECT byte_size FROM clips WHERE id = ?1")?;
+            let mut stmt = conn.prepare_cached("SELECT byte_size FROM clips WHERE id = ?1")?;
             for &id in &to_delete {
                 if let Some(sz) = stmt
                     .query_row(params![id], |row| row.get::<_, i64>(0))
@@ -354,7 +370,7 @@ pub(crate) fn exec_prune(
 
         let mut projected = (total_bytes - already_freed).max(0) as u64;
         if projected > limits.max_bytes {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT id, byte_size FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at ASC, id ASC",
             )?;
             let rows =
@@ -372,7 +388,16 @@ pub(crate) fn exec_prune(
         }
     }
 
-    delete_clip_ids(conn, data_dir, &to_delete, true)
+    if to_delete.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let deleted = delete_clip_ids(conn, data_dir, &to_delete, reclaim)?;
+    if deleted == 0 {
+        Ok(Vec::new())
+    } else {
+        Ok(to_delete)
+    }
 }
 
 /// Scans `blobs/` and `thumbs/` and deletes files not referenced by any row in SQLite.

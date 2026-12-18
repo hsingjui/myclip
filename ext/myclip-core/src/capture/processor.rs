@@ -19,8 +19,8 @@ use crate::store::{
     ClipKind, NewClip, NewClipFile, NewClipFormat, UpsertOutcome,
     db::{StoreEngine, StoreError},
     types::{
-        hash_files, hash_image, hash_rich, hash_text, make_files_preview, make_text_preview,
-        sha256_hex,
+        hash_files, hash_rich, hash_text, image_hash_from_sha, make_files_preview,
+        make_text_preview, sha256_hex,
     },
 };
 
@@ -257,7 +257,15 @@ pub fn capture_once(
             if max_image_bytes > 0 && (png_bytes.len() as u64) > max_image_bytes {
                 return Ok(CaptureOutcome::SkippedOversized);
             }
-            if let Some((mut clip, created_thumb)) = build_image_clip(png_bytes, store.data_dir())?
+            // Compute SHA-256 once and check for an existing duplicate BEFORE decoding
+            // the full image or building a thumbnail.
+            let content_sha = sha256_hex(&png_bytes);
+            let hash = image_hash_from_sha(&content_sha);
+            if let Some(existing_id) = store.try_dedup_hash_blocking(&hash, source_app.clone())? {
+                return Ok(CaptureOutcome::Deduplicated(existing_id));
+            }
+            if let Some((mut clip, created_thumb)) =
+                build_image_clip(png_bytes, content_sha, hash, store.data_dir())?
             {
                 clip.source_app = source_app;
                 return upsert_and_map(store, clip, created_thumb.as_deref());
@@ -391,13 +399,9 @@ fn build_file_thumbnail(file: &NewClipFile, data_dir: &Path) -> Option<FileThumb
         return None;
     }
     let bytes = fs::read(&file.path).ok()?;
-    let decoded = image::load_from_memory(&bytes).ok()?;
-    let (width, height) = decoded.dimensions();
-    if width == 0 || height == 0 {
-        return None;
-    }
     let content_sha = sha256_hex(&bytes);
-    let created = write_thumbnail(&decoded, &content_sha, data_dir).ok()?;
+    let (width, height, created) =
+        generate_image_size_and_thumbnail(&bytes, &content_sha, data_dir).ok()??;
     Some(FileThumbnail {
         rel_path: format!("thumbs/{content_sha}.png"),
         created,
@@ -525,21 +529,17 @@ fn hex_val(b: u8) -> Option<u8> {
 
 fn build_image_clip(
     png_bytes: Vec<u8>,
+    content_sha: String,
+    hash: String,
     data_dir: &Path,
 ) -> Result<Option<(NewClip, Option<std::path::PathBuf>)>, StoreError> {
-    let Ok(decoded) = image::load_from_memory(&png_bytes) else {
+    let Some((width, height, created_thumb)) =
+        generate_image_size_and_thumbnail(&png_bytes, &content_sha, data_dir)?
+    else {
         return Ok(None);
     };
-    let (width, height) = decoded.dimensions();
-    if width == 0 || height == 0 {
-        return Ok(None);
-    }
 
-    let content_sha = sha256_hex(&png_bytes);
     let thumb_rel = format!("thumbs/{content_sha}.png");
-    let created_thumb = write_thumbnail(&decoded, &content_sha, data_dir)?;
-
-    let hash = hash_image(&png_bytes);
     let preview = format!("{width}×{height}");
     let search_text = format!("image {width}x{height}");
     let meta = serde_json::json!({
@@ -565,6 +565,23 @@ fn build_image_clip(
     };
 
     Ok(Some((clip, created_thumb)))
+}
+
+/// Probes `(width, height)` and writes `thumbs/{content_sha}.png` (unless already present).
+fn generate_image_size_and_thumbnail(
+    image_bytes: &[u8],
+    content_sha: &str,
+    data_dir: &Path,
+) -> Result<Option<(u32, u32, Option<std::path::PathBuf>)>, StoreError> {
+    let Ok(decoded) = image::load_from_memory(image_bytes) else {
+        return Ok(None);
+    };
+    let (width, height) = decoded.dimensions();
+    if width == 0 || height == 0 {
+        return Ok(None);
+    }
+    let created = write_thumbnail(&decoded, content_sha, data_dir)?;
+    Ok(Some((width, height, created)))
 }
 
 /// Writes `thumbs/{content_sha}.png` unless it already exists, returning the path it created.
