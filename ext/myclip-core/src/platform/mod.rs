@@ -4,6 +4,10 @@
 mod macos_target;
 
 #[cfg(target_os = "windows")]
+mod windows_caret;
+#[cfg(target_os = "windows")]
+mod windows_icons;
+#[cfg(target_os = "windows")]
 pub mod windows_target;
 
 #[cfg(all(test, target_os = "windows"))]

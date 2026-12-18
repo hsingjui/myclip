@@ -4,6 +4,8 @@
 
 #[cfg(target_os = "windows")]
 pub mod windows;
+#[cfg(target_os = "windows")]
+pub mod windows_keys;
 
 use std::cell::{Cell, RefCell};
 #[cfg(target_os = "windows")]
