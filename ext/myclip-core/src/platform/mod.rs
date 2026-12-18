@@ -9,9 +9,15 @@ pub mod windows_target;
 #[cfg(all(test, target_os = "windows"))]
 mod windows_tests;
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 
 use nsh_core::prelude::*;
+
+type AppInfoCache = HashMap<(PathBuf, String), (Option<String>, Option<String>)>;
+
+static APP_INFO_CACHE: OnceLock<RwLock<AppInfoCache>> = OnceLock::new();
 
 /// Maximum plausible text caret height in logical points (Stage 0 V4 validation rule).
 pub const MAX_CARET_HEIGHT: f64 = 200.0;
@@ -174,19 +180,42 @@ pub fn resolve_app_info(app_id: &str, data_dir: &Path) -> (Option<String>, Optio
         return (None, None);
     }
 
-    #[cfg(target_os = "macos")]
+    let cache = APP_INFO_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let key = (data_dir.to_path_buf(), trimmed.to_owned());
+    if let Ok(guard) = cache.read()
+        && let Some(cached) = guard.get(&key)
     {
-        macos_target::resolve_app_info(trimmed, data_dir)
+        return cached.clone();
     }
-    #[cfg(target_os = "windows")]
+
+    let resolved = {
+        #[cfg(target_os = "macos")]
+        {
+            macos_target::resolve_app_info(trimmed, data_dir)
+        }
+        #[cfg(target_os = "windows")]
+        {
+            windows_target::resolve_app_info(trimmed, data_dir)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = data_dir;
+            (Some(fallback_app_display_name(trimmed)), None)
+        }
+    };
+
+    // Cache only complete results so a transient name/icon lookup failure is retried next time.
+    if resolved.0.is_some()
+        && resolved.1.is_some()
+        && let Ok(mut guard) = cache.write()
     {
-        windows_target::resolve_app_info(trimmed, data_dir)
+        // Bound cache size against synthetic/unbounded app IDs.
+        if guard.len() >= 512 {
+            guard.clear();
+        }
+        guard.insert(key, resolved.clone());
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = data_dir;
-        (Some(fallback_app_display_name(trimmed)), None)
-    }
+    resolved
 }
 
 /// Extensions whose shell icon is specific to each file rather than shared by the type.
