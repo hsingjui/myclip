@@ -28,11 +28,10 @@ import type {
 import {
 	CLEAR_HISTORY_RANGE_OPTIONS,
 	cancelShortcutRecording,
-	clearHistoryCompleted,
 	clearHistoryIncludePinned,
 	clearHistoryNow,
-	clearHistoryPending,
 	clearHistoryRange,
+	clearHistoryStatus,
 	displayShortcut,
 	isSettingModified,
 	recordingShortcutKey,
@@ -447,11 +446,22 @@ function SettingShortcut(props: {
 	);
 }
 
+const CLEAR_HISTORY_LABELS = {
+	idle: "清空历史",
+	pending: "清空中…",
+	done: "已清空",
+	error: "清空失败",
+} as const;
+
+function isClearHistoryDone() {
+	return clearHistoryStatus() === "done";
+}
+
 function SettingClearHistory() {
 	const pendingOpacity = createAnimatedValue(1);
 
 	effect(() => {
-		if (!clearHistoryPending()) {
+		if (clearHistoryStatus() !== "pending") {
 			pendingOpacity.set(1);
 			return;
 		}
@@ -497,7 +507,7 @@ function SettingClearHistory() {
 				</Text>
 			</Button>
 			<Button
-				disabled={clearHistoryPending()}
+				disabled={clearHistoryStatus() === "pending"}
 				accessibilityLabel="清空历史"
 				onPress={() => {
 					void clearHistoryNow();
@@ -505,34 +515,27 @@ function SettingClearHistory() {
 				class="h-8 flex-row items-center justify-center gap-1 rounded-[8px] border bg-card px-3 transition-all duration-150 active:scale-[0.97] active:opacity-80 disabled:opacity-50 disabled:active:scale-100 motion-reduce:active:scale-100"
 				classList={{
 					"border-border/80 hover:border-border hover:bg-secondary/50":
-						clearHistoryCompleted() && !clearHistoryPending(),
+						isClearHistoryDone(),
 					"border-destructive/30 hover:border-destructive/50 hover:bg-destructive/10":
-						!(clearHistoryCompleted() && !clearHistoryPending()),
+						!isClearHistoryDone(),
 				}}
 				style={{
 					...easeStyle(),
 					boxShadow: controlPalette().controlShadow,
 				}}
 			>
-				<If when={clearHistoryCompleted() && !clearHistoryPending()}>
+				<If when={isClearHistoryDone()}>
 					<ConfirmationCheck color={controlPalette().grantedDot} size={14} />
 				</If>
 				<Text
 					class="-translate-y-[0.5px] text-[14px] leading-5 font-medium"
 					classList={{
-						"text-foreground":
-							clearHistoryCompleted() && !clearHistoryPending(),
-						"text-destructive": !(
-							clearHistoryCompleted() && !clearHistoryPending()
-						),
+						"text-foreground": isClearHistoryDone(),
+						"text-destructive": !isClearHistoryDone(),
 					}}
 					style={{ opacity: pendingOpacity }}
 				>
-					{clearHistoryPending()
-						? "清空中…"
-						: clearHistoryCompleted()
-							? "已清空"
-							: "清空历史"}
+					{CLEAR_HISTORY_LABELS[clearHistoryStatus()]}
 				</Text>
 			</Button>
 		</View>

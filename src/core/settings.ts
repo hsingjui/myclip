@@ -572,8 +572,8 @@ export const settingsValues = signal<SettingsValues>({ ...DEFAULT_SETTINGS });
 export const storeUsage = signal<StoreUsage>({ count: 0, bytes: 0 });
 export const clearHistoryRange = signal<ClearHistoryRange>("all");
 export const clearHistoryIncludePinned = signal(false);
-export const clearHistoryPending = signal(false);
-export const clearHistoryCompleted = signal(false);
+export type ClearHistoryStatus = "idle" | "pending" | "done" | "error";
+export const clearHistoryStatus = signal<ClearHistoryStatus>("idle");
 export const recordingShortcutKey = signal<ShortcutSettingKey | null>(null);
 
 export {
@@ -582,7 +582,7 @@ export {
 	unregisterQuickMenuShortcut,
 } from "./quickMenuShortcut";
 
-let clearHistoryCompletedTimer: ReturnType<typeof setTimeout> | null = null;
+let clearHistoryResetTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const storeUsageLabel = computed(() => formatUsageSummary(storeUsage()));
 
@@ -890,16 +890,15 @@ export function isSettingModified(key: SettingKey): boolean {
 }
 
 export async function clearHistoryNow(): Promise<void> {
-	if (clearHistoryPending()) {
+	if (clearHistoryStatus() === "pending") {
 		return;
 	}
-	if (clearHistoryCompletedTimer !== null) {
-		clearTimeout(clearHistoryCompletedTimer);
-		clearHistoryCompletedTimer = null;
+	if (clearHistoryResetTimer !== null) {
+		clearTimeout(clearHistoryResetTimer);
+		clearHistoryResetTimer = null;
 	}
-	clearHistoryCompleted.set(false);
-	clearHistoryPending.set(true);
-	let succeeded = false;
+	clearHistoryStatus.set("pending");
+	let outcome: ClearHistoryStatus = "error";
 	try {
 		const range = clearHistoryRange();
 		const keepPinned = !clearHistoryIncludePinned();
@@ -935,16 +934,15 @@ export async function clearHistoryNow(): Promise<void> {
 			}
 		}
 		await refreshStoreUsage();
-		succeeded = true;
+		outcome = "done";
+	} catch {
+		// Surface the failure on the button instead of an unhandled rejection.
 	} finally {
-		clearHistoryPending.set(false);
-		if (succeeded) {
-			clearHistoryCompleted.set(true);
-			clearHistoryCompletedTimer = setTimeout(() => {
-				clearHistoryCompletedTimer = null;
-				clearHistoryCompleted.set(false);
-			}, 1500);
-		}
+		clearHistoryStatus.set(outcome);
+		clearHistoryResetTimer = setTimeout(() => {
+			clearHistoryResetTimer = null;
+			clearHistoryStatus.set("idle");
+		}, 1500);
 	}
 }
 

@@ -1246,4 +1246,38 @@ describe("settings pages & runtime wiring", () => {
 		expect(stub.pasteCalls).toHaveLength(0);
 		expect(stub.copyOpts[1]).toEqual({ id: 1, opts: { plain: false } });
 	});
+
+	test("shows a clear-history failure and returns to idle", async () => {
+		const stub = createStoreStub(makeSampleClips());
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			clock: {},
+			modules: {
+				...stub.modules,
+				"myclip-core": {
+					...stub.modules["myclip-core"],
+					"Store.clear": () => {
+						throw new Error("disk full");
+					},
+				},
+			},
+		});
+
+		await openSettingsFromPicker(app);
+		await app.press("label:存储");
+		await app.press("label:清空历史");
+		await app.clock?.runFor(20);
+		expect(app.texts()).toContain("清空失败");
+
+		await app.clock?.runFor(1600);
+		expect(app.texts()).toContain("清空历史");
+		expect(app.texts()).not.toContain("清空失败");
+	});
 });
+
+async function openSettingsFromPicker(app: Awaited<ReturnType<typeof open>>) {
+	await app.reopen();
+	await app.hover("id:picker-root");
+	await app.waitFor("id:footer-settings");
+	await app.press("id:footer-settings");
+}
