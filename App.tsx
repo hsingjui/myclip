@@ -186,7 +186,7 @@ function App() {
 					}
 				}}
 			>
-				{ClipboardView}
+				<ClipboardView />
 			</Window>
 			<Window
 				id="preview"
@@ -228,7 +228,7 @@ function App() {
 				defaultPosition="center"
 				resizable
 			>
-				{SettingsView}
+				<SettingsView />
 			</Window>
 			<Window
 				id="onboarding"
