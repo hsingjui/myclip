@@ -946,18 +946,6 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 	const currentDisplays = displays();
 	let origin = { x: 0, y: 0 };
 
-	let target: ReturnType<typeof captureTarget> | null = null;
-	try {
-		target = captureTarget();
-		lastCapturedApp = target.app ?? null;
-		targetAppName.set(
-			target.appName ?? fallbackAppDisplayName(target.app) ?? null,
-		);
-	} catch {
-		lastCapturedApp = null;
-		targetAppName.set(null);
-	}
-
 	const { quickMenuPopupPosition, quickMenuFallbackPosition } =
 		settingsValues();
 	const position: PickerPopupPosition =
@@ -966,6 +954,18 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 			: "caret";
 	const fallbackPosition: PickerFallbackPosition =
 		quickMenuFallbackPosition === "center" ? "center" : "mouse";
+
+	let target: ReturnType<typeof captureTarget> | null = null;
+	try {
+		target = captureTarget(!options?.trayBounds && position === "caret");
+		lastCapturedApp = target.app ?? null;
+		targetAppName.set(
+			target.appName ?? fallbackAppDisplayName(target.app) ?? null,
+		);
+	} catch {
+		lastCapturedApp = null;
+		targetAppName.set(null);
+	}
 
 	if (options?.trayBounds) {
 		origin = computePickerPositionFromTray(

@@ -26,6 +26,8 @@ const K_AX_ERROR_SUCCESS: i32 = 0;
 const K_AX_VALUE_TYPE_CG_POINT: u32 = 1;
 const K_AX_VALUE_TYPE_CG_SIZE: u32 = 2;
 const K_AX_VALUE_TYPE_CG_RECT: u32 = 3;
+/// Hard cap on cross-process AX IPC calls so sluggish foreground apps cannot stall popup latency.
+const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.15;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -415,7 +417,16 @@ fn focused_element(pid: i32) -> Option<CfGuard> {
     // Query the frontmost app directly: AXUIElementCreateSystemWide has returned -25204 here.
     // SAFETY: `pid` is a positive process identifier.
     let app = CfGuard::new(unsafe { AXUIElementCreateApplication(pid) })?;
-    copy_ax_attribute(&app, c"AXFocusedUIElement")
+    // SAFETY: `app` is a valid AXUIElementRef.
+    unsafe {
+        AXUIElementSetMessagingTimeout(app.as_ptr(), AX_MESSAGING_TIMEOUT_SECS);
+    }
+    let focused = copy_ax_attribute(&app, c"AXFocusedUIElement")?;
+    // SAFETY: `focused` is a valid AXUIElementRef.
+    unsafe {
+        AXUIElementSetMessagingTimeout(focused.as_ptr(), AX_MESSAGING_TIMEOUT_SECS);
+    }
+    Some(focused)
 }
 
 fn focused_caret_rect(focused_el: &CfGuard, display_bounds: &[ScreenRect]) -> Option<ScreenRect> {
@@ -534,7 +545,7 @@ fn ensure_panel_liquid_glass_active() {
 }
 
 /// Captures the frontmost app and the best available text and mouse anchors.
-pub(crate) fn capture_target() -> CaptureTarget {
+pub(crate) fn capture_target_with_options(need_caret: bool) -> CaptureTarget {
     ensure_panel_liquid_glass_active();
     let cursor = mouse_cursor_position();
     let Some((pid, app, app_name)) = frontmost_application() else {
@@ -557,14 +568,19 @@ pub(crate) fn capture_target() -> CaptureTarget {
         };
     }
     crate::paste::set_target_pid(Some(pid));
-    let focused = focused_element(pid);
-    let caret = focused
-        .as_ref()
-        .and_then(|element| focused_caret_rect(element, &active_display_bounds()));
-    let focused_input = if caret.is_none() {
-        focused.as_ref().and_then(focused_input_rect)
+    let (caret, focused_input) = if need_caret {
+        let focused = focused_element(pid);
+        let caret = focused
+            .as_ref()
+            .and_then(|element| focused_caret_rect(element, &active_display_bounds()));
+        let focused_input = if caret.is_none() {
+            focused.as_ref().and_then(focused_input_rect)
+        } else {
+            None
+        };
+        (caret, focused_input)
     } else {
-        None
+        (None, None)
     };
     let resolved_name = app_name.or_else(|| app.as_deref().map(fallback_app_display_name));
     CaptureTarget {
@@ -582,7 +598,7 @@ mod tests {
 
     #[test]
     fn capture_target_returns_finite_coordinates() {
-        let target = capture_target();
+        let target = capture_target_with_options(true);
         assert!(target.cursor.x.is_finite());
         assert!(target.cursor.y.is_finite());
         if let Some(caret) = target.caret {

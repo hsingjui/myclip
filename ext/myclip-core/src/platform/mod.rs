@@ -135,16 +135,24 @@ pub fn dpi_scale(dpi: u32) -> f64 {
 
 /// Captures the frontmost app, mouse cursor position, and focused text caret rect.
 pub fn capture_target() -> CaptureTarget {
+    capture_target_with_options(true)
+}
+
+/// Captures the frontmost app and cursor position, querying Accessibility caret bounds only
+/// when `need_caret` is `true`.
+pub fn capture_target_with_options(need_caret: bool) -> CaptureTarget {
     #[cfg(target_os = "macos")]
     {
-        macos_target::capture_target()
+        macos_target::capture_target_with_options(need_caret)
     }
     #[cfg(target_os = "windows")]
     {
+        let _ = need_caret;
         windows_target::capture_target()
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        let _ = need_caret;
         CaptureTarget {
             caret: None,
             focused_input: None,

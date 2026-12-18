@@ -834,9 +834,10 @@ impl Paste {
         }
     }
 
-    /// Captures the frontmost application, mouse cursor position, and focused text caret
-    /// rectangle (if available) in NSH screen coordinates before showing the picker window.
-    pub fn capture_target() -> crate::platform::CaptureTarget {
-        crate::platform::capture_target()
+    /// Captures the frontmost application, mouse cursor position, and (when `need_caret`
+    /// is not `false`) focused text caret rectangle in NSH screen coordinates before showing
+    /// the picker window.
+    pub fn capture_target(need_caret: Option<bool>) -> crate::platform::CaptureTarget {
+        crate::platform::capture_target_with_options(need_caret.unwrap_or(true))
     }
 }

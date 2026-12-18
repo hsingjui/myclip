@@ -56,8 +56,8 @@ export interface CapturedTarget {
 	appName?: string | null;
 }
 
-export function captureTarget(): CapturedTarget {
-	return Paste.captureTarget() as CapturedTarget;
+export function captureTarget(needCaret?: boolean): CapturedTarget {
+	return Paste.captureTarget(needCaret) as CapturedTarget;
 }
 
 export function restoreTargetFocus(): boolean {
