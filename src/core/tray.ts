@@ -1,24 +1,12 @@
 import { effect } from "nsh";
-import { Application, isAvailable, Tray, Window } from "nsh/desktop";
+import { Application, isAvailable, Tray } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import trayIcon from "../../assets/icons/tray.svg";
-import {
-	recordingPaused,
-	showPicker,
-	toggleRecordingPaused,
-} from "./clipboard";
-import {
-	settingsValues,
-	settingsWindowOpen,
-	unavailableShortcut,
-} from "./settings";
-
-export function openSettingsWindow(): void {
-	settingsWindowOpen.set(true);
-	if (isAvailable) {
-		Window.get("settings")?.focus();
-	}
-}
+import { showPicker } from "./clipboard";
+import { settingsValues } from "./preferences";
+import { unavailableShortcut } from "./quickMenuShortcut";
+import { recordingPaused, toggleRecordingPaused } from "./recording";
+import { openSettingsWindow } from "./settings";
 
 export function setupTray(): void {
 	if (!isAvailable) {

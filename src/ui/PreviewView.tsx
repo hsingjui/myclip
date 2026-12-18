@@ -24,16 +24,16 @@ import {
 	selectedIndex,
 	targetAppName,
 } from "../core/clipboard";
-import { popupShadowPad, type PreviewLayout } from "../core/positioning";
-import { settingsValues } from "../core/settings";
-import type { ClipItem, ClipPreview, PreviewFileEntry } from "../types";
 import {
 	formatByteSize,
 	formatClipPreview,
-	quickMenuSurface,
 	resolveDataFileUrl,
 	resolveThumbnailUrl,
-} from "./ClipboardView";
+} from "../core/clipMeta";
+import { popupShadowPad, type PreviewLayout } from "../core/positioning";
+import { settingsValues } from "../core/preferences";
+import type { ClipItem, ClipPreview, PreviewFileEntry } from "../types";
+import { quickMenuSurface } from "./clipboard/surface";
 import { Reicon } from "./Icon";
 import { DURATION_MICRO, DURATION_PANEL, easeStyle, playEnter } from "./motion";
 

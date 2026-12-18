@@ -32,12 +32,12 @@ import {
 	type DisplayLike,
 	isValidCaretRect,
 } from "./src/core/positioning";
-import type { ClipItem, ClipListQuery } from "./src/types";
 import {
 	formatByteSize,
 	parseClipMeta,
 	resolveThumbnailUrl,
-} from "./src/ui/ClipboardView";
+} from "./src/core/clipMeta";
+import type { ClipItem, ClipListQuery } from "./src/types";
 
 const PRIMARY_DISPLAY: DisplayLike = {
 	bounds: { origin: { x: 0, y: 0 }, size: { width: 1440, height: 900 } },
