@@ -1,6 +1,7 @@
 import { computed, platform, signal } from "nsh";
 import { isAvailable, Window } from "nsh/desktop";
 import type { StoreUsage } from "../../types";
+import { hidePicker, pickerVisible } from "../clipboard";
 import { openAccessibilitySettings } from "../paste";
 import {
 	openSystemAccessibilityAndCompact,
@@ -38,6 +39,9 @@ export function displayShortcut(shortcut: string): string {
 }
 
 export function openSettingsWindow(): void {
+	if (pickerVisible()) {
+		hidePicker();
+	}
 	settingsWindowOpen.set(true);
 	if (isAvailable) {
 		Window.get("settings")?.focus();
