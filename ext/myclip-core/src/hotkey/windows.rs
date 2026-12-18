@@ -65,6 +65,10 @@ pub const WIN_MASK_EXTRA_INFO: usize = 0x4D59_4D4B; // "MYMK"
 
 const CHANNEL_CAPACITY: usize = 64;
 
+/// Longest gap between key-downs of a held key (Windows' maximum repeat delay is 1 s); a
+/// longer gap means the key-up was never seen (secure desktop, lock screen) and this is a new press.
+const SWALLOW_REPEAT_WINDOW_MS: u32 = 1500;
+
 /// Active modifier state snapshot used by the hook classifier.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ModifierState {
@@ -100,6 +104,7 @@ pub enum BrowseKeyAction {
 struct HookState {
     shortcut: Mutex<Option<(String, ParsedShortcut)>>,
     swallowed_shortcut_vk: AtomicU32,
+    swallowed_at_ms: AtomicU32,
     capture_keys_enabled: AtomicBool,
     recording_shortcut_enabled: AtomicBool,
     outside_press_enabled: AtomicBool,
@@ -126,6 +131,7 @@ fn state() -> &'static HookState {
         HookState {
             shortcut: Mutex::new(None),
             swallowed_shortcut_vk: AtomicU32::new(0),
+            swallowed_at_ms: AtomicU32::new(0),
             capture_keys_enabled: AtomicBool::new(false),
             recording_shortcut_enabled: AtomicBool::new(false),
             outside_press_enabled: AtomicBool::new(false),
@@ -232,6 +238,19 @@ pub fn set_outside_press_enabled(
         maybe_shutdown_hooks_if_idle();
     }
     Ok(st.outside_tx.subscribe())
+}
+
+/// Starts (or continues) swallowing `vk` until its key-up; returns `true` for a new press
+/// and `false` for an auto-repeat of the press already being swallowed.
+fn begin_swallow(st: &HookState, vk: u32, time_ms: u32) -> bool {
+    let prev = st.swallowed_shortcut_vk.swap(vk, Ordering::SeqCst);
+    let last = st.swallowed_at_ms.swap(time_ms, Ordering::SeqCst);
+    is_new_press(prev, last, vk, time_ms)
+}
+
+/// Pure repeat classifier behind [`begin_swallow`].
+fn is_new_press(prev_vk: u32, prev_time_ms: u32, vk: u32, time_ms: u32) -> bool {
+    prev_vk != vk || time_ms.wrapping_sub(prev_time_ms) > SWALLOW_REPEAT_WINDOW_MS
 }
 
 fn maybe_shutdown_hooks_if_idle() {
@@ -694,8 +713,7 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
             return unsafe { CallNextHookEx(Some(HHOOK::default()), code, wparam, lparam) };
         }
         if let Some(key) = recordable_vk_to_key(kb.vkCode) {
-            let prev = st.swallowed_shortcut_vk.swap(kb.vkCode, Ordering::SeqCst);
-            if prev != kb.vkCode {
+            if begin_swallow(st, kb.vkCode, kb.time) {
                 if mods.win {
                     inject_win_mask_key_up();
                 }
@@ -716,8 +734,7 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
         && let Some((ref label, parsed)) = *guard
         && shortcut_matches(&parsed, kb.vkCode, mods)
     {
-        let prev = st.swallowed_shortcut_vk.swap(kb.vkCode, Ordering::SeqCst);
-        if prev != kb.vkCode {
+        if begin_swallow(st, kb.vkCode, kb.time) {
             if parsed.win {
                 inject_win_mask_key_up();
             }
@@ -1009,5 +1026,16 @@ mod tests {
         assert!(is_picker_or_preview_title(&to_utf16("MyClip Preview")));
         assert!(!is_picker_or_preview_title(&to_utf16("设置")));
         assert!(!is_picker_or_preview_title(&to_utf16("")));
+    }
+
+    #[test]
+    fn treats_held_keys_as_repeats_and_recovers_from_lost_key_up() {
+        let v = u32::from(b'V');
+        assert!(is_new_press(0, 0, v, 1_000));
+        assert!(!is_new_press(v, 1_000, v, 1_033));
+        assert!(!is_new_press(v, 1_000, v, 2_000));
+        assert!(is_new_press(v, 1_000, v, 5_000));
+        assert!(is_new_press(u32::from(b'C'), 1_000, v, 1_010));
+        assert!(!is_new_press(v, u32::MAX - 10, v, 20));
     }
 }
