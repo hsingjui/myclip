@@ -1,11 +1,4 @@
-import {
-	Clipboard,
-	computed,
-	platform,
-	Sound,
-	setColorScheme,
-	signal,
-} from "nsh";
+import { Clipboard, computed, platform, setColorScheme, signal } from "nsh";
 import type { KeyEvent } from "nsh";
 import { Application } from "nsh/desktop";
 import type { StoreUsage } from "../types";
@@ -99,7 +92,6 @@ export interface SettingsValues {
 	// 常规
 	launchAtLogin: boolean;
 	showMenuBarIcon: boolean;
-	playCopySound: boolean;
 	appearance: string;
 	shortcutQuickMenu: string;
 
@@ -137,7 +129,6 @@ export const DEFAULT_SETTINGS: SettingsValues = {
 	// 常规（默认值对齐 docs/technical-design.md §5）
 	launchAtLogin: false,
 	showMenuBarIcon: true,
-	playCopySound: false,
 	appearance: "system",
 	shortcutQuickMenu: "mod+shift+v",
 
@@ -267,7 +258,6 @@ export const SETTINGS_PAGES: Record<
 				[
 					{ kind: "switch", key: "launchAtLogin", label: "开机自动启动" },
 					{ kind: "switch", key: "showMenuBarIcon", label: "显示状态栏图标" },
-					{ kind: "switch", key: "playCopySound", label: "复制时播放提示音" },
 				],
 			],
 		},
@@ -684,78 +674,6 @@ export function syncPasteBehavior(
 	}
 }
 
-let copyCueSound: Sound | null = null;
-let copyCueLoading: Promise<Sound | null> | null = null;
-
-function buildCopyCueWav(): Uint8Array {
-	const sampleRate = 22050;
-	const numSamples = Math.floor(sampleRate * 0.055);
-	const dataBytes = numSamples * 2;
-	const buffer = new ArrayBuffer(44 + dataBytes);
-	const view = new DataView(buffer);
-
-	const writeAscii = (offset: number, str: string) => {
-		for (let i = 0; i < str.length; i += 1) {
-			view.setUint8(offset + i, str.charCodeAt(i));
-		}
-	};
-
-	writeAscii(0, "RIFF");
-	view.setUint32(4, 36 + dataBytes, true);
-	writeAscii(8, "WAVE");
-	writeAscii(12, "fmt ");
-	view.setUint32(16, 16, true);
-	view.setUint16(20, 1, true);
-	view.setUint16(22, 1, true);
-	view.setUint32(24, sampleRate, true);
-	view.setUint32(28, sampleRate * 2, true);
-	view.setUint16(32, 2, true);
-	view.setUint16(34, 16, true);
-	writeAscii(36, "data");
-	view.setUint32(40, dataBytes, true);
-
-	for (let i = 0; i < numSamples; i += 1) {
-		const t = i / sampleRate;
-		const progress = i / numSamples;
-		const attack = Math.min(1, t / 0.003);
-		const decay = Math.exp(-progress * 6.5);
-		const freq = 1046.5 + 272 * progress;
-		const sample = Math.sin(2 * Math.PI * freq * t) * attack * decay * 0.65;
-		view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
-	}
-
-	return new Uint8Array(buffer);
-}
-
-function playCopyFeedbackSound(): void {
-	if (copyCueSound) {
-		try {
-			copyCueSound.play({ volume: 0.35 });
-		} catch {
-			// Ignore audio playback errors.
-		}
-		return;
-	}
-	if (!copyCueLoading) {
-		copyCueLoading = Sound.load(buildCopyCueWav())
-			.then((sound) => {
-				copyCueSound = sound;
-				return sound;
-			})
-			.catch(() => null);
-	}
-	void copyCueLoading.then((sound) => {
-		if (!sound) {
-			return;
-		}
-		try {
-			sound.play({ volume: 0.35 });
-		} catch {
-			// Ignore audio playback errors.
-		}
-	});
-}
-
 /**
  * Registers the handler invoked when the global quick-menu shortcut fires.
  */
@@ -794,11 +712,8 @@ export async function initSettings(): Promise<void> {
 	initialized = true;
 
 	try {
-		onStoreChange((event) => {
+		onStoreChange(() => {
 			void refreshStoreUsage();
-			if (event.reason === "upsert" && settingsValues().playCopySound) {
-				playCopyFeedbackSound();
-			}
 		});
 	} catch {
 		// Ignore if native store event loop is unavailable.
