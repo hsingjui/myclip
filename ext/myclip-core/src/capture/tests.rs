@@ -454,6 +454,7 @@ fn normalizes_file_urls_with_percent_encoding() {
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+#[ignore = "writes to the real system pasteboard; run with `cargo test -- --ignored`"]
 async fn live_macos_clipboard_watcher_end_to_end() {
     use clipboard_rs::{
         Clipboard, ClipboardContent, ClipboardContext, RustImageData, common::RustImage,
