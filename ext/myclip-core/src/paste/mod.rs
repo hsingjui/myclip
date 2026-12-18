@@ -754,7 +754,10 @@ impl Paste {
 
             match backend.send_paste_shortcut() {
                 Ok(()) => Ok(PasteOutcome::Pasted),
-                Err(_) => Ok(PasteOutcome::CopiedOnly),
+                Err(err) => {
+                    log::warn!("paste shortcut failed, clip left on clipboard: {err}");
+                    Ok(PasteOutcome::CopiedOnly)
+                }
             }
         })
         .await

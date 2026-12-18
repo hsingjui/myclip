@@ -104,7 +104,9 @@ fn run_debounce_loop(
         if store.is_paused() {
             continue;
         }
-        let _ = capture_once(source.as_ref(), &store);
+        if let Err(err) = capture_once(source.as_ref(), &store) {
+            log::warn!("clipboard capture failed: {err}");
+        }
     }
 }
 

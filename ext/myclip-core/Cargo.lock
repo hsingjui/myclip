@@ -988,6 +988,7 @@ dependencies = [
  "clipboard-rs",
  "dispatch2",
  "image",
+ "log",
  "memchr",
  "nsh-core",
  "objc2",

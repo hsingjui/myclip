@@ -34,5 +34,14 @@ pub fn ensure_global_capture(store: Arc<StoreEngine>) {
     if std::env::var_os("MYCLIP_DISABLE_CAPTURE").is_some() {
         return;
     }
-    let _ = GLOBAL_CAPTURE.get_or_init(|| CaptureService::start(store).ok());
+    let _ = GLOBAL_CAPTURE.get_or_init(|| match CaptureService::start(store) {
+        Ok(service) => {
+            log::info!("clipboard capture started");
+            Some(service)
+        }
+        Err(err) => {
+            log::error!("clipboard capture unavailable: {err}");
+            None
+        }
+    });
 }

@@ -269,7 +269,9 @@ impl StoreEngine {
         if let Ok(mut guard) = self.capture_options.lock() {
             *guard = opts.clone();
         }
-        let _ = save_persisted_capture_options(&self.data_dir, &opts);
+        if let Err(err) = save_persisted_capture_options(&self.data_dir, &opts) {
+            log::warn!("failed to persist capture options: {err}");
+        }
     }
 
     /// Subscribes to store mutation events.
@@ -786,7 +788,9 @@ fn run_writer(
                 if let Ok(mut guard) = limits.lock() {
                     *guard = new_limits.clone();
                 }
-                let _ = save_persisted_limits(&data_dir, &new_limits);
+                if let Err(err) = save_persisted_limits(&data_dir, &new_limits) {
+                    log::warn!("failed to persist store limits: {err}");
+                }
                 if cleanup_deferred.load(Ordering::SeqCst) {
                     pending_age_prune = true;
                     let _ = reply.send(Ok(()));

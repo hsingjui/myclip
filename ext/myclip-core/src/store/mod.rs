@@ -46,9 +46,16 @@ fn resolve_data_dir() -> PathBuf {
 /// and starting the background clipboard capture service.
 pub fn global_store() -> Result<Arc<StoreEngine>, StoreError> {
     match GLOBAL_STORE.get_or_init(|| {
-        StoreEngine::open(resolve_data_dir())
-            .map(Arc::new)
-            .map_err(|err| err.to_string())
+        let data_dir = resolve_data_dir();
+        StoreEngine::open(data_dir.clone())
+            .map(|engine| {
+                log::info!("store opened at {}", data_dir.display());
+                Arc::new(engine)
+            })
+            .map_err(|err| {
+                log::error!("failed to open store at {}: {err}", data_dir.display());
+                err.to_string()
+            })
     }) {
         Ok(engine) => {
             crate::capture::ensure_global_capture(Arc::clone(engine));
