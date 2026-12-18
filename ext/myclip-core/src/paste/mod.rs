@@ -677,20 +677,10 @@ async fn load_payload_for_clip(
     id: i64,
     plain: bool,
 ) -> Result<ClipboardWritePayload, PasteError> {
-    let clip = store
-        .get_clip(id)
+    let (clip, formats, files) = store
+        .get_payload_data(id)
         .await?
         .ok_or(PasteError::ClipNotFound(id))?;
-    let formats = if clip.kind == ClipKind::Files {
-        Vec::new()
-    } else {
-        store.get_formats(id).await?
-    };
-    let files = if clip.kind == ClipKind::Files {
-        store.get_files(id).await?
-    } else {
-        Vec::new()
-    };
 
     prepare_payload(clip.kind, &clip.preview, &formats, &files, plain, |path| {
         path.exists()
@@ -768,7 +758,7 @@ impl Paste {
         .map_err(|err| PasteError::Platform(format!("paste worker panicked: {err}")))??;
 
         if behavior.move_to_top {
-            store.touch_used(id, None).await.map_err(PasteError::from)?;
+            store.touch_used_async(id);
         }
         Ok(outcome)
     }
@@ -790,7 +780,7 @@ impl Paste {
             .map_err(|err| PasteError::Platform(format!("copy worker panicked: {err}")))??;
 
         if behavior.move_to_top {
-            store.touch_used(id, None).await.map_err(PasteError::from)?;
+            store.touch_used_async(id);
         }
         Ok(())
     }
