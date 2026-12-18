@@ -1,4 +1,4 @@
-import { batch, Clipboard, computed, keymap, platform, signal } from "nsh";
+import { batch, computed, keymap, platform, signal } from "nsh";
 import { displays, isAvailable, Window } from "nsh/desktop";
 import type { Bounds, KeyEvent, Point, Size } from "nsh/types";
 import type { ClipFilter, ClipItem, ClipPreview } from "../types";
@@ -1125,11 +1125,8 @@ export async function pasteClip(
 			clearPasteFallbackNotice();
 		}
 	} catch {
-		try {
-			await Clipboard.writeText(item.preview);
-		} catch {
-			// Ignore clipboard errors in environments without clipboard capability.
-		}
+		// Native paste refuses clips it cannot write (e.g. all files missing); writing the
+		// preview instead would paste the wrong content and record it as a new clip.
 	}
 }
 
@@ -1149,11 +1146,7 @@ export async function copyClip(
 			opts?.plain !== undefined || plain ? { plain } : undefined,
 		);
 	} catch {
-		try {
-			await Clipboard.writeText(item.preview);
-		} catch {
-			// Ignore clipboard errors in environments without clipboard capability.
-		}
+		// See `pasteClip`: no preview-text fallback for clips native copy refuses.
 	}
 }
 
