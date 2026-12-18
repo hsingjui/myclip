@@ -1,7 +1,7 @@
 {
 	"name": "MyClip",
-	"id": "com.example.myclip",
-	"version": "1.0.0",
+	"id": "app.hsingjui.myclip",
+	"version": "0.0.1",
 	"build": 1,
 	"icon": "assets/icon.png",
 	"singleInstance": true,

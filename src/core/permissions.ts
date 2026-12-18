@@ -1,4 +1,5 @@
 import {
+	appInfo,
 	batch,
 	Clipboard,
 	computed,
@@ -10,6 +11,7 @@ import {
 import { displays, isAvailable, Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import type { Bounds } from "nsh/types";
+import nshConfig from "../../nsh.json";
 import { createLogger } from "./logger";
 import {
 	type AccessibilityStatus,
@@ -22,7 +24,7 @@ const log = createLogger("permissions");
 
 export const ONBOARDING_STORAGE_KEY = "myclip:onboarding:v1";
 export const ACCESSIBILITY_POLL_INTERVAL_MS = 1000;
-export const APP_BUNDLE_ID = "com.example.myclip";
+export const APP_BUNDLE_ID = appInfo().id ?? nshConfig.id;
 export const TCC_RESET_COMMAND = `tccutil reset Accessibility ${APP_BUNDLE_ID}`;
 
 export const ONBOARDING_FULL_SIZE = { width: 420, height: 348 } as const;
