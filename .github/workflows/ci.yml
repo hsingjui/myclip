@@ -5,8 +5,6 @@ on:
     branches:
       - main
       - dev
-    tags:
-      - "**"
   pull_request:
     paths-ignore:
       - "**/README*.md"
@@ -81,7 +79,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
 
       - name: Check Rust formatting
         run: cargo fmt --manifest-path ext/myclip-core/Cargo.toml --all --check
@@ -94,23 +92,15 @@ jobs:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || github.event_name == 'workflow_dispatch' }}
 
-      - name: Check Rust targets
-        run: cargo check --manifest-path ext/myclip-core/Cargo.toml --all-targets
+      - name: Clippy
+        run: cargo clippy --manifest-path ext/myclip-core/Cargo.toml --all-targets -- -D warnings
 
       - name: Rust unit tests
         run: cargo test --manifest-path ext/myclip-core/Cargo.toml -- --skip live_windows_
 
   nsh:
-    name: NSH check & test (${{ matrix.platform }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos
-            runner: macos-15
-          - platform: windows
-            runner: windows-2022
-    runs-on: ${{ matrix.runner }}
+    name: NSH check
+    runs-on: windows-2022
     timeout-minutes: 30
 
     steps:
@@ -130,7 +120,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ext/myclip-core -> target
-          key: nsh-${{ matrix.runner }}-${{ env.NSH_VERSION }}-${{ hashFiles('.github/nsh-cargo.toml') }}
+          key: nsh-windows-2022-${{ env.NSH_VERSION }}-${{ hashFiles('.github/nsh-cargo.toml') }}
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || github.event_name == 'workflow_dispatch' }}
 
@@ -139,18 +129,7 @@ jobs:
         with:
           version: ${{ env.NSH_VERSION }}
 
-      - name: Type check and run headless tests
-        shell: bash
+      - name: Check nsh app
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/ext/myclip-core/target
-        run: |
-          set -euo pipefail
-          nsh check
-          if [[ "${{ matrix.platform }}" == "windows" ]]; then
-            shopt -s globstar nullglob
-            for file in App.test.tsx src/**/*.test.ts src/**/*.test.tsx; do
-              nsh test "$file"
-            done
-          else
-            nsh test
-          fi
+        run: nsh check

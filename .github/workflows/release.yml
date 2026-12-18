@@ -108,7 +108,7 @@ jobs:
             ext/myclip-core -> target
           key: nsh-${{ matrix.runner }}-${{ env.NSH_VERSION }}-${{ hashFiles('.github/nsh-cargo.toml') }}
           cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' }}
 
       - name: Setup nsh
         uses: native-shell/setup-nsh@v1
