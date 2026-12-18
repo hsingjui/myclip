@@ -76,6 +76,7 @@ import {
 	setSearchInputFocused,
 	totalPages,
 } from "../core/clipboard";
+import { isClipFilesMissing } from "../core/fileStatus";
 import {
 	clearPasteFallbackNotice,
 	isAccessibilityDenied,
@@ -923,7 +924,9 @@ function ClipRow(props: {
 	const displayDigit = () => String(rowIndexToDigit(props.index));
 	const meta = () => parseClipMeta(props.item);
 	const thumbUrl = () => meta().thumbUrl;
-	const badge = () => rowBadgeText(props.item, meta());
+	const filesMissing = () => isClipFilesMissing(props.item);
+	const badge = () =>
+		filesMissing() ? "已失效" : rowBadgeText(props.item, meta());
 	const isImageWithThumb = () =>
 		props.item.kind === "image" && thumbUrl() !== null;
 	// Per-row bounds signal avoids rebuilding all 10 rows' interpolations on every sibling onLayout.
@@ -952,7 +955,7 @@ function ClipRow(props: {
 					? `${displayDigit()} ${props.item.preview}`
 					: props.item.preview
 			}
-			accessibilityState={{ selected: isSelected() }}
+			accessibilityState={{ selected: isSelected(), disabled: filesMissing() }}
 			onPress={() => {
 				selectIndex(props.index);
 				void activateClip(props.item);
@@ -978,6 +981,7 @@ function ClipRow(props: {
 			class="flex-row items-center gap-[8px] rounded-[8px] px-[10px]"
 			style={{
 				height: isImageWithThumb() ? CLIP_IMAGE_ROW_HEIGHT : CLIP_ROW_HEIGHT,
+				opacity: filesMissing() ? 0.45 : 1,
 			}}
 		>
 			<If when={settingsValues().listShowItemIndex}>

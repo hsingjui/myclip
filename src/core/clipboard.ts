@@ -28,6 +28,7 @@ import {
 	type PickerPopupPosition,
 	type PreviewLayout,
 } from "./positioning";
+import { isClipFilesMissing, refreshMissingFiles } from "./fileStatus";
 import { settingsValues } from "./settings";
 import {
 	getClipPreview,
@@ -592,6 +593,10 @@ export async function fetchPickerPage(
 			}
 			clipItems.set(result.items);
 			totalClips.set(result.total);
+			// Hidden warm refreshes skip the file-existence check; showing the picker re-fetches.
+			if (pickerVisible()) {
+				void refreshMissingFiles(result.items);
+			}
 			const maxIdx = Math.max(0, result.items.length - 1);
 			if (select === "first") {
 				selectedIndex.set(0);
@@ -1103,7 +1108,7 @@ export async function pasteClip(
 	item: ClipItem,
 	opts?: { plain?: boolean },
 ): Promise<void> {
-	if (!pickerVisible()) {
+	if (!pickerVisible() || isClipFilesMissing(item)) {
 		return;
 	}
 	const plain = opts?.plain ?? settingsValues().pasteAsPlainTextDefault;
@@ -1132,7 +1137,7 @@ export async function copyClip(
 	item: ClipItem,
 	opts?: { plain?: boolean },
 ): Promise<void> {
-	if (!pickerVisible()) {
+	if (!pickerVisible() || isClipFilesMissing(item)) {
 		return;
 	}
 	const plain = opts?.plain ?? settingsValues().pasteAsPlainTextDefault;
