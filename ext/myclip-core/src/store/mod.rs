@@ -24,9 +24,9 @@ use tokio::sync::{broadcast, oneshot};
 use self::db::{StoreEngine, StoreError};
 pub use self::types::{
     CaptureOptions, ClearOptions, ClipFilter, ClipItem, ClipKind, ClipListQuery, ClipListResult,
-    ClipPreview, NewClip, NewClipFile, NewClipFormat, PreviewFileEntry, StoreChangeEvent,
-    StoreChangeReason, StoreEvent, StoreLimits, StoreUsage, StoredClipFile, StoredClipFormat,
-    UpsertOutcome,
+    ClipPreview, NewClip, NewClipFile, NewClipFormat, PreviewFileEntry, PruneOptions, PruneResult,
+    StoreChangeEvent, StoreChangeReason, StoreEvent, StoreLimits, StoreUsage, StoredClipFile,
+    StoredClipFormat, UpsertOutcome,
 };
 
 static GLOBAL_STORE: OnceLock<Result<Arc<StoreEngine>, String>> = OnceLock::new();
@@ -92,6 +92,15 @@ impl Store {
     pub async fn clear(opts: ClearOptions) -> Result<(), JsError> {
         let store = global_store()?;
         store.clear(opts).await.map_err(JsError::from)
+    }
+
+    /// Runs an on-demand cleanup against the current storage limits, optionally including pinned clips.
+    pub async fn prune(opts: PruneOptions) -> Result<PruneResult, JsError> {
+        let store = global_store()?;
+        store
+            .prune_with_options(opts, None)
+            .await
+            .map_err(JsError::from)
     }
 
     /// Updates automatic retention and size limits and immediately applies them.

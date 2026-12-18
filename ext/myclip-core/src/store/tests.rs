@@ -1525,3 +1525,214 @@ async fn schema_v4_rewrites_legacy_image_hashes_so_recopies_deduplicate() {
         UpsertOutcome::Deduplicated(clip_id)
     );
 }
+
+#[tokio::test]
+async fn prune_with_options_respects_keep_pinned_and_image_size_limit_and_cleans_orphans() {
+    use super::{CaptureOptions, PruneOptions};
+
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let old = now - 40 * 86_400_000i64;
+
+    // Start with unlimited limits so all fixtures stay in the store until manual prune.
+    engine
+        .set_limits(StoreLimits {
+            max_age_days: None,
+            max_count: 0,
+            max_bytes: 0,
+            max_image_bytes: 0,
+        })
+        .await
+        .unwrap();
+
+    let UpsertOutcome::Inserted(pinned_old) = engine
+        .upsert_clip(text_clip("pinned expired", old))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    engine.set_pinned(pinned_old, true).await.unwrap();
+
+    let UpsertOutcome::Inserted(pinned_big_img) = engine
+        .upsert_clip(image_clip(vec![9u8; 300], None, now - 4_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    engine.set_pinned(pinned_big_img, true).await.unwrap();
+
+    let UpsertOutcome::Inserted(unpinned_big_img) = engine
+        .upsert_clip(image_clip(vec![5u8; 250], None, now - 3_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+
+    let UpsertOutcome::Inserted(recent_1) = engine
+        .upsert_clip(text_clip("recent 1", now - 2_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    let UpsertOutcome::Inserted(recent_2) = engine
+        .upsert_clip(text_clip("recent 2", now - 1_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+
+    // Write an orphan file so manual prune reports orphan cleanup as well.
+    let orphan_thumb = dir.path().join("thumbs").join("orphan-manual.png");
+    fs::write(&orphan_thumb, b"orphan").unwrap();
+
+    // Update limits: keep max 2 clips, 30 days retention, 100 bytes max image.
+    // set_limits itself does not prune existing oversized images or pinned items.
+    engine
+        .set_limits(StoreLimits {
+            max_age_days: Some(30),
+            max_count: 2,
+            max_bytes: 1024 * 1024,
+            max_image_bytes: 100,
+        })
+        .await
+        .unwrap();
+
+    // set_limits already evicted unpinned_big_img via max_count (recent_1 and recent_2 are newer).
+    assert!(engine.get_clip(unpinned_big_img).await.unwrap().is_none());
+    assert!(engine.get_clip(pinned_old).await.unwrap().is_some());
+    assert!(engine.get_clip(pinned_big_img).await.unwrap().is_some());
+    assert!(engine.get_clip(recent_1).await.unwrap().is_some());
+    assert!(engine.get_clip(recent_2).await.unwrap().is_some());
+
+    // Manual prune with keep_pinned = true preserves both pinned items and cleans orphan files.
+    let keep_res = engine
+        .prune_with_options(PruneOptions { keep_pinned: true }, Some(now))
+        .await
+        .unwrap();
+    assert_eq!(keep_res.removed_clips, 0);
+    assert_eq!(keep_res.removed_orphans, 1);
+    assert!(!orphan_thumb.exists());
+    assert!(engine.get_clip(pinned_old).await.unwrap().is_some());
+    assert!(engine.get_clip(pinned_big_img).await.unwrap().is_some());
+
+    // When save_images is false, max_image_bytes is skipped during manual prune,
+    // so only pinned_old (expired) + max_count/max_bytes apply.
+    engine.set_capture_options(CaptureOptions {
+        save_images: false,
+        save_files: true,
+        auto_deduplicate: true,
+    });
+    // Temporarily raise max_count so pinned_big_img would only be pruned if image limit ran.
+    engine
+        .set_limits(StoreLimits {
+            max_age_days: Some(30),
+            max_count: 10,
+            max_bytes: 1024 * 1024,
+            max_image_bytes: 100,
+        })
+        .await
+        .unwrap();
+
+    let no_img_res = engine
+        .prune_with_options(PruneOptions { keep_pinned: false }, Some(now))
+        .await
+        .unwrap();
+    assert_eq!(no_img_res.removed_clips, 1);
+    assert!(engine.get_clip(pinned_old).await.unwrap().is_none());
+    assert!(engine.get_clip(pinned_big_img).await.unwrap().is_some());
+
+    // Re-enable save_images: manual prune with keep_pinned = false now also removes pinned_big_img.
+    engine.set_capture_options(CaptureOptions {
+        save_images: true,
+        save_files: true,
+        auto_deduplicate: true,
+    });
+    let img_res = engine
+        .prune_with_options(PruneOptions { keep_pinned: false }, Some(now))
+        .await
+        .unwrap();
+    assert_eq!(img_res.removed_clips, 1);
+    assert_eq!(img_res.freed_bytes, 300);
+    assert!(engine.get_clip(pinned_big_img).await.unwrap().is_none());
+    assert_eq!(engine.usage().await.unwrap().count, 2);
+}
+
+#[tokio::test]
+async fn prune_with_options_enforces_max_count_and_max_bytes_on_pinned_when_allowed() {
+    use super::PruneOptions;
+
+    let dir = TempDir::new().unwrap();
+    let engine = StoreEngine::open(dir.path()).unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    engine
+        .set_limits(StoreLimits {
+            max_age_days: None,
+            max_count: 0,
+            max_bytes: 0,
+            max_image_bytes: 0,
+        })
+        .await
+        .unwrap();
+
+    let UpsertOutcome::Inserted(p1) = engine
+        .upsert_clip(text_clip(&"a".repeat(60), now - 3_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    let UpsertOutcome::Inserted(p2) = engine
+        .upsert_clip(text_clip(&"b".repeat(60), now - 2_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    let UpsertOutcome::Inserted(p3) = engine
+        .upsert_clip(text_clip(&"c".repeat(60), now - 1_000))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Inserted");
+    };
+    engine.set_pinned(p1, true).await.unwrap();
+    engine.set_pinned(p2, true).await.unwrap();
+    engine.set_pinned(p3, true).await.unwrap();
+
+    // Limit to 2 items and 70 bytes total: only newest pinned item p3 fits both rules.
+    engine
+        .set_limits(StoreLimits {
+            max_age_days: None,
+            max_count: 2,
+            max_bytes: 70,
+            max_image_bytes: 0,
+        })
+        .await
+        .unwrap();
+    // Automatic set_limits preserves all 3 pinned clips.
+    assert_eq!(engine.usage().await.unwrap().count, 3);
+
+    // Manual prune with keep_pinned = false evicts p1 (count) and p2 (bytes), keeping p3.
+    let res = engine
+        .prune_with_options(PruneOptions { keep_pinned: false }, Some(now))
+        .await
+        .unwrap();
+    assert_eq!(res.removed_clips, 2);
+    assert_eq!(res.freed_bytes, 120);
+    assert!(engine.get_clip(p1).await.unwrap().is_none());
+    assert!(engine.get_clip(p2).await.unwrap().is_none());
+    assert!(engine.get_clip(p3).await.unwrap().is_some());
+}

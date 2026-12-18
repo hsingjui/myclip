@@ -116,6 +116,24 @@ pub struct ClearOptions {
     pub keep_pinned: bool,
 }
 
+/// Options for `Store.prune`.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct PruneOptions {
+    /// When `true`, pinned items are preserved; when `false`, pinned items are also subject to limits.
+    pub keep_pinned: bool,
+}
+
+/// Summary returned by `Store.prune`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
+pub struct PruneResult {
+    /// Number of clips removed by retention, count, size, or image-size limits.
+    pub removed_clips: u64,
+    /// Total `byte_size` of removed clips.
+    pub freed_bytes: u64,
+    /// Number of unreferenced blob/thumbnail files removed from disk.
+    pub removed_orphans: u64,
+}
+
 /// Automatic retention and size limits configured via `Store.setLimits`.
 #[derive(Debug, Clone, PartialEq, Eq, JsObject)]
 pub struct StoreLimits {

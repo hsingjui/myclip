@@ -284,95 +284,130 @@ pub(crate) fn delete_clip_ids(
     Ok(deleted)
 }
 
-/// Applies retention age (when `include_age` is true), max count, and max byte size limits.
+/// Result of a single [`exec_prune`] pass.
+pub(crate) struct PruneExecOutcome {
+    pub(crate) deleted_ids: Vec<i64>,
+    pub(crate) freed_bytes: u64,
+}
+
+/// Applies retention age (when `include_age` is true), single-image size (when `include_image_limit`
+/// is true), max count, and max byte size limits.
 ///
-/// Pinned clips (`pinned_at IS NOT NULL`) are always exempted from eviction.
-/// Returns the deleted clip ids so callers can incrementally synchronize in-memory caches.
+/// When `keep_pinned` is `true`, pinned clips (`pinned_at IS NOT NULL`) are exempted from eviction.
+/// Returns the deleted clip ids and freed byte total so callers can synchronize caches and report stats.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn exec_prune(
     conn: &mut Connection,
     data_dir: &Path,
     limits: &StoreLimits,
     now_ms: i64,
     include_age: bool,
+    include_image_limit: bool,
+    keep_pinned: bool,
     reclaim: bool,
-) -> Result<Vec<i64>, StoreError> {
+) -> Result<PruneExecOutcome, StoreError> {
     let mut to_delete = Vec::new();
     let mut seen = HashSet::new();
+    let mut already_freed: u64 = 0;
 
-    // 1. Retention age rule (unpinned only, based on last_used_at).
+    // 1. Retention age rule (based on last_used_at).
     if include_age && let Some(days) = limits.max_age_days {
         let cutoff = now_ms.saturating_sub((days as i64).saturating_mul(MS_PER_DAY));
-        let mut stmt = conn
-            .prepare_cached("SELECT id FROM clips WHERE pinned_at IS NULL AND last_used_at < ?1")?;
-        let rows = stmt.query_map(params![cutoff], |row| row.get::<_, i64>(0))?;
-        for id in rows {
-            let id = id?;
+        let sql = if keep_pinned {
+            "SELECT id, byte_size FROM clips WHERE pinned_at IS NULL AND last_used_at < ?1"
+        } else {
+            "SELECT id, byte_size FROM clips WHERE last_used_at < ?1"
+        };
+        let mut stmt = conn.prepare_cached(sql)?;
+        let rows = stmt.query_map(params![cutoff], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (id, size) = row?;
             if seen.insert(id) {
                 to_delete.push(id);
+                already_freed = already_freed.saturating_add(size.max(0) as u64);
             }
         }
     }
 
-    // 2. Count limit rule (unpinned only, evicts oldest last_used_at first).
-    if limits.max_count > 0 {
-        if seen.is_empty() {
-            // Fast path: let SQLite skip the newest `max_count` rows via the partial index.
-            let mut stmt = conn.prepare_cached(
-                "SELECT id FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at DESC, id DESC LIMIT -1 OFFSET ?1",
-            )?;
-            let rows =
-                stmt.query_map(params![limits.max_count as i64], |row| row.get::<_, i64>(0))?;
-            for id in rows {
-                let id = id?;
-                if seen.insert(id) {
-                    to_delete.push(id);
-                }
-            }
+    // 2. Single-image size rule (only applied when requested, e.g. manual prune while saving images).
+    if include_image_limit && limits.max_image_bytes > 0 {
+        let max_img = i64::try_from(limits.max_image_bytes).unwrap_or(i64::MAX);
+        let sql = if keep_pinned {
+            "SELECT id, byte_size FROM clips WHERE pinned_at IS NULL AND kind = 'image' AND byte_size > ?1"
         } else {
-            let mut stmt = conn.prepare_cached(
-                "SELECT id FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at DESC, id DESC",
-            )?;
-            let mut kept = 0usize;
-            let limit = limits.max_count as usize;
-            let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
-            for row in rows {
-                let id = row?;
-                if seen.contains(&id) {
-                    continue;
-                }
-                if kept < limit {
-                    kept += 1;
-                } else if seen.insert(id) {
-                    to_delete.push(id);
-                }
+            "SELECT id, byte_size FROM clips WHERE kind = 'image' AND byte_size > ?1"
+        };
+        let mut stmt = conn.prepare_cached(sql)?;
+        let rows = stmt.query_map(params![max_img], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (id, size) = row?;
+            if seen.insert(id) {
+                to_delete.push(id);
+                already_freed = already_freed.saturating_add(size.max(0) as u64);
             }
         }
     }
 
-    // 3. Disk size rule (sum of all clips' byte_size; evicts oldest unpinned clips).
+    // 3. Max item count rule (retains the newest `max_count` remaining eligible clips).
+    if limits.max_count > 0 && seen.is_empty() {
+        // Fast path: let SQLite skip the newest `max_count` rows via the ordering index.
+        let sql = if keep_pinned {
+            "SELECT id, byte_size FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at DESC, id DESC LIMIT -1 OFFSET ?1"
+        } else {
+            "SELECT id, byte_size FROM clips ORDER BY last_used_at DESC, id DESC LIMIT -1 OFFSET ?1"
+        };
+        let mut stmt = conn.prepare_cached(sql)?;
+        let rows = stmt.query_map(params![limits.max_count as i64], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (id, size) = row?;
+            if seen.insert(id) {
+                to_delete.push(id);
+                already_freed = already_freed.saturating_add(size.max(0) as u64);
+            }
+        }
+    } else if limits.max_count > 0 {
+        let sql = if keep_pinned {
+            "SELECT id, byte_size FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at DESC, id DESC"
+        } else {
+            "SELECT id, byte_size FROM clips ORDER BY last_used_at DESC, id DESC"
+        };
+        let mut stmt = conn.prepare_cached(sql)?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+        let mut kept = 0u32;
+        for row in rows {
+            let (id, size) = row?;
+            if seen.contains(&id) {
+                continue;
+            }
+            if kept < limits.max_count {
+                kept += 1;
+            } else if seen.insert(id) {
+                to_delete.push(id);
+                already_freed = already_freed.saturating_add(size.max(0) as u64);
+            }
+        }
+    }
+
+    // 4. Disk size rule (sum of all clips' byte_size; evicts oldest eligible clips).
     if limits.max_bytes > 0 {
         let total_bytes: i64 =
             conn.query_row("SELECT COALESCE(SUM(byte_size), 0) FROM clips", [], |row| {
                 row.get(0)
             })?;
-        let mut already_freed: i64 = 0;
-        if !to_delete.is_empty() {
-            let mut stmt = conn.prepare_cached("SELECT byte_size FROM clips WHERE id = ?1")?;
-            for &id in &to_delete {
-                if let Some(sz) = stmt
-                    .query_row(params![id], |row| row.get::<_, i64>(0))
-                    .optional()?
-                {
-                    already_freed = already_freed.saturating_add(sz);
-                }
-            }
-        }
-
-        let mut projected = (total_bytes - already_freed).max(0) as u64;
+        let mut projected = (total_bytes.max(0) as u64).saturating_sub(already_freed);
         if projected > limits.max_bytes {
-            let mut stmt = conn.prepare_cached(
-                "SELECT id, byte_size FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at ASC, id ASC",
-            )?;
+            let sql = if keep_pinned {
+                "SELECT id, byte_size FROM clips WHERE pinned_at IS NULL ORDER BY last_used_at ASC, id ASC"
+            } else {
+                "SELECT id, byte_size FROM clips ORDER BY last_used_at ASC, id ASC"
+            };
+            let mut stmt = conn.prepare_cached(sql)?;
             let rows =
                 stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
             for row in rows {
@@ -381,22 +416,33 @@ pub(crate) fn exec_prune(
                 }
                 let (id, size) = row?;
                 if seen.insert(id) {
+                    let bytes = size.max(0) as u64;
                     to_delete.push(id);
-                    projected = projected.saturating_sub(size.max(0) as u64);
+                    already_freed = already_freed.saturating_add(bytes);
+                    projected = projected.saturating_sub(bytes);
                 }
             }
         }
     }
 
     if to_delete.is_empty() {
-        return Ok(Vec::new());
+        return Ok(PruneExecOutcome {
+            deleted_ids: Vec::new(),
+            freed_bytes: 0,
+        });
     }
 
     let deleted = delete_clip_ids(conn, data_dir, &to_delete, reclaim)?;
     if deleted == 0 {
-        Ok(Vec::new())
+        Ok(PruneExecOutcome {
+            deleted_ids: Vec::new(),
+            freed_bytes: 0,
+        })
     } else {
-        Ok(to_delete)
+        Ok(PruneExecOutcome {
+            deleted_ids: to_delete,
+            freed_bytes: already_freed,
+        })
     }
 }
 

@@ -29,8 +29,8 @@ use super::{
     },
     types::{
         CaptureOptions, ClearOptions, ClipFilter, ClipItem, ClipKind, ClipListQuery,
-        ClipListResult, ClipPreview, IMAGE_HASH_PREFIX, NewClip, PreviewFileEntry,
-        StoreChangeEvent, StoreChangeReason, StoreLimits, StoreUsage, StoredClipFile,
+        ClipListResult, ClipPreview, IMAGE_HASH_PREFIX, NewClip, PreviewFileEntry, PruneOptions,
+        PruneResult, StoreChangeEvent, StoreChangeReason, StoreLimits, StoreUsage, StoredClipFile,
         StoredClipFormat, UpsertOutcome, build_search_pinyin, normalize_search_text, sha256_hex,
     },
 };
@@ -139,6 +139,8 @@ impl StoreEngine {
             &data_dir,
             &initial_limits,
             now_epoch_ms(),
+            true,
+            false,
             true,
             true,
         )?;
@@ -420,10 +422,25 @@ impl StoreEngine {
         }
     }
 
-    /// Runs retention, count, and size pruning against the current limits.
+    /// Runs retention, count, and size pruning against the current limits (preserving pinned clips).
     pub async fn prune(&self, now_ms: Option<i64>) -> Result<usize, StoreError> {
         self.send_write(|reply| WriteCmd::Prune { now_ms, reply })
             .await
+    }
+
+    /// Runs an on-demand cleanup against the current limits, optionally including pinned clips,
+    /// cleans unreferenced blob/thumbnail files, and reclaims SQLite space.
+    pub async fn prune_with_options(
+        &self,
+        opts: PruneOptions,
+        now_ms: Option<i64>,
+    ) -> Result<PruneResult, StoreError> {
+        self.send_write(|reply| WriteCmd::PruneWithOptions {
+            opts,
+            now_ms,
+            reply,
+        })
+        .await
     }
 
     /// Scans `blobs/` and `thumbs/` and removes any files not referenced in SQLite.
@@ -536,6 +553,11 @@ enum WriteCmd {
         now_ms: Option<i64>,
         reply: oneshot::Sender<Result<usize, StoreError>>,
     },
+    PruneWithOptions {
+        opts: PruneOptions,
+        now_ms: Option<i64>,
+        reply: oneshot::Sender<Result<PruneResult, StoreError>>,
+    },
     CleanupOrphans {
         reply: oneshot::Sender<Result<usize, StoreError>>,
     },
@@ -601,20 +623,22 @@ fn run_writer(
                     continue;
                 }
                 let current_limits = limits.lock().map(|guard| guard.clone()).unwrap_or_default();
-                if let Ok(deleted_ids) = exec_prune(
+                if let Ok(outcome) = exec_prune(
                     &mut conn,
                     &data_dir,
                     &current_limits,
                     now_epoch_ms(),
                     true,
+                    false,
+                    true,
                     true,
                 ) {
                     pending_age_prune = false;
                     pending_quota_prune = false;
-                    if !deleted_ids.is_empty() {
+                    if !outcome.deleted_ids.is_empty() {
                         evicted_since_reclaim = 0;
                         if let Ok(mut cache) = hot_cache.write() {
-                            cache.sync_after_delete(&conn, &deleted_ids);
+                            cache.sync_after_delete(&conn, &outcome.deleted_ids);
                         }
                         let _ = changes.send(StoreChangeEvent {
                             reason: StoreChangeReason::Prune,
@@ -773,17 +797,19 @@ fn run_writer(
                         &new_limits,
                         now_epoch_ms(),
                         true,
+                        false,
+                        true,
                         true,
                     );
                     last_age_prune = Instant::now();
                     pending_age_prune = false;
                     pending_quota_prune = false;
-                    if let Ok(deleted_ids) = &res
-                        && !deleted_ids.is_empty()
+                    if let Ok(outcome) = &res
+                        && !outcome.deleted_ids.is_empty()
                     {
                         evicted_since_reclaim = 0;
                         if let Ok(mut cache) = hot_cache.write() {
-                            cache.sync_after_delete(&conn, deleted_ids);
+                            cache.sync_after_delete(&conn, &outcome.deleted_ids);
                         }
                         let _ = changes.send(StoreChangeEvent {
                             reason: StoreChangeReason::Prune,
@@ -819,24 +845,72 @@ fn run_writer(
                     &current_limits,
                     now_ms.unwrap_or_else(now_epoch_ms),
                     true,
+                    false,
+                    true,
                     true,
                 );
                 last_age_prune = Instant::now();
                 pending_age_prune = false;
                 pending_quota_prune = false;
-                if let Ok(deleted_ids) = &res
-                    && !deleted_ids.is_empty()
+                if let Ok(outcome) = &res
+                    && !outcome.deleted_ids.is_empty()
                 {
                     evicted_since_reclaim = 0;
                     if let Ok(mut cache) = hot_cache.write() {
-                        cache.sync_after_delete(&conn, deleted_ids);
+                        cache.sync_after_delete(&conn, &outcome.deleted_ids);
                     }
                     let _ = changes.send(StoreChangeEvent {
                         reason: StoreChangeReason::Prune,
                         clip_id: None,
                     });
                 }
-                let _ = reply.send(res.map(|ids| ids.len()));
+                let _ = reply.send(res.map(|outcome| outcome.deleted_ids.len()));
+            }
+            WriteCmd::PruneWithOptions {
+                opts,
+                now_ms,
+                reply,
+            } => {
+                let current_limits = limits.lock().map(|guard| guard.clone()).unwrap_or_default();
+                let save_images = capture_options
+                    .lock()
+                    .map(|guard| guard.save_images)
+                    .unwrap_or(true);
+                let res = (|| -> Result<PruneResult, StoreError> {
+                    let outcome = exec_prune(
+                        &mut conn,
+                        &data_dir,
+                        &current_limits,
+                        now_ms.unwrap_or_else(now_epoch_ms),
+                        true,
+                        save_images,
+                        opts.keep_pinned,
+                        true,
+                    )?;
+                    let removed_orphans = exec_cleanup_orphans(&conn, &data_dir)? as u64;
+                    if outcome.deleted_ids.is_empty() {
+                        let _ = reclaim_space(&conn);
+                    }
+                    last_age_prune = Instant::now();
+                    pending_age_prune = false;
+                    pending_quota_prune = false;
+                    evicted_since_reclaim = 0;
+                    if !outcome.deleted_ids.is_empty() {
+                        if let Ok(mut cache) = hot_cache.write() {
+                            cache.sync_after_delete(&conn, &outcome.deleted_ids);
+                        }
+                        let _ = changes.send(StoreChangeEvent {
+                            reason: StoreChangeReason::Prune,
+                            clip_id: None,
+                        });
+                    }
+                    Ok(PruneResult {
+                        removed_clips: outcome.deleted_ids.len() as u64,
+                        freed_bytes: outcome.freed_bytes,
+                        removed_orphans,
+                    })
+                })();
+                let _ = reply.send(res);
             }
             WriteCmd::CleanupOrphans { reply } => {
                 let _ = reply.send(exec_cleanup_orphans(&conn, &data_dir));
@@ -854,6 +928,8 @@ fn run_writer(
                         &current_limits,
                         now_epoch_ms(),
                         include_age,
+                        false,
+                        true,
                         true,
                     );
                     if include_age {
@@ -861,19 +937,19 @@ fn run_writer(
                     }
                     pending_age_prune = false;
                     pending_quota_prune = false;
-                    if let Ok(deleted_ids) = &pruned
-                        && !deleted_ids.is_empty()
+                    if let Ok(outcome) = &pruned
+                        && !outcome.deleted_ids.is_empty()
                     {
                         evicted_since_reclaim = 0;
                         if let Ok(mut cache) = hot_cache.write() {
-                            cache.sync_after_delete(&conn, deleted_ids);
+                            cache.sync_after_delete(&conn, &outcome.deleted_ids);
                         }
                         let _ = changes.send(StoreChangeEvent {
                             reason: StoreChangeReason::Prune,
                             clip_id: None,
                         });
                     }
-                    pruned.map(|ids| ids.len())
+                    pruned.map(|outcome| outcome.deleted_ids.len())
                 } else {
                     Ok(0)
                 };
@@ -1586,7 +1662,9 @@ fn exec_upsert(
                 let deleted = delete_clip_ids(conn, data_dir, &ids, false)?;
                 if deleted > 0 { ids } else { Vec::new() }
             }
-            None => exec_prune(conn, data_dir, limits, now_ms, false, false)?,
+            None => {
+                exec_prune(conn, data_dir, limits, now_ms, false, false, true, false)?.deleted_ids
+            }
         };
         if !deleted_ids.is_empty() {
             if let Ok(mut cache) = hot_cache.write() {

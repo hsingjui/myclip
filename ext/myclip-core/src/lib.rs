@@ -39,6 +39,7 @@ mod tests {
             "remove",
             "setPinned",
             "clear",
+            "prune",
             "setLimits",
             "setPaused",
             "usage",
