@@ -9,10 +9,6 @@ tray:
   tooltipPaused: "MyClip（已暂停记录）"
   openClipboard: 打开剪贴板
   pauseRecording: 暂停记录
-  settings: "设置…"
-  checkForUpdates: "检查更新…"
-  updateAvailable: "发现新版本 v%{version}…"
-  about: 关于 MyClip
   quit: 退出 MyClip
 
 clipboard:

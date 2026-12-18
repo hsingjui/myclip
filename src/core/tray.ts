@@ -5,28 +5,19 @@ import trayIcon from "../../assets/icons/tray.svg";
 import {
 	recordingPaused,
 	showPicker,
-	togglePicker,
 	toggleRecordingPaused,
 } from "./clipboard";
 import {
-	type SettingsPageId,
-	selectSettingsPage,
 	settingsValues,
 	settingsWindowOpen,
 	unavailableShortcut,
 } from "./settings";
-import { getAppUpdater } from "./updater";
 
 export function openSettingsWindow(): void {
 	settingsWindowOpen.set(true);
 	if (isAvailable) {
 		Window.get("settings")?.focus();
 	}
-}
-
-export function openSettingsPage(page: SettingsPageId): void {
-	selectSettingsPage(page);
-	openSettingsWindow();
 }
 
 export function setupTray(): void {
@@ -42,8 +33,6 @@ export function setupTray(): void {
 		}
 		const paused = recordingPaused();
 		const conflict = unavailableShortcut();
-		const updater = getAppUpdater();
-		const availableVersion = updater.availableVersion();
 		const tooltip = conflict
 			? t("tray.tooltipShortcutConflict", { shortcut: conflict })
 			: paused
@@ -53,8 +42,8 @@ export function setupTray(): void {
 		Tray.set({
 			icon: trayIcon,
 			tooltip,
-			onClick: (event) => {
-				togglePicker({ trayBounds: event.bounds });
+			onClick: () => {
+				openSettingsWindow();
 			},
 			menu: [
 				{
@@ -63,38 +52,11 @@ export function setupTray(): void {
 						showPicker();
 					},
 				},
-				{ type: "separator" },
 				{
 					label: t("tray.pauseRecording"),
 					checked: paused,
 					onSelect: () => {
 						toggleRecordingPaused();
-					},
-				},
-				{ type: "separator" },
-				{
-					label: t("tray.settings"),
-					onSelect: () => {
-						openSettingsWindow();
-					},
-				},
-				{
-					label: availableVersion
-						? t("tray.updateAvailable", { version: availableVersion })
-						: t("tray.checkForUpdates"),
-					onSelect: () => {
-						openSettingsPage("about");
-						if (updater.hasUpdate()) {
-							updater.setDialogOpen(true);
-						} else {
-							void updater.checkForUpdates({ openDialog: true });
-						}
-					},
-				},
-				{
-					label: t("tray.about"),
-					onSelect: () => {
-						openSettingsPage("about");
 					},
 				},
 				{ type: "separator" },

@@ -9,10 +9,6 @@ tray:
   tooltipPaused: "MyClip (Paused)"
   openClipboard: Open Clipboard
   pauseRecording: Pause Recording
-  settings: "Settings…"
-  checkForUpdates: "Check for Updates…"
-  updateAvailable: "Update Available (v%{version})…"
-  about: About MyClip
   quit: Quit MyClip
 
 clipboard:
