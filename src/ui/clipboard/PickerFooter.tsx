@@ -30,7 +30,6 @@ import {
 	pickerVisible,
 	prevPage,
 	searchActive,
-	searchQuery,
 	selectCategory,
 	selectedClip,
 	totalPages,
@@ -502,7 +501,7 @@ export function PickerBottomSection(props: {
 							testID="footer-search"
 							active={searchActive()}
 							onPress={() => {
-								if (searchActive() && searchQuery().length === 0) {
+								if (searchActive()) {
 									clearSearch();
 								} else {
 									openSearch();

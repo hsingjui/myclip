@@ -28,6 +28,7 @@ clipboard:
     unpin: 取消收藏
     delete: 删除
   search: 搜索
+  searchEmpty: 无匹配结果
   empty: 暂无记录
   filesMissing: 已失效
   fileCountOne: 1 项

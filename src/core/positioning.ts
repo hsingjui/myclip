@@ -84,6 +84,11 @@ export type DisplayLike = Pick<Display, "bounds" | "visibleBounds" | "primary">;
 export type PickerPopupPosition = "caret" | "mouse" | "center";
 export type PickerFallbackPosition = "mouse" | "center";
 
+export interface PickerPlacement {
+	origin: Point;
+	anchor: "top" | "center" | "bottom";
+}
+
 export interface PickerPositionInput {
 	caret: ScreenRect | null;
 	focusedInput?: ScreenRect | null;
@@ -217,11 +222,14 @@ function computeCenteredOrigin(
 	};
 }
 
-/**
- * Computes the picker window's top-left origin in NSH screen coordinates according
- * to the configured popup/fallback position preference.
- */
 export function computePickerPosition(input: PickerPositionInput): Point {
+	return computePickerPlacement(input).origin;
+}
+
+/** Positions the picker and records the edge that stays fixed as it resizes. */
+export function computePickerPlacement(
+	input: PickerPositionInput,
+): PickerPlacement {
 	const {
 		caret,
 		focusedInput,
@@ -232,10 +240,6 @@ export function computePickerPosition(input: PickerPositionInput): Point {
 		fallbackPosition = "mouse",
 	} = input;
 
-	if (position === "center") {
-		return computeCenteredOrigin(cursor, windowSize, displays);
-	}
-
 	const textAnchor =
 		position === "caret"
 			? isValidCaretRect(caret, displays)
@@ -245,8 +249,14 @@ export function computePickerPosition(input: PickerPositionInput): Point {
 					: null
 			: null;
 
-	if (position === "caret" && !textAnchor && fallbackPosition === "center") {
-		return computeCenteredOrigin(cursor, windowSize, displays);
+	if (
+		position === "center" ||
+		(position === "caret" && !textAnchor && fallbackPosition === "center")
+	) {
+		return {
+			origin: computeCenteredOrigin(cursor, windowSize, displays),
+			anchor: "center",
+		};
 	}
 
 	const { x, y, width, height } = textAnchor ?? {
@@ -260,7 +270,10 @@ export function computePickerPosition(input: PickerPositionInput): Point {
 	const display = findDisplayForPoint({ x, y: y + height / 2 }, displays);
 
 	if (!display) {
-		return { x: Math.round(textAnchor ? x : right), y: Math.round(below) };
+		return {
+			origin: { x: Math.round(textAnchor ? x : right), y: Math.round(below) },
+			anchor: "top",
+		};
 	}
 
 	const { origin, size } = display.visibleBounds;
@@ -273,7 +286,8 @@ export function computePickerPosition(input: PickerPositionInput): Point {
 	const left = x - gap - windowSize.width;
 	const side = right <= maxX || right - maxX <= minX - left ? right : left;
 	let pickerX = textAnchor ? x : side;
-	let pickerY = below <= maxY || below - maxY <= minY - above ? below : above;
+	let opensBelow = below <= maxY || below - maxY <= minY - above;
+	let pickerY = opensBelow ? below : above;
 
 	// Use a side before clamping a vertically overflowing panel over the text.
 	if (
@@ -284,22 +298,32 @@ export function computePickerPosition(input: PickerPositionInput): Point {
 	) {
 		pickerX = side;
 		pickerY = y;
+		opensBelow = true;
 	}
 
 	return {
-		x: Math.round(clamp(pickerX, minX, maxX)),
-		y: Math.round(clamp(pickerY, minY, maxY)),
+		origin: {
+			x: Math.round(clamp(pickerX, minX, maxX)),
+			y: Math.round(clamp(pickerY, minY, maxY)),
+		},
+		anchor: opensBelow ? "top" : "bottom",
 	};
 }
 
-/**
- * Computes picker origin anchored to a tray icon click rectangle.
- */
 export function computePickerPositionFromTray(
 	trayBounds: Bounds,
 	windowSize: Size,
 	displays: readonly DisplayLike[],
 ): Point {
+	return computePickerPlacementFromTray(trayBounds, windowSize, displays)
+		.origin;
+}
+
+export function computePickerPlacementFromTray(
+	trayBounds: Bounds,
+	windowSize: Size,
+	displays: readonly DisplayLike[],
+): PickerPlacement {
 	const anchor: Point = {
 		x: trayBounds.origin.x + trayBounds.size.width / 2,
 		y: trayBounds.origin.y + trayBounds.size.height / 2,
@@ -307,8 +331,11 @@ export function computePickerPositionFromTray(
 	const display = findDisplayForPoint(anchor, displays);
 	if (!display) {
 		return {
-			x: Math.round(trayBounds.origin.x),
-			y: Math.round(trayBounds.origin.y + trayBounds.size.height + 4),
+			origin: {
+				x: Math.round(trayBounds.origin.x),
+				y: Math.round(trayBounds.origin.y + trayBounds.size.height + 4),
+			},
+			anchor: "top",
 		};
 	}
 
@@ -319,16 +346,17 @@ export function computePickerPositionFromTray(
 	const maxY = origin.y + size.height - windowSize.height;
 
 	const belowY = trayBounds.origin.y + trayBounds.size.height + 4;
-	const y =
-		belowY + windowSize.height <= origin.y + size.height
-			? belowY
-			: trayBounds.origin.y - 4 - windowSize.height;
+	const opensBelow = belowY <= maxY;
+	const y = opensBelow ? belowY : trayBounds.origin.y - 4 - windowSize.height;
 	const x =
 		trayBounds.origin.x + trayBounds.size.width / 2 - windowSize.width / 2;
 
 	return {
-		x: Math.round(clamp(x, minX, maxX)),
-		y: Math.round(clamp(y, minY, maxY)),
+		origin: {
+			x: Math.round(clamp(x, minX, maxX)),
+			y: Math.round(clamp(y, minY, maxY)),
+		},
+		anchor: opensBelow ? "top" : "bottom",
 	};
 }
 

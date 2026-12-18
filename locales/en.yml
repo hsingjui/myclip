@@ -28,6 +28,7 @@ clipboard:
     unpin: Unpin
     delete: Delete
   search: Search
+  searchEmpty: No matching clips
   empty: No clips yet
   filesMissing: Missing
   fileCountOne: 1 item

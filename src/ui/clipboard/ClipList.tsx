@@ -12,25 +12,29 @@ import {
 	View,
 } from "nsh";
 import { t } from "nsh/i18n";
-import type { ViewRef } from "nsh/types";
+import type { MouseEvent, ViewRef } from "nsh/types";
 import {
 	activateClip,
 	CLIP_ROW_HEIGHT,
 	cancelHoverPreview,
-	clipImageRowHeight,
 	clipItems,
 	clipListHeight,
+	clipListOffsetY,
+	clipListPointerScreenY,
 	clipRowBoundsVersion,
 	clipRowGap,
+	clipRowHeight,
 	getClipRowBounds,
-	hasImageThumbnail,
+	hasSearchQuery,
 	listMutationVersion,
 	listTransitionDirection,
 	listTransitionVersion,
 	openRowContextMenu,
 	pageIndex,
+	pickerBounds,
 	pickerShowVersion,
 	rowIndexToDigit,
+	SEARCH_BAR_CLEARANCE,
 	scheduleHoverPreview,
 	selectedIndex,
 	selectIndex,
@@ -62,15 +66,12 @@ function fallbackRowGeometry(
 	index: number,
 ): { y: number; height: number } {
 	const gap = clipRowGap();
-	const imageRowH = clipImageRowHeight();
 	let y = 0;
 	for (let i = 0; i < index && i < items.length; i += 1) {
-		y += (hasImageThumbnail(items[i]) ? imageRowH : CLIP_ROW_HEIGHT) + gap;
+		y += clipRowHeight(items[i]) + gap;
 	}
 	const current = items[index];
-	const height =
-		current && hasImageThumbnail(current) ? imageRowH : CLIP_ROW_HEIGHT;
-	return { y, height };
+	return { y, height: current ? clipRowHeight(current) : CLIP_ROW_HEIGHT };
 }
 
 function ClipRow(props: {
@@ -152,7 +153,7 @@ function ClipRow(props: {
 				"rounded-[8px] px-[10px]": !isMacUi(),
 			}}
 			style={{
-				height: isImageWithThumb() ? clipImageRowHeight() : CLIP_ROW_HEIGHT,
+				height: clipRowHeight(props.item),
 				opacity: filesMissing() ? 0.45 : 1,
 			}}
 		>
@@ -310,14 +311,26 @@ function EmptyClipState() {
 	});
 
 	return (
-		<View class="flex-1 items-center justify-center" style={motion.style}>
+		<View
+			class="flex-1 items-center justify-center"
+			style={{
+				...motion.style,
+				paddingBottom: hasSearchQuery() ? SEARCH_BAR_CLEARANCE : 0,
+			}}
+		>
 			<Text
 				testID="picker-empty"
 				class="text-[13px] leading-[18px] text-muted-foreground"
 			>
-				{t("clipboard.empty")}
+				{hasSearchQuery() ? t("clipboard.searchEmpty") : t("clipboard.empty")}
 			</Text>
 		</View>
+	);
+}
+
+function trackPointer(event: MouseEvent) {
+	clipListPointerScreenY.set(
+		pickerBounds().origin.y + clipListOffsetY() + event.position.y,
 	);
 }
 
@@ -452,6 +465,9 @@ export function ClipList() {
 						innerY = e.bounds.origin.y;
 						syncListOffsetY();
 					}}
+					onMouseEnter={trackPointer}
+					onMouseMove={trackPointer}
+					onMouseLeave={() => clipListPointerScreenY.set(null)}
 					class="relative"
 					style={{ ...listMotion.style, rowGap: clipRowGap() }}
 				>

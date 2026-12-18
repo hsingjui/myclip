@@ -1,5 +1,5 @@
 import { batch, effect, untracked } from "nsh";
-import type { ClipFilter } from "../../types";
+import type { ClipFilter, ClipItem } from "../../types";
 import { refreshMissingFiles } from "../fileStatus";
 import { createLogger } from "../logger";
 import { listClips, onStoreChange } from "../store";
@@ -12,6 +12,10 @@ import {
 	activeCategory,
 	clearClipRowBounds,
 	clipItems,
+	clipListOffsetY,
+	clipListPointerScreenY,
+	clipRowGap,
+	clipRowHeight,
 	type ListTransitionDirection,
 	listMutationVersion,
 	listTransitionDirection,
@@ -19,6 +23,7 @@ import {
 	PICKER_CATEGORIES,
 	type PickerCategory,
 	pageIndex,
+	pickerBoundsForListHeight,
 	pickerPageSize,
 	pickerVisible,
 	previewItem,
@@ -28,6 +33,7 @@ import {
 	searchInputFocused,
 	searchQuery,
 	selectedIndex,
+	targetClipListHeight,
 	totalClips,
 	totalPages,
 } from "./state";
@@ -55,6 +61,26 @@ export function clearSearchTimer(): void {
 		clearTimeout(searchTimer);
 		searchTimer = null;
 	}
+}
+
+function rowUnderPointer(items: readonly ClipItem[]): number | null {
+	const screenY = clipListPointerScreenY();
+	if (screenY === null) {
+		return null;
+	}
+	// The picker can move as it resizes to fit the new page.
+	const { origin } = pickerBoundsForListHeight(targetClipListHeight());
+	const pointerY = screenY - origin.y - clipListOffsetY();
+	const gap = clipRowGap();
+	let top = 0;
+	for (const [index, item] of items.entries()) {
+		const bottom = top + clipRowHeight(item);
+		if (pointerY >= top && pointerY < bottom) {
+			return index;
+		}
+		top = bottom + gap;
+	}
+	return null;
 }
 
 export async function fetchPickerPage(
@@ -106,7 +132,13 @@ export async function fetchPickerPage(
 				void refreshMissingFiles(result.items);
 			}
 			const maxIdx = Math.max(0, result.items.length - 1);
-			if (select === "first") {
+			const hoveredIndex =
+				options?.transition === "next" || options?.transition === "prev"
+					? rowUnderPointer(result.items)
+					: null;
+			if (hoveredIndex !== null) {
+				selectedIndex.set(hoveredIndex);
+			} else if (select === "first") {
 				selectedIndex.set(0);
 			} else if (select === "last") {
 				selectedIndex.set(maxIdx);

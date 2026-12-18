@@ -3,9 +3,9 @@ import { displays, isAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import type { Bounds, Point, Size } from "nsh/types";
 import type { ClipItem, ClipPreview } from "../../types";
-import { hasImageThumbnail } from "../clipMeta";
+import { hasImageThumbnail, parseClipMeta } from "../clipMeta";
 import { isAccessibilityDenied, pasteFallbackNotice } from "../permissions";
-import { findDisplayForPoint } from "../positioning";
+import { findDisplayForPoint, type PickerPlacement } from "../positioning";
 import { settingsValues } from "../preferences";
 
 export { hasImageThumbnail };
@@ -16,6 +16,8 @@ export const CLIP_ROW_HEIGHT = 34;
 export const CLIP_IMAGE_ROW_HEIGHT = 48;
 export const MACOS_CLIP_IMAGE_ROW_HEIGHT = 44;
 export const FOOTER_EXTRA_HEIGHT = 38;
+export const SEARCH_BAR_CLEARANCE = 40;
+const CONTEXT_MENU_MIN_LIST_HEIGHT = 160;
 export const PICKER_SIZE = { width: 368, height: 388 } as const;
 export const MACOS_PICKER_SIZE = { width: 368, height: 386 } as const;
 export const PREVIEW_FOOTER_HEIGHT = 56;
@@ -24,6 +26,12 @@ export function clipImageRowHeight(): number {
 	return platform.os === "macos"
 		? MACOS_CLIP_IMAGE_ROW_HEIGHT
 		: CLIP_IMAGE_ROW_HEIGHT;
+}
+
+export function clipRowHeight(item: ClipItem): number {
+	return parseClipMeta(item).thumbUrl === null
+		? CLIP_ROW_HEIGHT
+		: clipImageRowHeight();
 }
 
 export const pickerPageSize = computed(() =>
@@ -99,7 +107,13 @@ export const searchInputFocused = signal(false);
 export const previewItem = signal<ClipItem | null>(null);
 export const previewDetail = signal<ClipPreview | null>(null);
 export const targetAppName = signal<string | null>(null);
-export const pickerOrigin = signal<Point>({ x: 0, y: 0 });
+export const pickerPlacement = signal<PickerPlacement & { bodyHeight: number }>(
+	{
+		origin: { x: 0, y: 0 },
+		anchor: "top",
+		bodyHeight: 0,
+	},
+);
 export const pickerActionErrorKind = signal<"paste" | "copy" | null>(null);
 
 export const pickerActionError = computed(() => {
@@ -151,6 +165,8 @@ export function selectedClip(): ClipItem | null {
 	return clipItems()[selectedIndex()] ?? null;
 }
 
+export const hasSearchQuery = computed(() => searchQuery().trim().length > 0);
+
 export const isSearchMode = computed(
 	() => searchActive() || searchQuery().length > 0,
 );
@@ -171,47 +187,88 @@ export const clipRowGap = computed(() =>
 	Math.max(0, Math.min(5, Math.round(settingsValues().quickMenuRowSpacing))),
 );
 
+export const targetClipListHeight = computed(() => {
+	const items = clipItems();
+	const gapExtra = Math.max(0, items.length - 1) * clipRowGap();
+	const imageExtra =
+		imageRowsCount() * (clipImageRowHeight() - CLIP_ROW_HEIGHT);
+	const fullHeight = baseListHeight() + gapExtra + imageExtra;
+	// Keep the first page stable when switching categories outside search.
+	if (
+		items.length >= pickerPageSize() ||
+		(pageIndex() === 0 && !hasSearchQuery())
+	) {
+		return fullHeight;
+	}
+	const rowsHeight =
+		Math.max(1, items.length) * CLIP_ROW_HEIGHT + gapExtra + imageExtra;
+	const searchClearance = searchActive() ? SEARCH_BAR_CLEARANCE : 0;
+	const compactHeight = Math.min(
+		fullHeight,
+		listVerticalPadding() + rowsHeight + searchClearance,
+	);
+	return contextMenuOpen()
+		? Math.max(compactHeight, CONTEXT_MENU_MIN_LIST_HEIGHT)
+		: compactHeight;
+});
+
+export const animatedClipListHeight = signal<number | null>(null);
 export const clipListHeight = computed(
-	() =>
-		baseListHeight() +
-		Math.max(0, clipItems().length - 1) * clipRowGap() +
-		imageRowsCount() * (clipImageRowHeight() - CLIP_ROW_HEIGHT),
+	() => animatedClipListHeight() ?? targetClipListHeight(),
 );
 
-export const pickerSize = computed<Size>(() => {
+export const pickerFooterHeight = computed(() =>
+	pickerFooterVisible() ? FOOTER_EXTRA_HEIGHT : 0,
+);
+
+function pickerBodySize(listHeight: number): Size {
 	const base = pickerBaseSize();
-	const extra =
-		clipListHeight() -
-		baseListHeight() +
-		(pickerFooterVisible() ? FOOTER_EXTRA_HEIGHT : 0);
 	return {
 		width: base.width,
-		height: base.height + extra,
+		height: base.height + listHeight - baseListHeight(),
 	};
+}
+
+export const pickerSize = computed<Size>(() => {
+	const body = pickerBodySize(clipListHeight());
+	return { width: body.width, height: body.height + pickerFooterHeight() };
 });
 
-export const pickerBounds = computed<Bounds>(() => {
-	const size = pickerSize();
-	const origin = pickerOrigin();
-	if (!isAvailable || !pickerVisible()) {
-		return { origin, size };
+export function pickerBoundsForListHeight(listHeight: number): Bounds {
+	const body = pickerBodySize(listHeight);
+	const { origin, anchor, bodyHeight: referenceHeight } = pickerPlacement();
+	const visible = isAvailable
+		? findDisplayForPoint(origin, displays())?.visibleBounds
+		: undefined;
+	// Reserve space below the body so hovering cannot move the list near a screen edge.
+	const bodyHeight = visible
+		? Math.min(
+				body.height,
+				Math.max(
+					pickerBaseSize().height,
+					visible.size.height - 16 - FOOTER_EXTRA_HEIGHT,
+				),
+			)
+		: body.height;
+	const anchorFactor = anchor === "bottom" ? 1 : anchor === "center" ? 0.5 : 0;
+	let y = Math.round(origin.y + (referenceHeight - bodyHeight) * anchorFactor);
+	if (visible) {
+		const maxY =
+			visible.origin.y + visible.size.height - bodyHeight - FOOTER_EXTRA_HEIGHT;
+		y = Math.max(visible.origin.y, Math.min(y, maxY));
 	}
-	const display = findDisplayForPoint(origin, displays());
-	if (!display) {
-		return { origin, size };
-	}
-	const { origin: visOrigin, size: visSize } = display.visibleBounds;
-	const maxHeight = Math.max(pickerBaseSize().height, visSize.height - 16);
-	const height = Math.min(size.height, maxHeight);
-	const maxY = visOrigin.y + visSize.height - height;
-	const y = Math.max(visOrigin.y, Math.min(origin.y, maxY));
 	return {
-		origin: y !== origin.y ? { x: origin.x, y } : origin,
-		size: { width: size.width, height },
+		origin: { x: origin.x, y },
+		size: { width: body.width, height: bodyHeight + pickerFooterHeight() },
 	};
-});
+}
+
+export const pickerBounds = computed(() =>
+	pickerBoundsForListHeight(clipListHeight()),
+);
 
 export const clipListOffsetY = signal(0);
+export const clipListPointerScreenY = signal<number | null>(null);
 const rowBoundsMap = new Map<number, { y: number; height: number }>();
 export const clipRowBoundsVersion = signal(0);
 

@@ -1,4 +1,4 @@
-import { batch, platform } from "nsh";
+import { batch, platform, reduceMotion, untracked } from "nsh";
 import { displays, isAvailable, Window } from "nsh/desktop";
 import type { Bounds } from "nsh/types";
 import { createLogger } from "../logger";
@@ -8,8 +8,8 @@ import {
 	refreshAccessibilityStatus,
 } from "../permissions";
 import {
-	computePickerPosition,
-	computePickerPositionFromTray,
+	computePickerPlacement,
+	computePickerPlacementFromTray,
 	expandBoundsForShadow,
 	insetBoundsFromShadow,
 	type PickerFallbackPosition,
@@ -24,14 +24,19 @@ import {
 	setActivePreview,
 } from "./preview";
 import {
+	animatedClipListHeight,
+	clipListHeight,
+	clipListPointerScreenY,
 	closeRowContextMenu,
+	contextMenuOpen,
 	fallbackAppDisplayName,
 	listTransitionDirection,
 	pageIndex,
 	pickerBounds,
 	pickerFooterClosing,
+	pickerFooterHeight,
 	pickerHovered,
-	pickerOrigin,
+	pickerPlacement,
 	pickerShowVersion,
 	pickerSize,
 	pickerVisible,
@@ -41,13 +46,17 @@ import {
 	searchQuery,
 	selectedIndex,
 	targetAppName,
+	targetClipListHeight,
 } from "./state";
 
 const log = createLogger("clipboard");
 
 const HOVER_LEAVE_DELAY_MS = 80;
 const FOOTER_COLLAPSE_SETTLE_MS = 200;
+const PICKER_RESIZE_DURATION_MS = 160;
 
+let pickerResizeFrame: number | undefined;
+let pickerResizeTarget: number | null = null;
 let pickerHoverLeaveTimer: ReturnType<typeof setTimeout> | null = null;
 let pickerFooterShrinkTimer: ReturnType<typeof setTimeout> | null = null;
 let lastAppliedPickerBounds: Bounds | null = null;
@@ -118,27 +127,76 @@ export function setPickerHovered(hovered: boolean): void {
 export function handlePickerBoundsChange(windowBounds: Bounds): void {
 	const bounds = insetBoundsFromShadow(windowBounds);
 	const applied = lastAppliedPickerBounds;
+	// Resize notifications can arrive a frame late; only a same-size move reanchors the picker.
 	if (
-		applied &&
-		Math.abs(applied.origin.x - bounds.origin.x) < 1 &&
-		Math.abs(applied.origin.y - bounds.origin.y) < 1
+		!applied ||
+		Math.abs(applied.size.width - bounds.size.width) >= 1 ||
+		Math.abs(applied.size.height - bounds.size.height) >= 1 ||
+		(Math.abs(applied.origin.x - bounds.origin.x) < 1 &&
+			Math.abs(applied.origin.y - bounds.origin.y) < 1)
 	) {
 		return;
 	}
 	lastAppliedPickerBounds = bounds;
-	pickerOrigin.set(bounds.origin);
+	pickerPlacement.update((placement) => ({
+		...placement,
+		origin: bounds.origin,
+		bodyHeight: bounds.size.height - pickerFooterHeight(),
+	}));
+}
+
+function resetPickerResize(): void {
+	cancelAnimationFrame(pickerResizeFrame);
+	pickerResizeFrame = undefined;
+	pickerResizeTarget = null;
+	animatedClipListHeight.set(null);
+}
+
+function syncPickerListHeight(): void {
+	const target = targetClipListHeight();
+	const animate = isAvailable && !reduceMotion() && !contextMenuOpen();
+	if (
+		target === pickerResizeTarget &&
+		(animate || pickerResizeFrame === undefined)
+	) {
+		return;
+	}
+	cancelAnimationFrame(pickerResizeFrame);
+	pickerResizeFrame = undefined;
+	pickerResizeTarget = target;
+	const from = untracked(clipListHeight);
+	if (!animate || from === target) {
+		animatedClipListHeight.set(target);
+		return;
+	}
+
+	let start: number | undefined;
+	const step = (now: number) => {
+		start ??= now;
+		const progress = Math.min(1, (now - start) / PICKER_RESIZE_DURATION_MS);
+		const eased = 1 - (1 - progress) ** 3;
+		pickerResizeFrame = progress < 1 ? requestAnimationFrame(step) : undefined;
+		animatedClipListHeight.set(Math.round(from + (target - from) * eased));
+	};
+	pickerResizeFrame = requestAnimationFrame(step);
 }
 
 export function syncPickerWindowSize(): void {
-	if (!isAvailable || !pickerVisible()) {
+	if (!pickerVisible()) {
+		return;
+	}
+	syncPickerListHeight();
+	if (!isAvailable) {
 		return;
 	}
 	const bounds = pickerBounds();
 	const last = lastAppliedPickerBounds;
-	if (
-		last &&
+	const sameOrigin =
+		last !== null &&
 		Math.abs(last.origin.x - bounds.origin.x) < 0.5 &&
-		Math.abs(last.origin.y - bounds.origin.y) < 0.5 &&
+		Math.abs(last.origin.y - bounds.origin.y) < 0.5;
+	if (
+		sameOrigin &&
 		Math.abs(last.size.width - bounds.size.width) < 0.5 &&
 		Math.abs(last.size.height - bounds.size.height) < 0.5
 	) {
@@ -149,7 +207,8 @@ export function syncPickerWindowSize(): void {
 		return;
 	}
 	lastAppliedPickerBounds = bounds;
-	win.setBounds(expandBoundsForShadow(bounds));
+	const windowBounds = expandBoundsForShadow(bounds);
+	win.setBounds(sameOrigin ? { size: windowBounds.size } : windowBounds);
 }
 
 export function hidePicker(): void {
@@ -162,6 +221,8 @@ export function hidePicker(): void {
 	resetPreviewWindowShown();
 	batch(() => {
 		pickerVisible.set(false);
+		clipListPointerScreenY.set(null);
+		resetPickerResize();
 		closeRowContextMenu();
 		pickerHovered.set(false);
 		pickerFooterClosing.set(false);
@@ -192,17 +253,18 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 		searchCursor.set(0);
 		searchActive.set(false);
 		searchInputFocused.set(false);
+		clipListPointerScreenY.set(null);
 		pickerHovered.set(false);
 		pickerFooterClosing.set(false);
 		listTransitionDirection.set("none");
 		setActivePreview(null);
 		pageIndex.set(0);
 		selectedIndex.set(0);
+		resetPickerResize();
 	});
 
 	const size = pickerSize();
 	const currentDisplays = displays();
-	let origin = { x: 0, y: 0 };
 
 	const { quickMenuPopupPosition, quickMenuFallbackPosition } =
 		settingsValues();
@@ -224,38 +286,34 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 		targetAppName.set(null);
 	}
 
-	if (options?.trayBounds) {
-		origin = computePickerPositionFromTray(
-			options.trayBounds,
-			size,
-			currentDisplays,
-		);
-	} else if (target) {
-		origin = computePickerPosition({
-			caret: target.caret ?? null,
-			focusedInput: target.focusedInput,
-			cursor: target.cursor,
-			windowSize: size,
-			displays: currentDisplays,
-			position,
-			fallbackPosition,
-		});
-	} else {
-		origin = computePickerPosition({
-			caret: null,
-			cursor: { x: 0, y: 0 },
-			windowSize: size,
-			displays: currentDisplays,
-			position,
-			fallbackPosition,
-		});
-	}
+	const placement = options?.trayBounds
+		? computePickerPlacementFromTray(options.trayBounds, size, currentDisplays)
+		: computePickerPlacement({
+				caret: target?.caret ?? null,
+				focusedInput: target?.focusedInput,
+				cursor: target?.cursor ?? { x: 0, y: 0 },
+				windowSize: size,
+				displays: currentDisplays,
+				position,
+				fallbackPosition,
+			});
 
-	pickerOrigin.set(origin);
-	lastAppliedPickerBounds = { origin, size };
-	batch(() => {
+	const bounds = batch(() => {
+		const footerHeight = pickerFooterHeight();
+		pickerPlacement.set({
+			...placement,
+			bodyHeight: size.height - footerHeight,
+		});
+		const initialBounds = pickerBounds();
+		pickerPlacement.set({
+			...placement,
+			origin: initialBounds.origin,
+			bodyHeight: initialBounds.size.height - footerHeight,
+		});
+		lastAppliedPickerBounds = initialBounds;
 		pickerShowVersion.update((v) => v + 1);
 		pickerVisible.set(true);
+		return initialBounds;
 	});
 
 	void fetchPickerPage("first");
@@ -266,7 +324,7 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 	if (isAvailable) {
 		const win = Window.get("picker");
 		if (win) {
-			win.setBounds(expandBoundsForShadow({ origin, size }));
+			win.setBounds(expandBoundsForShadow(bounds));
 			win.show();
 			// Per Stage 0 macOS V1/V2: non-activating NSPanel must be focused after show()
 			// to become key window and receive keyboard/IME input without activating the app.
