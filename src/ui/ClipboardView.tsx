@@ -366,13 +366,20 @@ export function resolveThumbnailUrl(
 	return null;
 }
 
+const parsedClipMetaCache = new WeakMap<ClipItem, ClipMetaInfo>();
+
 export function parseClipMeta(item: ClipItem): ClipMetaInfo {
 	if (!item.meta) {
 		return EMPTY_CLIP_META;
 	}
+	const cached = parsedClipMetaCache.get(item);
+	if (cached !== undefined) {
+		return cached;
+	}
 	try {
 		const parsed: unknown = JSON.parse(item.meta);
 		if (!parsed || typeof parsed !== "object") {
+			parsedClipMetaCache.set(item, EMPTY_CLIP_META);
 			return EMPTY_CLIP_META;
 		}
 		const record = parsed as Record<string, unknown>;
@@ -406,8 +413,17 @@ export function parseClipMeta(item: ClipItem): ClipMetaInfo {
 			typeof record.totalSize === "number" && record.totalSize >= 0
 				? record.totalSize
 				: null;
-		return { thumbUrl, dimensions, fileCount, fileIconUrl, totalSize };
+		const info: ClipMetaInfo = {
+			thumbUrl,
+			dimensions,
+			fileCount,
+			fileIconUrl,
+			totalSize,
+		};
+		parsedClipMetaCache.set(item, info);
+		return info;
 	} catch {
+		parsedClipMetaCache.set(item, EMPTY_CLIP_META);
 		return EMPTY_CLIP_META;
 	}
 }

@@ -41,8 +41,9 @@ import {
 } from "./store";
 
 export const PAGE_SIZE = 10;
-export const SEARCH_DEBOUNCE_MS = 80;
+export const SEARCH_DEBOUNCE_MS = 16;
 export const HOVER_PREVIEW_DELAY_MS = 350;
+const PREVIEW_CACHE_MAX = 32;
 export const DEFAULT_SUMMON_SHORTCUT = "mod+shift+v";
 export const CLIP_ROW_HEIGHT = 34;
 export const CLIP_IMAGE_ROW_HEIGHT = 48;
@@ -50,6 +51,7 @@ const IMAGE_ROW_EXTRA_HEIGHT = CLIP_IMAGE_ROW_HEIGHT - CLIP_ROW_HEIGHT;
 const BASE_LIST_HEIGHT = PAGE_SIZE * CLIP_ROW_HEIGHT + 12;
 const FOOTER_EXTRA_HEIGHT = 38;
 const HOVER_LEAVE_DELAY_MS = 80;
+const WARM_REFRESH_DEBOUNCE_MS = 100;
 const FOOTER_COLLAPSE_SETTLE_MS = 200;
 export const PICKER_SIZE = { width: 368, height: 388 } as const;
 export const PREVIEW_FOOTER_HEIGHT = 56;
@@ -145,21 +147,29 @@ export const isSearchMode = computed(
 
 export const pickerFocusable = computed(() => platform.os !== "windows");
 
+const imageThumbCache = new WeakMap<ClipItem, boolean>();
+
 export function hasImageThumbnail(item: ClipItem): boolean {
 	if (item.kind !== "image" || !item.meta) {
 		return false;
 	}
+	const cached = imageThumbCache.get(item);
+	if (cached !== undefined) {
+		return cached;
+	}
+	let result = false;
 	try {
 		const parsed: unknown = JSON.parse(item.meta);
 		if (parsed && typeof parsed === "object") {
 			const record = parsed as Record<string, unknown>;
 			const raw = record.thumbPath ?? record.thumb_path ?? record.thumbUrl;
-			return typeof raw === "string" && raw.length > 0;
+			result = typeof raw === "string" && raw.length > 0;
 		}
 	} catch {
-		return false;
+		result = false;
 	}
-	return false;
+	imageThumbCache.set(item, result);
+	return result;
 }
 
 const imageRowsCount = computed(() => {
@@ -321,12 +331,44 @@ function buildFallbackPreview(item: ClipItem): ClipPreview {
 	};
 }
 
+const previewDetailCache = new Map<number, ClipPreview>();
+
+function getCachedPreview(id: number): ClipPreview | undefined {
+	const cached = previewDetailCache.get(id);
+	if (cached !== undefined) {
+		// Refresh LRU position.
+		previewDetailCache.delete(id);
+		previewDetailCache.set(id, cached);
+	}
+	return cached;
+}
+
+function cachePreview(detail: ClipPreview): void {
+	if (previewDetailCache.has(detail.id)) {
+		previewDetailCache.delete(detail.id);
+	} else if (previewDetailCache.size >= PREVIEW_CACHE_MAX) {
+		const oldest = previewDetailCache.keys().next().value;
+		if (oldest !== undefined) {
+			previewDetailCache.delete(oldest);
+		}
+	}
+	previewDetailCache.set(detail.id, detail);
+}
+
 function setActivePreview(item: ClipItem | null): void {
 	const seq = ++previewRequestSeq;
 	if (!item) {
 		batch(() => {
 			previewItem.set(null);
 			previewDetail.set(null);
+		});
+		return;
+	}
+	const cached = getCachedPreview(item.id);
+	if (cached) {
+		batch(() => {
+			previewItem.set(item);
+			previewDetail.set(cached);
 		});
 		return;
 	}
@@ -337,6 +379,9 @@ function setActivePreview(item: ClipItem | null): void {
 	});
 	void getClipPreview(item.id)
 		.then((detail) => {
+			if (detail) {
+				cachePreview(detail);
+			}
 			if (seq !== previewRequestSeq || previewItem()?.id !== item.id) {
 				return;
 			}
@@ -1188,14 +1233,41 @@ export function toggleRecordingPaused(): void {
 	}
 }
 
+let warmRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+function isWarmablePage(): boolean {
+	return (
+		activeCategory() === "all" &&
+		pageIndex() === 0 &&
+		searchQuery().trim().length === 0
+	);
+}
+
 export function subscribePickerStoreChanges(): () => void {
-	return onStoreChange(() => {
-		if (
-			pickerVisible() &&
-			pageIndex() === 0 &&
-			searchQuery().trim().length === 0
-		) {
-			void fetchPickerPage("clamp");
+	return onStoreChange((event) => {
+		if (event.clipId != null) {
+			previewDetailCache.delete(event.clipId);
+		} else {
+			previewDetailCache.clear();
+		}
+		if (pickerVisible()) {
+			if (pageIndex() === 0 && searchQuery().trim().length === 0) {
+				void fetchPickerPage("clamp");
+			}
+			return;
+		}
+		// Keep page 0 warm in the background while hidden so summoning shows fresh data immediately;
+		// a trailing debounce folds bursts of clipboard changes into one fetch.
+		if (isWarmablePage()) {
+			if (warmRefreshTimer !== null) {
+				clearTimeout(warmRefreshTimer);
+			}
+			warmRefreshTimer = setTimeout(() => {
+				warmRefreshTimer = null;
+				if (!pickerVisible() && isWarmablePage()) {
+					void fetchPickerPage("first");
+				}
+			}, WARM_REFRESH_DEBOUNCE_MS);
 		}
 	});
 }
