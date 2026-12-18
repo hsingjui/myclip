@@ -42,10 +42,10 @@ export function openSettingsWindow(): void {
 	if (pickerVisible()) {
 		hidePicker();
 	}
-	settingsWindowOpen.set(true);
 	if (isAvailable) {
 		Window.get("settings")?.focus();
 	}
+	settingsWindowOpen.set(true);
 }
 
 export function toggleSidebar(): void {

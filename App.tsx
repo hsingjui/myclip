@@ -214,6 +214,7 @@ function App() {
 			<Window
 				id="settings"
 				open={settingsWindowOpen()}
+				ref={(win) => win.focus()}
 				onOpenChange={(event) => {
 					settingsWindowOpen.set(event.open);
 					if (!event.open) {
