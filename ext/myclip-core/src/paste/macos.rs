@@ -20,7 +20,7 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSDragOperation, NSDraggingContext,
     NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventModifierFlags,
-    NSEventType, NSRunningApplication, NSWindow, NSWorkspace,
+    NSEventType, NSRunningApplication, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
@@ -84,6 +84,7 @@ impl PasteBackend for MacosPasteBackend {
     }
 
     fn send_paste_shortcut(&self) -> Result<(), PasteError> {
+        wait_for_panel_key_release(super::FOCUS_RESTORE_TIMEOUT);
         send_cmd_v()
     }
 }
@@ -150,6 +151,38 @@ pub fn restore_focus_to_pid(
             thread::sleep(FOCUS_POLL_INTERVAL.min(remaining));
         }
     })
+}
+
+/// Waits (up to `timeout`) until this app's non-activating picker panel gives up key status.
+///
+/// NSH `Window.hide()` is applied asynchronously on the main queue, so a `Cmd+V` posted
+/// right after `hidePicker()` can reach the still-key picker panel instead of the target app.
+fn wait_for_panel_key_release(timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while panel_holds_key() && Instant::now() < deadline {
+        thread::sleep(FOCUS_POLL_INTERVAL);
+    }
+}
+
+/// Whether the key window is still a visible non-activating panel of this app.
+///
+/// `NSApp.isActive` cannot be used here: AppKit reports the app active while one of its
+/// non-activating panels is key, even though another app stays frontmost.
+fn panel_holds_key() -> bool {
+    let mut holds = false;
+    DispatchQueue::main().exec_sync(|| {
+        holds = MainThreadMarker::new().is_some_and(|mtm| {
+            NSApplication::sharedApplication(mtm)
+                .keyWindow()
+                .is_some_and(|window| {
+                    window.isVisible()
+                        && window
+                            .styleMask()
+                            .contains(NSWindowStyleMask::NonactivatingPanel)
+                })
+        });
+    });
+    holds
 }
 
 fn is_pid_frontmost(workspace: &NSWorkspace, pid: i32) -> bool {
