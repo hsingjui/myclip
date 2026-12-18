@@ -186,6 +186,11 @@ pub fn capture_target() -> CaptureTarget {
         crate::paste::set_target_pid(Some(pid as i32));
         query_process_exe_name(pid)
     } else {
+        // Drop the previous summon's target so a later paste never acts on a stale window.
+        if let Ok(mut target) = LAST_TARGET_WINDOWS.lock() {
+            *target = None;
+        }
+        crate::paste::set_target_pid(None);
         None
     };
 

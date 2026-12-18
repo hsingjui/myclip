@@ -559,6 +559,7 @@ pub(crate) fn capture_target_with_options(need_caret: bool) -> CaptureTarget {
         };
     };
     if pid == std::process::id() as i32 {
+        crate::paste::set_target_pid(None);
         return CaptureTarget {
             caret: None,
             focused_input: None,
