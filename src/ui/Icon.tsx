@@ -1,5 +1,6 @@
 import { Image, View } from "nsh";
 import type { ColorValue, ImageAsset } from "nsh";
+import arrowUpRightIcon from "../../assets/icons/arrow-up-right.svg";
 import checkIcon from "../../assets/icons/check.svg";
 import chevronDownIcon from "../../assets/icons/chevron-down.svg";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
@@ -8,15 +9,13 @@ import chevronUpIcon from "../../assets/icons/chevron-up.svg";
 import chevronsUpDownIcon from "../../assets/icons/chevrons-up-down.svg";
 import fileIcon from "../../assets/icons/file.svg";
 import formatIcon from "../../assets/icons/format.svg";
+import infoIcon from "../../assets/icons/info.svg";
 import keyEnterIcon from "../../assets/icons/key-enter.svg";
 import keyShiftIcon from "../../assets/icons/key-shift.svg";
 import keyTabIcon from "../../assets/icons/key-tab.svg";
-import keyboardIcon from "../../assets/icons/keyboard.svg";
-import listIcon from "../../assets/icons/list.svg";
 import plainTextIcon from "../../assets/icons/plain-text.svg";
 import quickMenuIcon from "../../assets/icons/quick-menu.svg";
 import resetIcon from "../../assets/icons/reset.svg";
-import rulesIcon from "../../assets/icons/rules.svg";
 import searchIcon from "../../assets/icons/search.svg";
 import settingsIcon from "../../assets/icons/settings.svg";
 import shieldIcon from "../../assets/icons/shield.svg";
@@ -27,12 +26,10 @@ import type { SettingsIconName } from "../core/settings";
 const ICONS = {
 	settings: settingsIcon,
 	shield: shieldIcon,
-	keyboard: keyboardIcon,
 	"quick-menu": quickMenuIcon,
 	format: formatIcon,
-	list: listIcon,
-	rules: rulesIcon,
 	storage: storageIcon,
+	info: infoIcon,
 	"chevron-left": chevronLeftIcon,
 	"chevron-right": chevronRightIcon,
 	"chevrons-up-down": chevronsUpDownIcon,
@@ -47,6 +44,7 @@ const ICONS = {
 	"key-enter": keyEnterIcon,
 	"key-shift": keyShiftIcon,
 	"key-tab": keyTabIcon,
+	"arrow-up-right": arrowUpRightIcon,
 } satisfies Record<SettingsIconName, ImageAsset> & Record<string, ImageAsset>;
 
 export type IconName = keyof typeof ICONS;
