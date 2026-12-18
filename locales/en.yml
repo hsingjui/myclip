@@ -10,6 +10,8 @@ tray:
   openClipboard: Open Clipboard
   pauseRecording: Pause Recording
   settings: "Settings…"
+  checkForUpdates: "Check for Updates…"
+  updateAvailable: "Update Available (v%{version})…"
   about: About MyClip
   quit: Quit MyClip
 
@@ -243,6 +245,38 @@ about:
   logDir: Log Directory
   openLogDirA11y: Open log directory
   open: Open
+  updates: Updates
+  checkForUpdates: Check for Updates
+  checking: "Checking…"
+  latest: Up to date
+  availableBadge: "v%{version}"
+  viewUpdate: View Update
+  downloading: "Downloading…"
+  downloadingPercent: "Downloading %{percent}%"
+  installing: "Installing…"
+  restartNow: Restart Now
+  restartLater: On Quit
+  nightlyUpdates: Receive Nightly Updates
+  nightlyUpdatesHelp: Receive daily builds from main when no newer stable release is available
+  nightlyBadge: Nightly
+  previewUpdate: Preview
+  updatePreviewOnly: Preview mode in development does not download or install updates.
+  updateConfigUnavailable: Update signing key is not configured for this build
+  updateServiceUnavailable: Unable to reach the update service. Try again later.
+  updateFailed: Failed to check for updates. Try again later.
+  updateDialogTitle: Update Available
+  updateDialogDescription: "MyClip v%{version} is available (current: v%{current})"
+  releaseNotes: Release Notes
+  releaseNotesLoading: "Loading release notes…"
+  releaseNotesUnavailable: Unable to load release notes from GitHub.
+  releaseNotesEmpty: No release notes provided for this version.
+  downloadInstall: Download & Install
+  installOnQuit: Install on Quit
+  goToDownload: Download Manually
+  retry: Retry
+  close: Close
+  updateBackgroundHint: Downloading and verifying in the background. You can close this dialog.
+  updateReadyToRestart: Update is ready. Restart now or it will install when MyClip quits.
   project: Project
   links:
     github: GitHub Repository

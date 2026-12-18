@@ -7,7 +7,7 @@ import {
 	token,
 	View,
 } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { BoxShadowLayer } from "nsh/types";
 import appIcon from "../../assets/icon.svg";
@@ -21,19 +21,32 @@ import {
 	openDataDirectory,
 	openLogDirectory,
 } from "../core/about";
+import { type AppUpdater, getAppUpdater } from "../core/updater";
 import { Reicon } from "./Icon";
-import { easeStyle, playEnter } from "./motion";
+import { easeStyle, playEnter, switchThumbTiming } from "./motion";
 
 interface AboutPalette {
 	controlShadow: BoxShadowLayer[];
+	thumbShadow: BoxShadowLayer[];
+	updateBadgeBg: string;
 }
 
 const ABOUT_PALETTE: Record<"light" | "dark", AboutPalette> = {
 	light: {
 		controlShadow: [{ x: 0, y: 1, blur: 2, color: "rgba(0, 0, 0, 0.05)" }],
+		thumbShadow: [
+			{ x: 0, y: 1, blur: 3, color: "rgba(0, 0, 0, 0.2)" },
+			{ x: 0, y: 0.5, blur: 1, color: "rgba(0, 0, 0, 0.1)" },
+		],
+		updateBadgeBg: "rgba(0, 122, 255, 0.1)",
 	},
 	dark: {
 		controlShadow: [{ x: 0, y: 1, blur: 2, color: "rgba(0, 0, 0, 0.28)" }],
+		thumbShadow: [
+			{ x: 0, y: 1, blur: 3, color: "rgba(0, 0, 0, 0.4)" },
+			{ x: 0, y: 0.5, blur: 1, color: "rgba(0, 0, 0, 0.2)" },
+		],
+		updateBadgeBg: "rgba(10, 132, 255, 0.16)",
 	},
 };
 
@@ -122,8 +135,171 @@ function AboutLinkGroup(props: {
 	);
 }
 
-export function AboutView() {
+function AboutUpdatesGroup(props: { update: AppUpdater }) {
+	const { update } = props;
+	const status = () => update.status();
+	const progress = () => update.downloadProgress();
+
+	const actionLabel = () => {
+		switch (status()) {
+			case "checking":
+				return t("about.checking");
+			case "downloading": {
+				const pct = progress();
+				return pct === null
+					? t("about.downloading")
+					: t("about.downloadingPercent", { percent: pct });
+			}
+			case "installing":
+				return t("about.installing");
+			case "ready_to_restart":
+				return t("about.restartNow");
+			case "available":
+				return t("about.viewUpdate");
+			default:
+				return t("about.checkForUpdates");
+		}
+	};
+
+	const handleUpdatePress = () => {
+		const current = status();
+		if (
+			current === "available" ||
+			current === "downloading" ||
+			current === "installing" ||
+			current === "ready_to_restart"
+		) {
+			update.setDialogOpen(true);
+			return;
+		}
+		void update.checkForUpdates({ openDialog: true });
+	};
+
+	return (
+		<View class="gap-3">
+			<Text class="px-1 text-[14px] leading-5 font-medium text-muted-foreground">
+				{t("about.updates")}
+			</Text>
+			<View class="overflow-hidden rounded-[12px] border border-border/60 bg-muted/70">
+				<View class="min-h-12 flex-row items-center justify-between gap-4 px-4 py-2.5">
+					<View class="min-w-0 flex-1 gap-0.5">
+						<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-medium text-foreground">
+							{t("about.checkForUpdates")}
+						</Text>
+						<If when={status() === "error" && update.error()}>
+							{(errorText) => (
+								<Text
+									testID="about-update-error"
+									class="text-[12px] leading-4 text-destructive"
+								>
+									{errorText()}
+								</Text>
+							)}
+						</If>
+					</View>
+
+					<View class="flex-row items-center gap-2">
+						<If when={status() === "latest"}>
+							<Text
+								testID="about-update-latest"
+								class="-translate-y-[0.5px] text-[13px] leading-5 text-muted-foreground"
+							>
+								{t("about.latest")}
+							</Text>
+						</If>
+						<If
+							when={
+								status() === "available" || status() === "ready_to_restart"
+									? update.availableVersion()
+									: null
+							}
+						>
+							{(version) => (
+								<View
+									testID="about-update-available"
+									class="rounded-full px-2.5 py-0.5"
+									style={{ backgroundColor: aboutPalette().updateBadgeBg }}
+								>
+									<Text class="text-[12px] leading-4 font-medium tabular-nums text-primary">
+										{t("about.availableBadge", { version: version() })}
+									</Text>
+								</View>
+							)}
+						</If>
+
+						<Button
+							testID="about-update-check"
+							accessibilityLabel={actionLabel()}
+							disabled={status() === "checking"}
+							onPress={handleUpdatePress}
+							class="h-8 shrink-0 items-center justify-center rounded-[8px] border border-border/80 bg-card px-3 transition-all duration-150 hover:border-border hover:bg-secondary/50 active:scale-[0.97] disabled:opacity-50 motion-reduce:active:scale-100"
+							style={{
+								...easeStyle(),
+								boxShadow: aboutPalette().controlShadow,
+							}}
+						>
+							<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-medium text-foreground">
+								{actionLabel()}
+							</Text>
+						</Button>
+
+						<If when={update.isDev}>
+							<Button
+								testID="about-update-preview"
+								accessibilityLabel={t("about.previewUpdate")}
+								onPress={() => update.previewUpdate()}
+								class="h-8 shrink-0 items-center justify-center rounded-[8px] border border-border/80 bg-card px-3 transition-all duration-150 hover:border-border hover:bg-secondary/50 active:scale-[0.97] motion-reduce:active:scale-100"
+								style={{
+									...easeStyle(),
+									boxShadow: aboutPalette().controlShadow,
+								}}
+							>
+								<Text class="-translate-y-[0.5px] text-[13px] leading-5 font-medium text-muted-foreground">
+									{t("about.previewUpdate")}
+								</Text>
+							</Button>
+						</If>
+					</View>
+				</View>
+
+				<View class="mx-4 h-px bg-border/50" />
+
+				<View class="min-h-12 flex-row items-center justify-between gap-4 px-4 py-2.5">
+					<View class="min-w-0 flex-1 gap-0.5">
+						<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-medium text-foreground">
+							{t("about.nightlyUpdates")}
+						</Text>
+						<Text class="text-[12px] leading-4 text-muted-foreground">
+							{t("about.nightlyUpdatesHelp")}
+						</Text>
+					</View>
+
+					<Switch
+						testID="about-nightly-switch"
+						checked={update.receiveNightly() ?? false}
+						disabled={!update.canChangeNightly()}
+						hitSlop={4}
+						accessibilityLabel={t("about.nightlyUpdates")}
+						onChange={(event) => {
+							void update.setReceiveNightly(event.checked);
+						}}
+						trackClass="h-6 w-10 justify-center rounded-full bg-input/90 p-0.5 transition-colors duration-150 hover:bg-input checked:bg-primary checked:hover:bg-primary disabled:opacity-50"
+						trackStyle={easeStyle()}
+						thumbClass="h-5 w-5 rounded-full bg-primary-foreground transition-transform duration-150 checked:translate-x-4 active:scale-95 motion-reduce:active:scale-100"
+						thumbStyle={{
+							transitionTimingFunction: switchThumbTiming(),
+							boxShadow: aboutPalette().thumbShadow,
+						}}
+					/>
+				</View>
+			</View>
+		</View>
+	);
+}
+
+export function AboutView(props: { update?: AppUpdater }) {
 	const meta = getAboutMetadata();
+	const update = props.update ?? getAppUpdater();
 	const heroMotion = createMotion({ initial: { opacity: 0, scale: 0.94 } });
 
 	playEnter(heroMotion, {
@@ -156,6 +332,8 @@ export function AboutView() {
 					</View>
 				</View>
 			</View>
+
+			<AboutUpdatesGroup update={update} />
 
 			<View class="gap-3">
 				<Text class="px-1 text-[14px] leading-5 font-medium text-muted-foreground">

@@ -15,6 +15,7 @@ import {
 	settingsWindowOpen,
 	unavailableShortcut,
 } from "./settings";
+import { getAppUpdater } from "./updater";
 
 export function openSettingsWindow(): void {
 	settingsWindowOpen.set(true);
@@ -41,6 +42,8 @@ export function setupTray(): void {
 		}
 		const paused = recordingPaused();
 		const conflict = unavailableShortcut();
+		const updater = getAppUpdater();
+		const availableVersion = updater.availableVersion();
 		const tooltip = conflict
 			? t("tray.tooltipShortcutConflict", { shortcut: conflict })
 			: paused
@@ -73,6 +76,19 @@ export function setupTray(): void {
 					label: t("tray.settings"),
 					onSelect: () => {
 						openSettingsWindow();
+					},
+				},
+				{
+					label: availableVersion
+						? t("tray.updateAvailable", { version: availableVersion })
+						: t("tray.checkForUpdates"),
+					onSelect: () => {
+						openSettingsPage("about");
+						if (updater.hasUpdate()) {
+							updater.setDialogOpen(true);
+						} else {
+							void updater.checkForUpdates({ openDialog: true });
+						}
 					},
 				},
 				{

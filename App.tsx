@@ -48,6 +48,7 @@ import {
 } from "./src/core/settings";
 import { createLogger, logFilePath } from "./src/core/logger";
 import { setupTray } from "./src/core/tray";
+import { disposeAppUpdater, initAppUpdater } from "./src/core/updater";
 import { ClipboardView } from "./src/ui/ClipboardView";
 import { OnboardingView } from "./src/ui/OnboardingView";
 import { PreviewView } from "./src/ui/PreviewView";
@@ -77,6 +78,7 @@ function App() {
 
 	if (isAvailable) {
 		Application.setQuitMode("explicit");
+		initAppUpdater();
 		setupTray();
 
 		void initSettings().then(() =>
@@ -129,6 +131,7 @@ function App() {
 			cancelShortcutRecording();
 			teardownWindowsPickerHooks();
 			unregisterQuickMenuShortcut();
+			disposeAppUpdater();
 		});
 	}
 

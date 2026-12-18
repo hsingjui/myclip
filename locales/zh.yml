@@ -10,6 +10,8 @@ tray:
   openClipboard: 打开剪贴板
   pauseRecording: 暂停记录
   settings: "设置…"
+  checkForUpdates: "检查更新…"
+  updateAvailable: "发现新版本 v%{version}…"
   about: 关于 MyClip
   quit: 退出 MyClip
 
@@ -243,6 +245,38 @@ about:
   logDir: 日志目录
   openLogDirA11y: 打开日志目录
   open: 打开
+  updates: 软件更新
+  checkForUpdates: 检查更新
+  checking: "检查中…"
+  latest: 已是最新版本
+  availableBadge: "v%{version}"
+  viewUpdate: 查看更新
+  downloading: "下载中…"
+  downloadingPercent: "下载中 %{percent}%"
+  installing: "正在安装…"
+  restartNow: 立即重启
+  restartLater: 退出时安装
+  nightlyUpdates: 接收 Nightly 测试版
+  nightlyUpdatesHelp: 在没有更新的正式版时接收来自 main 分支的每日构建
+  nightlyBadge: Nightly
+  previewUpdate: 预览更新
+  updatePreviewOnly: 开发模式仅预览更新弹窗，不会真正下载或安装。
+  updateConfigUnavailable: 当前安装包未配置更新签名公钥，无法检查更新
+  updateServiceUnavailable: 暂时无法连接更新服务，请稍后重试
+  updateFailed: 检查更新失败，请稍后重试
+  updateDialogTitle: 发现新版本
+  updateDialogDescription: "MyClip v%{version} 已发布（当前 v%{current}）"
+  releaseNotes: 更新日志
+  releaseNotesLoading: "正在加载更新日志…"
+  releaseNotesUnavailable: 暂时无法从 GitHub 获取更新日志。
+  releaseNotesEmpty: 该版本未提供更新说明。
+  downloadInstall: 下载并安装
+  installOnQuit: 退出时安装
+  goToDownload: 前往下载
+  retry: 重试
+  close: 关闭
+  updateBackgroundHint: 下载和校验在后台进行，你可以先关闭此窗口。
+  updateReadyToRestart: 新版本已准备就绪，可立即重启，或在下次退出 MyClip 时自动完成更新。
   project: 项目
   links:
     github: GitHub 仓库

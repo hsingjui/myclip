@@ -14,6 +14,7 @@ import { Button, TitleBar } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { ViewRef } from "nsh/types";
 import { formatShortVersion, getAboutMetadata } from "../core/about";
+import { getAppUpdater } from "../core/updater";
 import type {
 	SettingRowDef,
 	SettingsConfirmRequest,
@@ -49,6 +50,7 @@ import {
 import { AboutView } from "./AboutView";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Reicon } from "./Icon";
+import { UpdateDialog } from "./UpdateDialog";
 import {
 	animateLayoutEase,
 	DURATION_MICRO,
@@ -302,6 +304,7 @@ export function SettingsView() {
 	);
 	const aboutMeta = getAboutMetadata();
 	const shortVersion = formatShortVersion(aboutMeta);
+	const updater = getAppUpdater();
 
 	return (
 		<View
@@ -395,6 +398,12 @@ export function SettingsView() {
 											>
 												{item().label}
 											</Text>
+											<If when={item().id === "about" && updater.hasUpdate()}>
+												<View
+													testID="settings-nav-about-update-dot"
+													class="h-2 w-2 rounded-full bg-primary"
+												/>
+											</If>
 										</Button>
 									);
 								}}
@@ -450,7 +459,7 @@ export function SettingsView() {
 							when={activeSettingsPage() === "about"}
 							else={<SettingsSectionsView />}
 						>
-							<AboutView />
+							<AboutView update={updater} />
 						</If>
 					</View>
 				</Scroll>
@@ -468,6 +477,8 @@ export function SettingsView() {
 				onConfirm={confirmSettingsAction}
 				onCancel={dismissSettingsConfirm}
 			/>
+
+			<UpdateDialog update={updater} />
 		</View>
 	);
 }
