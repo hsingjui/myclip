@@ -198,7 +198,7 @@ fn has_skip_marker(source: &dyn ClipboardSource) -> bool {
             )));
     if has_can_include {
         let raw = source.get_buffer(WIN_CAN_INCLUDE_HISTORY_FORMAT);
-        if should_skip_can_include_history(raw.as_deref()) {
+        if raw.is_none() || should_skip_can_include_history(raw.as_deref()) {
             return true;
         }
     }
@@ -338,7 +338,7 @@ fn build_files_clip(raw_files: &[String]) -> Option<NewClip> {
     let paths: Vec<String> = raw_files
         .iter()
         .map(|p| normalize_file_path(p))
-        .filter(|p| !p.is_empty())
+        .filter(|p| !p.trim().is_empty())
         .collect();
     if paths.is_empty() {
         return None;
@@ -357,14 +357,13 @@ fn build_files_clip(raw_files: &[String]) -> Option<NewClip> {
         search_parts.push(file.path.as_str());
     }
     let search_text = search_parts.join("\n");
-    let meta = files_meta(&files, None, None);
 
     Some(NewClip {
         kind: ClipKind::Files,
         hash,
         preview,
         search_text,
-        meta: Some(meta),
+        meta: None,
         source_app: None,
         timestamp_ms: None,
         formats: Vec::new(),
@@ -479,9 +478,12 @@ fn system_time_to_ms(time: SystemTime) -> Option<i64> {
 
 /// Normalizes a file URL (`file:///...`) or local path into a plain filesystem path.
 pub fn normalize_file_path(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('\0');
+    let trimmed = raw.trim_end_matches('\0');
     if let Some(rest) = trimmed.strip_prefix("file://") {
-        let stripped = rest.strip_prefix("localhost").unwrap_or(rest);
+        let stripped = rest
+            .strip_prefix("localhost")
+            .filter(|path| path.starts_with('/'))
+            .unwrap_or(rest);
         let decoded = percent_decode(stripped);
         let bytes = decoded.as_bytes();
         // On Windows, file URLs look like `file:///C:/path/to/file`.
