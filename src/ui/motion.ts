@@ -1,4 +1,4 @@
-import { Animated, reduceMotion } from "nsh";
+import { Animated, reduceMotion, untracked } from "nsh";
 import type {
 	AnimatedValue,
 	CompositeAnimation,
@@ -55,6 +55,14 @@ export function switchThumbTiming(): ViewStyle["transitionTimingFunction"] {
 	return reduceMotion() ? EASE_OUT_CSS : SPRING_SWITCH_CSS;
 }
 
+/**
+ * Jumps an animated value at once, untracked: a step an effect takes on
+ * purpose, not a value derived from what it read.
+ */
+export function jump(value: AnimatedValue, to: number): void {
+	untracked(() => value.set(to));
+}
+
 export interface EnterMotionOptions {
 	fromX?: number;
 	fromY?: number;
@@ -81,10 +89,10 @@ export function playEnter(
 
 	motion.stop();
 	if (reduceMotion()) {
-		motion.translateX.set(0);
-		motion.translateY.set(0);
-		motion.scale.set(1);
-		motion.opacity.set(Math.min(1, Math.max(0, fromOpacity)));
+		jump(motion.translateX, 0);
+		jump(motion.translateY, 0);
+		jump(motion.scale, 1);
+		jump(motion.opacity, Math.min(1, Math.max(0, fromOpacity)));
 		void motion.play({
 			keyframes: { opacity: [Math.min(1, Math.max(0, fromOpacity)), 1] },
 			duration: DURATION_REDUCED,
@@ -94,10 +102,10 @@ export function playEnter(
 		return;
 	}
 
-	motion.translateX.set(fromX);
-	motion.translateY.set(fromY);
-	motion.scale.set(fromScale);
-	motion.opacity.set(fromOpacity);
+	jump(motion.translateX, fromX);
+	jump(motion.translateY, fromY);
+	jump(motion.scale, fromScale);
+	jump(motion.opacity, fromOpacity);
 	void motion.play({
 		keyframes: {
 			opacity: [fromOpacity, 1],
@@ -115,19 +123,19 @@ export function playEnter(
  */
 export function playPop(motion: Motion, fromScale = 0.84): void {
 	motion.stop();
-	motion.translateX.set(0);
-	motion.translateY.set(0);
+	jump(motion.translateX, 0);
+	jump(motion.translateY, 0);
 	if (reduceMotion()) {
-		motion.scale.set(1);
-		motion.opacity.set(0);
+		jump(motion.scale, 1);
+		jump(motion.opacity, 0);
 		void motion.opacity.timing(1, {
 			duration: DURATION_REDUCED,
 			easing: EASE_OUT,
 		});
 		return;
 	}
-	motion.scale.set(fromScale);
-	motion.opacity.set(0);
+	jump(motion.scale, fromScale);
+	jump(motion.opacity, 0);
 	void motion.opacity.timing(1, {
 		duration: DURATION_MICRO,
 		easing: EASE_OUT,
@@ -144,9 +152,9 @@ export function playShake(motion: Motion): void {
 		return;
 	}
 	motion.stop();
-	motion.translateY.set(0);
-	motion.scale.set(1);
-	motion.opacity.set(1);
+	jump(motion.translateY, 0);
+	jump(motion.scale, 1);
+	jump(motion.opacity, 1);
 	void motion.play({
 		keyframes: {
 			translateX: [0, -5, 5, -3.5, 2, 0],
@@ -169,7 +177,7 @@ export function springTo(
 		return;
 	}
 	if (immediate || reduceMotion()) {
-		value.set(to);
+		jump(value, to);
 		return;
 	}
 	void value.spring(to, SPRING_CRISP);
@@ -203,10 +211,10 @@ export function startPulse(
 	halfDuration = 900,
 ): () => void {
 	if (reduceMotion()) {
-		value.set(1);
+		jump(value, 1);
 		return () => {};
 	}
-	value.set(1);
+	jump(value, 1);
 	const loop: CompositeAnimation = Animated.loop(
 		Animated.sequence([
 			Animated.timing(value, {
@@ -224,7 +232,7 @@ export function startPulse(
 	void loop.start();
 	return () => {
 		loop.stop();
-		value.set(1);
+		jump(value, 1);
 	};
 }
 
@@ -238,10 +246,10 @@ export function startNudge(
 	duration = 1600,
 ): () => void {
 	if (reduceMotion()) {
-		value.set(0);
+		jump(value, 0);
 		return () => {};
 	}
-	value.set(0);
+	jump(value, 0);
 	const loop: CompositeAnimation = Animated.loop(
 		Animated.sequence([
 			Animated.timing(value, {
@@ -260,6 +268,6 @@ export function startNudge(
 	void loop.start();
 	return () => {
 		loop.stop();
-		value.set(0);
+		jump(value, 0);
 	};
 }

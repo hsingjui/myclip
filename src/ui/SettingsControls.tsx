@@ -54,6 +54,7 @@ import {
 	DURATION_MICRO,
 	EASE_IN_CSS,
 	easeStyle,
+	jump,
 	playEnter,
 	playPop,
 	playShake,
@@ -391,7 +392,7 @@ function SettingShortcut(props: {
 
 	effect(() => {
 		if (!isRecording()) {
-			recDotOpacity.set(1);
+			jump(recDotOpacity, 1);
 			return;
 		}
 		return startPulse(recDotOpacity, 0.25, 650);
@@ -479,7 +480,7 @@ function SettingPruneHistory() {
 
 	effect(() => {
 		if (pruneHistoryStatus() !== "pending") {
-			pendingOpacity.set(1);
+			jump(pendingOpacity, 1);
 			return;
 		}
 		return startPulse(pendingOpacity, 0.45, 550);
@@ -577,7 +578,7 @@ function SettingClearHistory() {
 
 	effect(() => {
 		if (clearHistoryStatus() !== "pending") {
-			pendingOpacity.set(1);
+			jump(pendingOpacity, 1);
 			return;
 		}
 		return startPulse(pendingOpacity, 0.45, 550);
@@ -672,7 +673,7 @@ function SettingAccessibilityStatus() {
 
 	effect(() => {
 		if (!isAccessibilityStatusDenied()) {
-			dotOpacity.set(1);
+			jump(dotOpacity, 1);
 			return;
 		}
 		return startPulse(dotOpacity, 0.35, 950);

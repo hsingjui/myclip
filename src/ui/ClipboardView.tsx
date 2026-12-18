@@ -104,6 +104,7 @@ import {
 	EASE_OUT,
 	EASE_OUT_CSS,
 	easeStyle,
+	jump,
 	playEnter,
 	springTo,
 	startPulse,
@@ -779,9 +780,9 @@ function FloatingSearchBar() {
 	const resetHidden = () => {
 		clearCloseTimer();
 		stopAnimations();
-		opacity.set(0);
-		translateY.set(SEARCH_BAR_ENTER_OFFSET_Y);
-		scale.set(SEARCH_BAR_ENTER_SCALE);
+		jump(opacity, 0);
+		jump(translateY, SEARCH_BAR_ENTER_OFFSET_Y);
+		jump(scale, SEARCH_BAR_ENTER_SCALE);
 	};
 
 	// Keep exitPreviewText subscribed while searchActive() is true so prev captures the last query.
@@ -807,8 +808,8 @@ function FloatingSearchBar() {
 
 		if (active) {
 			if (reduceMotion()) {
-				translateY.set(0);
-				scale.set(1);
+				jump(translateY, 0);
+				jump(scale, 1);
 				void opacity.timing(1, {
 					duration: DURATION_REDUCED,
 					easing: EASE_OUT,
@@ -832,8 +833,8 @@ function FloatingSearchBar() {
 
 		const exitDuration = reduceMotion() ? DURATION_REDUCED : DURATION_EXIT;
 		if (reduceMotion()) {
-			translateY.set(0);
-			scale.set(1);
+			jump(translateY, 0);
+			jump(scale, 1);
 			void opacity.timing(0, {
 				duration: exitDuration,
 				easing: EASE_IN,
@@ -1305,7 +1306,7 @@ function ClipList() {
 		if (snap) {
 			lastHighlightY = target.y;
 			void highlightY.stop();
-			highlightY.set(target.y);
+			jump(highlightY, target.y);
 		} else if (moved) {
 			lastHighlightY = target.y;
 			springTo(highlightY, target.y, false);
@@ -1420,7 +1421,7 @@ function CategoryTabs() {
 			hasSnapped = true;
 			lastIndicatorX = measured.x;
 			lastIndicatorW = measured.width;
-			indicatorX.set(measured.x);
+			jump(indicatorX, measured.x);
 			return;
 		}
 		if (Math.abs(measured.width - lastIndicatorW) >= 0.5) {
@@ -1697,8 +1698,8 @@ function createFooterDrawer() {
 			lastExpanded = false;
 			void drawerY.stop();
 			void drawerOpacity.stop();
-			drawerY.set(-FOOTER_DRAWER_HEIGHT);
-			drawerOpacity.set(0);
+			jump(drawerY, -FOOTER_DRAWER_HEIGHT);
+			jump(drawerOpacity, 0);
 			return;
 		}
 		if (expanded === lastExpanded) {
@@ -1708,7 +1709,7 @@ function createFooterDrawer() {
 		void drawerY.stop();
 		void drawerOpacity.stop();
 		if (reduceMotion()) {
-			drawerY.set(expanded ? 0 : -FOOTER_DRAWER_HEIGHT);
+			jump(drawerY, expanded ? 0 : -FOOTER_DRAWER_HEIGHT);
 			void drawerOpacity.timing(expanded ? 1 : 0, {
 				duration: DURATION_REDUCED,
 				easing: EASE_OUT,

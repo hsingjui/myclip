@@ -41,6 +41,7 @@ import {
 	DURATION_MICRO,
 	DURATION_PANEL,
 	easeStyle,
+	jump,
 	playEnter,
 	playPop,
 	playShake,
@@ -240,7 +241,7 @@ function FullAccessibilityStep() {
 
 	effect(() => {
 		if (isAccessibilityGranted()) {
-			dotOpacity.set(1);
+			jump(dotOpacity, 1);
 			return;
 		}
 		return startPulse(dotOpacity, 0.35, 950);
@@ -370,7 +371,7 @@ function ShortcutStep() {
 
 	effect(() => {
 		if (!isRecordingQuickMenuShortcut()) {
-			recDotOpacity.set(1);
+			jump(recDotOpacity, 1);
 			return;
 		}
 		return startPulse(recDotOpacity, 0.25, 650);

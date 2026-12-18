@@ -21,7 +21,7 @@ import {
 	formatUpdateMegabytes,
 } from "../core/updater";
 import { Reicon } from "./Icon";
-import { DURATION_MICRO, easeStyle, playEnter } from "./motion";
+import { DURATION_MICRO, easeStyle, jump, playEnter } from "./motion";
 
 interface UpdateDialogPalette {
 	backdrop: string;
@@ -105,7 +105,7 @@ export function UpdateDialog(props: { update: AppUpdater }) {
 		const pct = progress();
 		const next = pct === null ? 0 : Math.min(1, Math.max(0, pct / 100));
 		if (reduceMotion()) {
-			progressRatio.set(next);
+			jump(progressRatio, next);
 		} else {
 			void progressRatio.timing(next, { duration: 160 });
 		}
