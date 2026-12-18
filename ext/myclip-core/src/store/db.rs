@@ -1071,6 +1071,9 @@ fn row_to_clip_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipItem> {
 }
 
 fn exec_list(conn: &Connection, query: &ClipListQuery) -> Result<ClipListResult, StoreError> {
+    // Keep the count and page on the same read-only WAL snapshot.
+    let snapshot = conn.unchecked_transaction()?;
+    let conn = &snapshot;
     let (where_sql, base_params) = build_where_clause(query);
 
     let count_sql = format!("SELECT COUNT(*) FROM clips{where_sql}");
