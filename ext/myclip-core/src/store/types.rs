@@ -388,10 +388,30 @@ pub fn hash_files<S: AsRef<str>>(paths: &[S]) -> String {
 
 /// Builds a concise single-line preview string (~200 chars) for text/rich clips.
 pub fn make_text_preview(text: &str) -> String {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out = String::new();
-    for ch in collapsed.chars().take(MAX_PREVIEW_CHARS) {
+    let mut out = String::with_capacity(MAX_PREVIEW_CHARS.min(text.len()));
+    let mut char_count = 0usize;
+    let mut pending_space = false;
+
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if char_count > 0 {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            if char_count >= MAX_PREVIEW_CHARS {
+                break;
+            }
+            out.push(' ');
+            char_count += 1;
+            pending_space = false;
+        }
+        if char_count >= MAX_PREVIEW_CHARS {
+            break;
+        }
         out.push(ch);
+        char_count += 1;
     }
     out
 }
@@ -425,7 +445,7 @@ pub fn normalize_search_text(text: &str) -> String {
 /// Builds a lowercase `"<full>\n<initials>"` pinyin index for text containing Han characters.
 /// Returns an empty string when no character has a pinyin mapping.
 pub fn build_search_pinyin(text: &str) -> String {
-    if !text.chars().any(|ch| ch.to_pinyin().is_some()) {
+    if text.is_ascii() {
         return String::new();
     }
 
@@ -434,9 +454,37 @@ pub fn build_search_pinyin(text: &str) -> String {
     let mut initials = String::new();
     let mut full_capped = false;
     let mut initials_capped = false;
+    let mut found_han = false;
 
-    for ch in text.chars() {
+    for (byte_idx, ch) in text.char_indices() {
         if let Some(py) = ch.to_pinyin() {
+            if !found_han {
+                found_han = true;
+                let est = (text.len().saturating_mul(2)).min(half_cap);
+                full.reserve(est);
+                initials.reserve(text.len().min(half_cap));
+                for prefix_ch in text[..byte_idx].chars() {
+                    let lower = prefix_ch.to_ascii_lowercase();
+                    let ch_len = lower.len_utf8();
+                    if !full_capped {
+                        if full.len() + ch_len <= half_cap {
+                            full.push(lower);
+                        } else {
+                            full_capped = true;
+                        }
+                    }
+                    if !initials_capped {
+                        if initials.len() + ch_len <= half_cap {
+                            initials.push(lower);
+                        } else {
+                            initials_capped = true;
+                        }
+                    }
+                    if full_capped && initials_capped {
+                        break;
+                    }
+                }
+            }
             let plain = py.plain();
             if !full_capped {
                 if full.len() + plain.len() <= half_cap {
@@ -452,7 +500,7 @@ pub fn build_search_pinyin(text: &str) -> String {
                     initials_capped = true;
                 }
             }
-        } else {
+        } else if found_han {
             let lower = ch.to_ascii_lowercase();
             let ch_len = lower.len_utf8();
             if !full_capped {
@@ -475,11 +523,14 @@ pub fn build_search_pinyin(text: &str) -> String {
         }
     }
 
-    let mut out = String::with_capacity(full.len() + 1 + initials.len());
-    out.push_str(&full);
-    out.push('\n');
-    out.push_str(&initials);
-    out
+    if !found_han {
+        return String::new();
+    }
+
+    full.reserve(1 + initials.len());
+    full.push('\n');
+    full.push_str(&initials);
+    full
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
