@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+    tags:
+      - "**"
+  pull_request:
+    paths-ignore:
+      - "**/README*.md"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  NSH_VERSION: "0.10.0"
+
+jobs:
+  frontend:
+    name: Format, lint and script checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.12.3
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check formatting and lint
+        run: |
+          pnpm format:check
+          pnpm lint
+
+      - name: Validate release scripts
+        run: |
+          python3 -m py_compile \
+            scripts/release-version.py \
+            scripts/publish-nightly.py \
+            scripts/macos-dmg-settings.py
+
+  rust:
+    name: Rust checks (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            runner: macos-15
+          - platform: windows
+            runner: windows-2022
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path ext/myclip-core/Cargo.toml --all --check
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ext/myclip-core -> target
+          key: rust-${{ matrix.runner }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || github.event_name == 'workflow_dispatch' }}
+
+      - name: Check Rust targets
+        run: cargo check --manifest-path ext/myclip-core/Cargo.toml --all-targets
+
+      - name: Rust unit tests
+        run: cargo test --manifest-path ext/myclip-core/Cargo.toml -- --skip live_windows_
+
+  nsh:
+    name: NSH check & test (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            runner: macos-15
+          - platform: windows
+            runner: windows-2022
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Configure Cargo for native binding generation
+        shell: bash
+        run: |
+          mkdir -p "$CARGO_HOME"
+          cat .github/nsh-cargo.toml >> "$CARGO_HOME/config.toml"
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ext/myclip-core -> target
+          key: nsh-${{ matrix.runner }}-${{ env.NSH_VERSION }}-${{ hashFiles('.github/nsh-cargo.toml') }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || github.event_name == 'workflow_dispatch' }}
+
+      - name: Setup nsh
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: ${{ env.NSH_VERSION }}
+
+      - name: Type check and run headless tests
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/ext/myclip-core/target
+        run: |
+          set -euo pipefail
+          nsh check
+          if [[ "${{ matrix.platform }}" == "windows" ]]; then
+            shopt -s globstar nullglob
+            for file in App.test.tsx src/**/*.test.ts src/**/*.test.tsx; do
+              nsh test "$file"
+            done
+          else
+            nsh test
+          fi
