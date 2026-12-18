@@ -130,7 +130,6 @@ function TextPreviewBody(props: { detail: ClipPreview }) {
 			class="min-h-0 flex-1"
 			contentClass="px-[16px] pt-[14px] pb-[6px]"
 			scrollbar
-			fadingEdgeLength={{ start: 10, end: 14 }}
 		>
 			<Text
 				testID="preview-text-content"
@@ -283,7 +282,6 @@ function FilesPreviewBody(props: {
 			class="min-h-0 flex-1"
 			contentClass="gap-[4px] px-[8px] pt-[8px] pb-[4px]"
 			scrollbar
-			fadingEdgeLength={{ start: 8, end: 12 }}
 		>
 			<If
 				when={props.detail.files.length > 0}
