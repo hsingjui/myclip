@@ -14,7 +14,7 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSRunningApplication, NSWorkspace,
 };
-use objc2_core_graphics::{CGDisplayBounds, CGError, CGEvent, CGGetActiveDisplayList};
+use objc2_core_graphics::{CGDisplayBounds, CGError, CGEvent, CGGetActiveDisplayList, CGImage};
 use objc2_foundation::{NSBundle, NSDictionary, NSString};
 
 use super::{
@@ -69,11 +69,31 @@ unsafe extern "C" {
         c_str: *const c_char,
         encoding: u32,
     ) -> *const c_void;
+    fn CFDataCreateMutable(alloc: *const c_void, capacity: isize) -> *mut c_void;
+    fn CFDataGetBytePtr(the_data: *const c_void) -> *const u8;
+    fn CFDataGetLength(the_data: *const c_void) -> isize;
+}
+
+#[link(name = "ImageIO", kind = "framework")]
+unsafe extern "C" {
+    fn CGImageDestinationCreateWithData(
+        data: *mut c_void,
+        uti: *const c_void,
+        count: usize,
+        options: *const c_void,
+    ) -> *const c_void;
+    fn CGImageDestinationAddImage(
+        idst: *const c_void,
+        image: *const c_void,
+        properties: *const c_void,
+    );
+    fn CGImageDestinationFinalize(idst: *const c_void) -> u8;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXUIElementCreateApplication(pid: i32) -> *const c_void;
+    fn AXUIElementSetMessagingTimeout(element: *const c_void, timeout_in_seconds: f32) -> i32;
     fn AXUIElementCopyAttributeValue(
         element: *const c_void,
         attribute: *const c_void,
@@ -238,7 +258,70 @@ fn bundle_string_key(bundle: &NSBundle, key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn write_cgimage_png(cg_image: *const c_void, dest_path: &Path) -> bool {
+    let out_data_ptr = unsafe { CFDataCreateMutable(ptr::null(), 0) };
+    let Some(out_data) = CfGuard::new(out_data_ptr.cast_const()) else {
+        return false;
+    };
+    let Some(uti_png) = cf_string(c"public.png") else {
+        return false;
+    };
+    let Some(dest) = CfGuard::new(unsafe {
+        CGImageDestinationCreateWithData(out_data_ptr, uti_png.as_ptr(), 1, ptr::null())
+    }) else {
+        return false;
+    };
+    unsafe {
+        CGImageDestinationAddImage(dest.as_ptr(), cg_image, ptr::null());
+        if CGImageDestinationFinalize(dest.as_ptr()) == 0 {
+            return false;
+        }
+    }
+    let len = unsafe { CFDataGetLength(out_data.as_ptr()) };
+    if len <= 0 {
+        return false;
+    }
+    let ptr = unsafe { CFDataGetBytePtr(out_data.as_ptr()) };
+    if ptr.is_null() {
+        return false;
+    }
+    let png_slice = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
+    if let Some(parent) = dest_path.parent()
+        && fs::create_dir_all(parent).is_err()
+    {
+        return false;
+    }
+    let tmp_path = dest_path.with_extension(format!("png.tmp.{}", std::process::id()));
+    if fs::write(&tmp_path, png_slice).is_err() {
+        return false;
+    }
+    if fs::rename(&tmp_path, dest_path).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return false;
+    }
+    true
+}
+
 fn write_app_icon_png(icon: &NSImage, dest_path: &Path) -> bool {
+    // Fast path: request a 48x48 CGImage directly from AppKit, avoiding multi-page 1024px ICNS TIFF expansion.
+    let mut rect = objc2_foundation::NSRect::new(
+        objc2_foundation::NSPoint::new(0.0, 0.0),
+        objc2_foundation::NSSize::new(48.0, 48.0),
+    );
+    // SAFETY: `CGImageForProposedRect:context:hints:` returns an autoreleased/unowned CGImageRef
+    // valid within the surrounding `autoreleasepool`.
+    let cg_image: *const CGImage = unsafe {
+        objc2::msg_send![
+            icon,
+            CGImageForProposedRect: &mut rect as *mut objc2_foundation::NSRect,
+            context: ptr::null::<AnyObject>(),
+            hints: ptr::null::<AnyObject>()
+        ]
+    };
+    if !cg_image.is_null() && write_cgimage_png(cg_image.cast(), dest_path) {
+        return true;
+    }
+
     let Some(tiff) = icon.TIFFRepresentation() else {
         return false;
     };
