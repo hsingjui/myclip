@@ -1,0 +1,460 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  schedule:
+    - cron: "42 0 * * *"
+      timezone: Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      publish_nightly:
+        description: Publish Nightly from main (leave off to only build artifacts)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_type == 'tag' && github.ref || github.run_id }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  NSH_VERSION: "0.10.0"
+
+jobs:
+  preflight:
+    name: Validate release metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release_tag: ${{ steps.version.outputs.release_tag }}
+      nightly_version: ${{ steps.version.outputs.nightly_version }}
+      nsh_manifest: ${{ steps.version.outputs.nsh_manifest }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Check version metadata and prepare desktop update configuration
+        id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_nightly) }}
+          NSH_UPDATE_PUBLIC_KEY: ${{ vars.NSH_UPDATE_PUBLIC_KEY }}
+        run: python3 scripts/release-version.py prepare
+
+      - name: Pin Nightly version for reruns
+        if: steps.version.outputs.save_nightly_version == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: myclip-nightly-version
+          path: ${{ runner.temp }}/myclip-nightly-version/version.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  build:
+    name: Package ${{ matrix.platform }}-${{ matrix.arch }}
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            runner: windows-2022
+            arch: x64
+          - platform: macos
+            runner: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      ASSET: MyClip-v${{ needs.preflight.outputs.version }}-${{ matrix.platform }}-${{ matrix.arch }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
+      CARGO_PROFILE_RELEASE_LTO: thin
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Stamp Nightly version
+        if: needs.preflight.outputs.nightly_version != ''
+        shell: bash
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/release-version.py stamp "$VERSION"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Configure Cargo for native binding generation
+        shell: bash
+        run: |
+          mkdir -p "$CARGO_HOME" .nsh/rust
+          cat .github/nsh-cargo.toml >> "$CARGO_HOME/config.toml"
+
+      - name: Cache Cargo dependencies for the generated nsh workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .nsh/rust -> ../../target
+            ext/myclip-core -> target
+          key: nsh-${{ matrix.runner }}-${{ env.NSH_VERSION }}-${{ hashFiles('.github/nsh-cargo.toml') }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+
+      - name: Setup nsh
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: ${{ env.NSH_VERSION }}
+
+      - name: Import macOS signing certificate
+        id: macos-signing
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MACOS_CERT_P12:-}" || -z "${MACOS_SIGN_IDENTITY:-}" ]]; then
+            echo "sign_mode=adhoc" >> "$GITHUB_OUTPUT"
+            echo "No MACOS_CERT_P12 / MACOS_SIGN_IDENTITY configured; falling back to ad hoc signing."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/myclip-signing.keychain-db"
+          keychain_pass=$(openssl rand -hex 24)
+          cert_path="$RUNNER_TEMP/myclip-cert.p12"
+          cert_pem="$RUNNER_TEMP/myclip-cert.pem"
+          trap 'rm -f "$cert_path" "$cert_pem"' EXIT
+          printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$cert_path"
+          security create-keychain -p "$keychain_pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_pass" "$keychain"
+          security import "$cert_path" -P "${MACOS_CERT_PASSWORD:-}" -A -t cert -f pkcs12 -k "$keychain" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pass" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          if [[ "$MACOS_SIGN_IDENTITY" == "Developer ID Application:"* ]]; then
+            sign_mode="developer-id"
+          else
+            # Self-signed certs must be trusted for codeSign on the runner so codesign resolves the identity.
+            openssl pkcs12 -in "$cert_path" -clcerts -nokeys \
+              -passin "pass:${MACOS_CERT_PASSWORD:-}" -out "$cert_pem" -legacy 2>/dev/null \
+              || openssl pkcs12 -in "$cert_path" -clcerts -nokeys \
+              -passin "pass:${MACOS_CERT_PASSWORD:-}" -out "$cert_pem"
+            sudo security add-trusted-cert -d -r trustRoot -p codeSign \
+              -k /Library/Keychains/System.keychain "$cert_pem"
+            sign_mode="self-signed"
+          fi
+          security find-identity -v -p codesigning "$keychain"
+          echo "sign_mode=$sign_mode" >> "$GITHUB_OUTPUT"
+          echo "keychain=$keychain" >> "$GITHUB_OUTPUT"
+
+      - name: Package desktop
+        shell: bash
+        env:
+          TARGET: ${{ matrix.platform }}
+          NSH_MANIFEST: ${{ needs.preflight.outputs.nsh_manifest }}
+          MACOS_SIGN_MODE: ${{ steps.macos-signing.outputs.sign_mode }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$NSH_MANIFEST" > nsh.json
+          sign_args=()
+          if [[ "$TARGET" == "macos" ]]; then
+            if [[ "$MACOS_SIGN_MODE" == "developer-id" ]]; then
+              sign_args=(--sign "$MACOS_SIGN_IDENTITY")
+            else
+              sign_args=(--sign -)
+            fi
+          fi
+          nsh package --target "$TARGET" --app-version "$VERSION" --out .nsh/release "${sign_args[@]}"
+          mkdir -p release-assets
+
+      - name: Sign, archive portable app, and compile Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_P12: ${{ secrets.WINDOWS_CERT_P12 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $PWD '.nsh/release'
+          $release = Join-Path $PWD 'release-assets'
+          $appDir = Join-Path $out 'MyClip'
+          $appExe = Join-Path $appDir 'MyClip.exe'
+          if (!(Test-Path $appExe)) {
+            throw "Expected packaged executable at $appExe"
+          }
+
+          $certFile = $null
+          $signtool = $null
+          try {
+            if ($env:WINDOWS_CERT_P12) {
+              $certFile = Join-Path $env:RUNNER_TEMP 'myclip-win-cert.pfx'
+              [IO.File]::WriteAllBytes($certFile, [Convert]::FromBase64String($env:WINDOWS_CERT_P12))
+              $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+              if (!$signtool) {
+                throw 'Unable to locate signtool.exe in Windows Kits'
+              }
+              & $signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $certFile /p $env:WINDOWS_CERT_PASSWORD $appExe
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              & $signtool verify /pa $appExe
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+
+            $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+            if (!(Test-Path $iscc)) {
+              choco install innosetup --no-progress -y
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+
+            # The portable ZIP is also the update archive for the installed app.
+            [IO.Compression.ZipFile]::CreateFromDirectory(
+              $appDir,
+              (Join-Path $release "MyClip-Portable-$env:VERSION-windows-x86_64.zip"),
+              [IO.Compression.CompressionLevel]::Optimal,
+              $true
+            )
+
+            # nsh replaces the executable's directory. Keep Inno's uninstall files in its parent.
+            $installer = Join-Path $out 'MyClip.iss'
+            $script = (Get-Content -Raw -LiteralPath $installer).Replace('{app}', '{app}\myclip-app')
+            $script += "`r`n" + @'
+          [UninstallDelete]
+          Type: filesandordirs; Name: "{app}\myclip-app"
+          '@
+            Set-Content -LiteralPath $installer -Value $script -Encoding utf8BOM
+            & $iscc /Q "/O$release" "/F$env:ASSET-setup" $installer
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $setupExe = Join-Path $release "$env:ASSET-setup.exe"
+            if ($certFile -and $signtool) {
+              & $signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $certFile /p $env:WINDOWS_CERT_PASSWORD $setupExe
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              & $signtool verify /pa $setupExe
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } finally {
+            if ($certFile -and (Test-Path $certFile)) {
+              Remove-Item -LiteralPath $certFile -Force
+            }
+          }
+
+      - name: Verify, notarize (optional), and archive macOS app
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOS_SIGN_MODE: ${{ steps.macos-signing.outputs.sign_mode }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          out=.nsh/release
+          app="$out/MyClip.app"
+          test -d "$app"
+
+          if [[ "$MACOS_SIGN_MODE" == "self-signed" ]]; then
+            codesign --force --deep --sign "$MACOS_SIGN_IDENTITY" --timestamp=none \
+              --preserve-metadata=entitlements "$app"
+          fi
+
+          codesign --verify --deep --strict "$app"
+          codesign -d --verbose=2 "$app" 2>&1 | grep -Fx 'Identifier=app.hsingjui.myclip'
+          if [[ "$MACOS_SIGN_MODE" == "self-signed" ]]; then
+            codesign -d -r- "$app" 2>&1 | grep -F 'certificate leaf'
+          fi
+
+          notarized=false
+          notary_key=""
+          cleanup_notary() {
+            if [[ -n "$notary_key" ]]; then
+              rm -f "$notary_key"
+            fi
+          }
+          trap cleanup_notary EXIT
+
+          if [[ "$MACOS_SIGN_MODE" == "developer-id" \
+            && -n "${APPLE_NOTARY_KEY_P8:-}" \
+            && -n "${APPLE_NOTARY_KEY_ID:-}" \
+            && -n "${APPLE_NOTARY_ISSUER_ID:-}" ]]; then
+            notary_key="$RUNNER_TEMP/apple-notary-key.p8"
+            printf '%s' "$APPLE_NOTARY_KEY_P8" | base64 --decode > "$notary_key"
+            notarize_zip="$RUNNER_TEMP/MyClip-notarize.zip"
+            ditto -c -k --keepParent "$app" "$notarize_zip"
+            xcrun notarytool submit "$notarize_zip" \
+              --key "$notary_key" \
+              --key-id "$APPLE_NOTARY_KEY_ID" \
+              --issuer "$APPLE_NOTARY_ISSUER_ID" \
+              --wait
+            rm -f "$notarize_zip"
+            xcrun stapler staple "$app"
+            spctl --assess --type execute --verbose "$app"
+            notarized=true
+          fi
+
+          # The updater needs the final signed (and stapled, when notarized) .app.
+          COPYFILE_DISABLE=1 tar -czf "release-assets/MyClip-$VERSION-macos-aarch64.tar.gz" -C "$out" MyClip.app
+
+          python3 -m venv .nsh/dmgbuild
+          .nsh/dmgbuild/bin/python -m pip install 'dmgbuild==2.0.0'
+          dmg_path="release-assets/$ASSET.dmg"
+          .nsh/dmgbuild/bin/dmgbuild -s scripts/macos-dmg-settings.py -D app="$app" \
+            MyClip "$dmg_path"
+
+          if [[ "$MACOS_SIGN_MODE" == "developer-id" ]]; then
+            codesign --force --sign "$MACOS_SIGN_IDENTITY" --timestamp "$dmg_path"
+            codesign --verify --verbose=2 "$dmg_path"
+          elif [[ "$MACOS_SIGN_MODE" == "self-signed" ]]; then
+            codesign --force --sign "$MACOS_SIGN_IDENTITY" --timestamp=none "$dmg_path"
+            codesign --verify --verbose=2 "$dmg_path"
+          fi
+          if [[ "$notarized" == "true" ]]; then
+            xcrun notarytool submit "$dmg_path" \
+              --key "$notary_key" \
+              --key-id "$APPLE_NOTARY_KEY_ID" \
+              --issuer "$APPLE_NOTARY_ISSUER_ID" \
+              --wait
+            xcrun stapler staple "$dmg_path"
+          fi
+
+      - name: Clean up temporary macOS keychain
+        if: always() && runner.os == 'macOS' && steps.macos-signing.outputs.keychain != ''
+        shell: bash
+        run: |
+          security delete-keychain "${{ steps.macos-signing.outputs.keychain }}" || true
+
+      - name: Upload desktop packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ASSET }}
+          path: release-assets/*
+          if-no-files-found: error
+          overwrite: ${{ needs.preflight.outputs.nightly_version != '' }}
+          retention-days: 14
+
+  publish:
+    name: Publish Nightly or create release draft
+    if: needs.preflight.outputs.release_tag != ''
+    needs: [preflight, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: ${{ needs.preflight.outputs.release_tag == 'nightly' && 'release-nightly-publish' || format('release-publish-{0}', github.run_id) }}
+      queue: max
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Download desktop packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: MyClip-v${{ env.VERSION }}-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in \
+            "MyClip-v$VERSION-windows-x64-setup.exe" \
+            "MyClip-Portable-$VERSION-windows-x86_64.zip" \
+            "MyClip-v$VERSION-macos-arm64.dmg" \
+            "MyClip-$VERSION-macos-aarch64.tar.gz"; do
+            if [[ ! -s "release-assets/$file" ]]; then
+              echo "Missing release asset: $file" >&2
+              exit 1
+            fi
+          done
+
+      - name: Setup nsh manifest signer
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: ${{ env.NSH_VERSION }}
+
+      - name: Generate and sign nsh update manifest
+        shell: bash
+        env:
+          NSH_MANIFEST: ${{ needs.preflight.outputs.nsh_manifest }}
+          NSH_UPDATE_PRIVATE_KEY: ${{ secrets.NSH_UPDATE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          : "${NSH_UPDATE_PRIVATE_KEY:?Missing GitHub Actions secret: NSH_UPDATE_PRIVATE_KEY}"
+          printf '%s\n' "$NSH_MANIFEST" > nsh.json
+          key=$(mktemp "$RUNNER_TEMP/nsh-update-key.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$NSH_UPDATE_PRIVATE_KEY" > "$key"
+          unset NSH_UPDATE_PRIVATE_KEY
+          archives=(
+            "release-assets/MyClip-Portable-$VERSION-windows-x86_64.zip"
+            "release-assets/MyClip-$VERSION-macos-aarch64.tar.gz"
+          )
+          for archive in "${archives[@]}"; do test -s "$archive"; done
+          nsh update-manifest --entry . --key "$key" --out release-assets \
+            --base-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG" \
+            "${archives[@]}"
+          test -s release-assets/latest.json
+          test -s release-assets/latest.json.sig
+
+      - name: Publish Nightly
+        if: env.RELEASE_TAG == 'nightly'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish-nightly.py
+
+      - name: Create draft
+        if: env.RELEASE_TAG != 'nightly'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          windows_installer="MyClip-$GITHUB_REF_NAME-windows-x64-setup.exe"
+          windows_portable="MyClip-Portable-$VERSION-windows-x86_64.zip"
+          macos_dmg="MyClip-$GITHUB_REF_NAME-macos-arm64.dmg"
+
+          flags=(--draft --verify-tag --title "MyClip $GITHUB_REF_NAME")
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" \
+            "${flags[@]}" --notes-file - <<EOF
+          ### 下载安装
+
+          | 平台 | 文件 | 说明 |
+          | --- | --- | --- |
+          | Windows x64 | [$windows_installer]($base_url/$windows_installer) | 安装版（支持应用内自动更新） |
+          | Windows x64 | [$windows_portable]($base_url/$windows_portable) | 便携版，解压到独立目录后运行 |
+          | macOS (Apple Silicon) | [$macos_dmg]($base_url/$macos_dmg) | 打开 DMG，将 MyClip 拖入「应用程序」 |
+
+          #### macOS 安装提示
+
+          若当前版本未使用 Apple Developer ID 证书签名并公证，macOS 首次打开时可能弹出安全拦截。请确认安装包来自本仓库的 GitHub Release 后，在终端执行：
+
+          \`\`\`bash
+          xattr -rd com.apple.quarantine /Applications/MyClip.app
+          \`\`\`
+          EOF
