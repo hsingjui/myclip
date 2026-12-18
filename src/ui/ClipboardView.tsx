@@ -18,6 +18,7 @@ import {
 	View,
 } from "nsh";
 import { Input } from "nsh/base";
+import { t } from "nsh/i18n";
 import type {
 	BoxShadowLayer,
 	InputRef,
@@ -297,8 +298,8 @@ export function quickMenuSurface(): QuickMenuSurface {
 
 	if (platform.os === "macos") {
 		// NSVisualEffectView / NSGlassEffectView already tint natively; layer extra tint progressively above 20%.
-		const t = (opacity - 20) / 75;
-		const tintAlpha = Math.round(t * t * 55) / 100;
+		const ratio = (opacity - 20) / 75;
+		const tintAlpha = Math.round(ratio * ratio * 55) / 100;
 		const tintColor = tintAlpha > 0 ? `rgba(${rgb}, ${tintAlpha})` : undefined;
 
 		if (quickMenuBackdropMaterial === "glass") {
@@ -467,6 +468,20 @@ export function parseClipMeta(item: ClipItem): ClipMetaInfo {
 	}
 }
 
+export function formatClipPreview(
+	item: ClipItem,
+	meta: ClipMetaInfo = parseClipMeta(item),
+): string {
+	if (item.kind === "files" && meta.fileCount !== null && meta.fileCount > 1) {
+		const suffix = ` 等 ${meta.fileCount} 项`;
+		if (item.preview.endsWith(suffix)) {
+			const name = item.preview.slice(0, -suffix.length);
+			return t("clipboard.filesSummary", { name, count: meta.fileCount });
+		}
+	}
+	return item.preview;
+}
+
 function rowBadgeText(item: ClipItem, meta: ClipMetaInfo): string | null {
 	if (item.kind === "image") {
 		if (meta.dimensions) {
@@ -477,7 +492,7 @@ function rowBadgeText(item: ClipItem, meta: ClipMetaInfo): string | null {
 	if (item.kind === "files") {
 		const parts: string[] = [];
 		if (meta.fileCount !== null && meta.fileCount > 1) {
-			parts.push(`${meta.fileCount} 项`);
+			parts.push(t("clipboard.fileCount", { count: meta.fileCount }));
 		}
 		if (meta.totalSize !== null) {
 			parts.push(formatByteSize(meta.totalSize));
@@ -518,7 +533,7 @@ function ClipRowMenu() {
 						<View
 							testID="clip-row-menu"
 							role="menu"
-							accessibilityLabel="剪贴板项操作"
+							accessibilityLabel={t("clipboard.menu.a11y")}
 							class="absolute rounded-[12px] border border-border bg-popover"
 							style={{
 								left: fitMenuAxis(
@@ -683,7 +698,7 @@ function WindowsSearchField() {
 							class="min-w-0 flex-1 text-[13px] leading-[18px] text-muted-foreground"
 							style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
 						>
-							搜索
+							{t("clipboard.search")}
 						</Text>
 					</>
 				}
@@ -885,7 +900,9 @@ function FloatingSearchBar() {
 								}}
 								style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
 							>
-								{exitPreviewText().length > 0 ? exitPreviewText() : "搜索"}
+								{exitPreviewText().length > 0
+									? exitPreviewText()
+									: t("clipboard.search")}
 							</Text>
 						}
 					>
@@ -899,7 +916,7 @@ function FloatingSearchBar() {
 										focusRequested = false;
 									}}
 									value={searchQuery()}
-									placeholder="搜索"
+									placeholder={t("clipboard.search")}
 									autoFocus
 									submitBehavior="submit"
 									onLayout={() => {
@@ -978,7 +995,9 @@ function ClipRow(props: {
 	const thumbUrl = () => meta().thumbUrl;
 	const filesMissing = () => isClipFilesMissing(props.item);
 	const badge = () =>
-		filesMissing() ? "已失效" : rowBadgeText(props.item, meta());
+		filesMissing()
+			? t("clipboard.filesMissing")
+			: rowBadgeText(props.item, meta());
 	const isImageWithThumb = () =>
 		props.item.kind === "image" && thumbUrl() !== null;
 	// Per-row bounds signal avoids rebuilding all 10 rows' interpolations on every sibling onLayout.
@@ -1004,8 +1023,8 @@ function ClipRow(props: {
 			testID={`clip-row-${props.index}`}
 			accessibilityLabel={
 				settingsValues().listShowItemIndex
-					? `${displayDigit()} ${props.item.preview}`
-					: props.item.preview
+					? `${displayDigit()} ${formatClipPreview(props.item, meta())}`
+					: formatClipPreview(props.item, meta())
 			}
 			accessibilityState={{ selected: isSelected(), disabled: filesMissing() }}
 			onPress={() => {
@@ -1128,7 +1147,7 @@ function ClipRow(props: {
 						textOverflow: "ellipsis",
 					}}
 				>
-					{props.item.preview}
+					{formatClipPreview(props.item, meta())}
 				</Text>
 			</If>
 
@@ -1207,7 +1226,7 @@ function EmptyClipState() {
 				testID="picker-empty"
 				class="text-[13px] leading-[18px] text-muted-foreground"
 			>
-				暂无记录
+				{t("clipboard.empty")}
 			</Text>
 		</View>
 	);
@@ -1457,7 +1476,7 @@ function CategoryTabs() {
 							accessible
 							role="tab"
 							testID={`category-${category().id}`}
-							accessibilityLabel={category().label}
+							accessibilityLabel={t(category().labelKey)}
 							accessibilityState={{ selected: active() }}
 							onLayout={(e) => {
 								const prev = tabBounds.get(category().id);
@@ -1502,7 +1521,7 @@ function CategoryTabs() {
 										: currentPalette().unselectedTab,
 								}}
 							>
-								{category().label}
+								{t(category().labelKey)}
 							</Text>
 						</View>
 					);
@@ -1536,7 +1555,10 @@ function AccessibilityNoticePill() {
 			accessible
 			role="button"
 			testID="picker-accessibility-notice"
-			accessibilityLabel={pasteFallbackNotice() ?? "未授权辅助功能，点击授权"}
+			accessibilityLabel={
+				pasteFallbackNotice() ??
+				t("clipboard.accessibilityDeniedA11y")
+			}
 			onPress={() => {
 				if (platform.os === "macos" && isAccessibilityDenied()) {
 					openOnboarding("settings", false);
@@ -1561,9 +1583,9 @@ function AccessibilityNoticePill() {
 			>
 				{pasteFallbackNotice()
 					? platform.os === "macos"
-						? "已复制，按 ⌘V"
-						: "已复制，按 Ctrl+V"
-					: "未授权辅助功能"}
+						? t("clipboard.copiedPressCmdV")
+						: t("clipboard.copiedPressCtrlV")
+					: t("clipboard.accessibilityDenied")}
 			</Text>
 		</View>
 	);
@@ -1631,7 +1653,7 @@ function PickerPager() {
 				<If when={canPrevPage()}>
 					<PageButton
 						direction="prev"
-						label="上一页"
+						label={t("clipboard.prevPage")}
 						testID="footer-prev-page"
 						onPress={() => prevPage()}
 					/>
@@ -1639,7 +1661,7 @@ function PickerPager() {
 				<If when={canNextPage()}>
 					<PageButton
 						direction="next"
-						label="下一页"
+						label={t("clipboard.nextPage")}
 						testID="footer-next-page"
 						onPress={() => nextPage()}
 					/>
@@ -1882,7 +1904,7 @@ function PickerBottomSection(props: {
 					<View testID="footer-actions" class="flex-row items-center gap-1.5">
 						<IconButton
 							icon="search"
-							label="搜索"
+							label={t("clipboard.search")}
 							testID="footer-search"
 							active={searchActive()}
 							onPress={() => {
@@ -1895,7 +1917,7 @@ function PickerBottomSection(props: {
 						/>
 						<IconButton
 							icon="plain-text"
-							label="纯文本粘贴"
+							label={t("clipboard.pastePlainAction")}
 							testID="footer-plain-text"
 							onPress={() => {
 								const item = selectedClip();
@@ -1906,7 +1928,7 @@ function PickerBottomSection(props: {
 						/>
 						<IconButton
 							icon="settings"
-							label="设置"
+							label={t("clipboard.settingsAction")}
 							testID="footer-settings"
 							onPress={openSettingsWindow}
 						/>

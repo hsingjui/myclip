@@ -1,8 +1,10 @@
-import { Clipboard, computed, platform, setColorScheme, signal } from "nsh";
 import type { KeyEvent } from "nsh";
+import { Clipboard, computed, platform, setColorScheme, signal } from "nsh";
 import { Application } from "nsh/desktop";
 import type { StoreUsage } from "../types";
+import { setLocale, t } from "nsh/i18n";
 import { recordWindowsShortcut } from "./hotkey";
+import { createLogger } from "./logger";
 import { openAccessibilitySettings, setPasteOptions } from "./paste";
 import {
 	openSystemAccessibilityAndCompact,
@@ -12,13 +14,14 @@ import {
 	applyQuickMenuShortcut,
 	resumeQuickMenuShortcut,
 	setQuickMenuShortcutHandler,
-	shortcutConflict,
+	setShortcutConflict,
 	suspendQuickMenuShortcut,
 } from "./quickMenuShortcut";
 import type { ClearHistoryRange } from "./settingsStorage";
 import {
 	clipboardTextMatchesDeletedClip,
 	computeClearSince,
+	DEFAULT_STORE_LIMITS,
 	formatShortcutLabel,
 	formatUsageSummary,
 	keyEventToShortcut,
@@ -36,12 +39,14 @@ import {
 	setStoreLimits,
 } from "./store";
 
+const log = createLogger("settings");
+
 export type SettingsPageId =
 	| "general"
 	| "permissions"
 	| "quick-menu"
 	| "paste"
-	| "storage";
+	| "storage"
 
 export type SettingsIconName =
 	| "settings"
@@ -64,17 +69,28 @@ export interface SettingsNavItem {
 	icon: SettingsIconName;
 }
 
-export const SETTINGS_NAV_GROUPS: readonly (readonly SettingsNavItem[])[] = [
-	[
-		{ id: "general", label: "常规", icon: "settings" },
-		{ id: "permissions", label: "权限", icon: "shield" },
-	],
-	[
-		{ id: "quick-menu", label: "快捷菜单", icon: "quick-menu" },
-		{ id: "paste", label: "粘贴", icon: "format" },
-		{ id: "storage", label: "存储", icon: "storage" },
-	],
-];
+export function getSettingsNavItems(): readonly SettingsNavItem[] {
+	return [
+		{ id: "general", label: t("settings.nav.general"), icon: "settings" },
+		{
+			id: "quick-menu",
+			label: t("settings.nav.quickMenu"),
+			icon: "quick-menu",
+		},
+		{ id: "paste", label: t("settings.nav.paste"), icon: "format" },
+		{ id: "storage", label: t("settings.nav.storage"), icon: "storage" },
+		{
+			id: "permissions",
+			label: t("settings.nav.permissions"),
+			icon: "shield",
+		},
+	];
+}
+
+export function visibleSettingsNavItems(): readonly SettingsNavItem[] {
+	const items = getSettingsNavItems();
+	return isMacOS() ? items : items.filter((item) => item.id !== "permissions");
+}
 
 export interface SettingsValues {
 	// 快捷菜单
@@ -93,6 +109,7 @@ export interface SettingsValues {
 	launchAtLogin: boolean;
 	showMenuBarIcon: boolean;
 	appearance: string;
+	language: string;
 	shortcutQuickMenu: string;
 
 	// 粘贴
@@ -130,6 +147,7 @@ export const DEFAULT_SETTINGS: SettingsValues = {
 	launchAtLogin: false,
 	showMenuBarIcon: true,
 	appearance: "system",
+	language: "system",
 	shortcutQuickMenu: "mod+shift+v",
 
 	// 粘贴
@@ -139,10 +157,10 @@ export const DEFAULT_SETTINGS: SettingsValues = {
 
 	// 存储与记录（默认值对齐 docs/technical-design.md §2.5 / §5）
 	listAutoDeduplicate: true,
-	storageRetentionDays: "30",
-	storageMaxItems: "1000",
-	storageMaxBytes: String(GB),
-	storageMaxImageBytes: String(20 * MB),
+	storageRetentionDays: String(DEFAULT_STORE_LIMITS.maxAgeDays),
+	storageMaxItems: String(DEFAULT_STORE_LIMITS.maxCount),
+	storageMaxBytes: String(DEFAULT_STORE_LIMITS.maxBytes),
+	storageMaxImageBytes: String(DEFAULT_STORE_LIMITS.maxImageBytes),
 	storageSaveImages: true,
 	storageSaveFiles: true,
 };
@@ -156,23 +174,30 @@ export type SettingKey = keyof SettingsValues;
 
 export type ShortcutSettingKey = "shortcutQuickMenu";
 
-export const QUICK_MENU_MATERIAL_OPTIONS_WINDOWS: readonly SelectOption[] = [
-	{ value: "solid", title: "纯色" },
-	{ value: "blur", title: "毛玻璃" },
-];
+export function getQuickMenuMaterialOptions(
+	mac: boolean,
+): readonly SelectOption[] {
+	if (mac) {
+		return [
+			{ value: "solid", title: t("settings.option.material.solid") },
+			{ value: "popover", title: t("settings.option.material.popover") },
+			{ value: "hudWindow", title: t("settings.option.material.hudWindow") },
+			{ value: "glass", title: t("settings.option.material.glass") },
+		];
+	}
+	return [
+		{ value: "solid", title: t("settings.option.material.solid") },
+		{ value: "blur", title: t("settings.option.material.blur") },
+	];
+}
 
-export const QUICK_MENU_MATERIAL_OPTIONS_MACOS: readonly SelectOption[] = [
-	{ value: "solid", title: "纯色" },
-	{ value: "popover", title: "毛玻璃" },
-	{ value: "hudWindow", title: "悬浮毛玻璃" },
-	{ value: "glass", title: "液态玻璃" },
-];
-
-export const CLEAR_HISTORY_RANGE_OPTIONS: readonly SelectOption[] = [
-	{ value: "1h", title: "最近 1 小时" },
-	{ value: "today", title: "今天" },
-	{ value: "all", title: "全部" },
-];
+export function getClearHistoryRangeOptions(): readonly SelectOption[] {
+	return [
+		{ value: "1h", title: t("settings.option.clearRange.oneHour") },
+		{ value: "today", title: t("settings.option.clearRange.today") },
+		{ value: "all", title: t("settings.option.clearRange.all") },
+	];
+}
 
 export type SettingRowDef =
 	| {
@@ -243,304 +268,391 @@ export type SettingRowDef =
 	  };
 
 export interface SettingsSectionDef {
+	id: string;
 	title: string;
 	groups: readonly (readonly SettingRowDef[])[];
 }
 
-export const SETTINGS_PAGES: Record<
-	SettingsPageId,
-	readonly SettingsSectionDef[]
-> = {
-	general: [
-		{
-			title: "系统",
-			groups: [
-				[
-					{ kind: "switch", key: "launchAtLogin", label: "开机自动启动" },
-					{ kind: "switch", key: "showMenuBarIcon", label: "显示状态栏图标" },
-				],
-			],
-		},
-		{
-			title: "快捷键",
-			groups: [
-				[
-					{
-						kind: "shortcut",
-						key: "shortcutQuickMenu",
-						label: "唤起快捷菜单",
-					},
-				],
-			],
-		},
-		{
-			title: "外观",
-			groups: [
-				[
-					{
-						kind: "select",
-						key: "appearance",
-						label: "外观模式",
-						options: [
-							{ value: "system", title: "跟随系统" },
-							{ value: "light", title: "浅色" },
-							{ value: "dark", title: "深色" },
+export function getSettingsPageSections(
+	pageId: SettingsPageId,
+): readonly SettingsSectionDef[] {
+	switch (pageId) {
+		case "general":
+			return [
+				{
+					id: "basic",
+					title: t("settings.section.basic"),
+					groups: [
+						[
+							{
+								kind: "switch",
+								key: "launchAtLogin",
+								label: t("settings.row.launchAtLogin"),
+							},
+							{
+								kind: "switch",
+								key: "showMenuBarIcon",
+								label:
+									platform.os === "macos"
+										? t("settings.row.showMenuBarIcon")
+										: t("settings.row.showTrayIcon"),
+							},
+							{
+								kind: "shortcut",
+								key: "shortcutQuickMenu",
+								label: t("settings.row.shortcutQuickMenu"),
+							},
+							{
+								kind: "select",
+								key: "appearance",
+								label: t("settings.row.appearance"),
+								options: [
+									{
+										value: "system",
+										title: t("settings.option.appearance.system"),
+									},
+									{
+										value: "light",
+										title: t("settings.option.appearance.light"),
+									},
+									{
+										value: "dark",
+										title: t("settings.option.appearance.dark"),
+									},
+								],
+							},
+							{
+								kind: "select",
+								key: "language",
+								label: t("settings.row.language"),
+								options: [
+									{
+										value: "system",
+										title: t("settings.option.language.system"),
+									},
+									{
+										value: "zh",
+										title: t("settings.option.language.zh"),
+									},
+									{
+										value: "en",
+										title: t("settings.option.language.en"),
+									},
+								],
+							},
 						],
-					},
-				],
-			],
-		},
-	],
-	permissions: [
-		{
-			title: "辅助功能",
-			groups: [
-				[
-					{
-						kind: "accessibility-status",
-						label: "授权状态",
-					},
-					{
-						kind: "accessibility-drag",
-						label: "拖动图标授权",
-					},
-				],
-				[
-					{
-						kind: "action",
-						id: "open-accessibility-settings",
-						label: "系统辅助功能列表",
-						buttonLabel: "打开系统设置",
-						emphasis: "primary",
-					},
-					{
-						kind: "action",
-						id: "open-accessibility-guide",
-						label: "浮动拖动引导",
-						buttonLabel: "打开引导小窗",
-						emphasis: "neutral",
-					},
-				],
-			],
-		},
-	],
-	"quick-menu": [
-		{
-			title: "弹出位置",
-			groups: [
-				[
-					{
-						kind: "select",
-						key: "quickMenuPopupPosition",
-						label: "弹出位置",
-						options: [
-							{ value: "caret", title: "文字光标" },
-							{ value: "mouse", title: "鼠标光标" },
-							{ value: "center", title: "屏幕中央" },
+					],
+				},
+			];
+		case "permissions":
+			return [
+				{
+					id: "accessibility",
+					title: t("settings.section.accessibility"),
+					groups: [
+						[
+							{
+								kind: "accessibility-status",
+								label: t("settings.row.accessibilityStatus"),
+							},
+							{
+								kind: "accessibility-drag",
+								label: t("settings.row.accessibilityDrag"),
+							},
 						],
-					},
-					{
-						kind: "select",
-						key: "quickMenuFallbackPosition",
-						label: "备用位置",
-						options: [
-							{ value: "mouse", title: "鼠标光标" },
-							{ value: "center", title: "屏幕中央" },
+						[
+							{
+								kind: "action",
+								id: "open-accessibility-settings",
+								label: t("settings.row.openAccessibilitySettings"),
+								buttonLabel: t("settings.action.openSystemSettings"),
+								emphasis: "primary",
+							},
+							{
+								kind: "action",
+								id: "open-accessibility-guide",
+								label: t("settings.row.openAccessibilityGuide"),
+								buttonLabel: t("settings.action.openGuide"),
+								emphasis: "neutral",
+							},
 						],
-					},
-				],
-			],
-		},
-		{
-			title: "预览",
-			groups: [
-				[
-					{
-						kind: "switch",
-						key: "quickMenuHoverPreview",
-						label: "鼠标悬停时自动预览",
-					},
-					{
-						kind: "number",
-						key: "quickMenuHoverPreviewDelay",
-						label: "悬停预览延迟",
-						min: 0,
-						max: 5000,
-						step: 100,
-						unit: "ms",
-					},
-				],
-			],
-		},
-		{
-			title: "外观",
-			groups: [
-				[
-					{
-						kind: "switch",
-						key: "listShowItemIndex",
-						label: "显示快速选择序号",
-					},
-					{
-						kind: "slider",
-						key: "quickMenuRowSpacing",
-						label: "行间距",
-						min: 0,
-						max: 5,
-						step: 1,
-						stops: 6,
-					},
-					{
-						kind: "select",
-						key: "quickMenuBackdropMaterial",
-						label: "背景材质",
-						options: QUICK_MENU_MATERIAL_OPTIONS_WINDOWS,
-					},
-					{
-						kind: "slider",
-						key: "quickMenuBackdropOpacity",
-						label: "背景不透明度",
-						min: 20,
-						max: 95,
-						step: 5,
-						unit: "%",
-					},
-				],
-			],
-		},
-	],
-	paste: [
-		{
-			title: "行为",
-			groups: [
-				[
-					{
-						kind: "select",
-						key: "quickMenuDefaultAction",
-						label: "默认行为",
-						options: [
-							{ value: "auto-paste", title: "自动粘贴" },
-							{ value: "copy-only", title: "仅复制" },
+					],
+				},
+			];
+		case "quick-menu":
+			return [
+				{
+					id: "popup-preview",
+					title: t("settings.section.popupPreview"),
+					groups: [
+						[
+							{
+								kind: "select",
+								key: "quickMenuPopupPosition",
+								label: t("settings.row.popupPosition"),
+								options: [
+									{
+										value: "caret",
+										title: t("settings.option.position.caret"),
+									},
+									{
+										value: "mouse",
+										title: t("settings.option.position.mouse"),
+									},
+									{
+										value: "center",
+										title: t("settings.option.position.center"),
+									},
+								],
+							},
+							{
+								kind: "select",
+								key: "quickMenuFallbackPosition",
+								label: t("settings.row.fallbackPosition"),
+								options: [
+									{
+										value: "mouse",
+										title: t("settings.option.position.mouse"),
+									},
+									{
+										value: "center",
+										title: t("settings.option.position.center"),
+									},
+								],
+							},
+							{
+								kind: "switch",
+								key: "quickMenuHoverPreview",
+								label: t("settings.row.hoverPreview"),
+							},
+							{
+								kind: "number",
+								key: "quickMenuHoverPreviewDelay",
+								label: t("settings.row.hoverPreviewDelay"),
+								min: 0,
+								max: 5000,
+								step: 100,
+								unit: "ms",
+							},
 						],
-					},
-					{
-						kind: "switch",
-						key: "quickMenuMoveToTopAfterUse",
-						label: "使用后移至顶部",
-					},
-				],
-			],
-		},
-		{
-			title: "文本格式",
-			groups: [
-				[
-					{
-						kind: "switch",
-						key: "pasteAsPlainTextDefault",
-						label: "默认纯文本粘贴",
-					},
-					{
-						kind: "switch",
-						key: "trimWhitespace",
-						label: "去除首尾空白字符",
-					},
-					{
-						kind: "switch",
-						key: "stripTrackingParams",
-						label: "清理链接追踪参数",
-					},
-				],
-			],
-		},
-	],
-	storage: [
-		{
-			title: "记录内容",
-			groups: [
-				[
-					{
-						kind: "switch",
-						key: "listAutoDeduplicate",
-						label: "自动合并重复记录",
-					},
-					{ kind: "switch", key: "storageSaveImages", label: "记录图片" },
-					{ kind: "switch", key: "storageSaveFiles", label: "记录文件" },
-				],
-			],
-		},
-		{
-			title: "自动清理",
-			groups: [
-				[
-					{
-						kind: "select",
-						key: "storageRetentionDays",
-						label: "保留时长",
-						options: [
-							{ value: "1", title: "1 天" },
-							{ value: "7", title: "7 天" },
-							{ value: "30", title: "30 天" },
-							{ value: "90", title: "90 天" },
-							{ value: "forever", title: "永久" },
+					],
+				},
+				{
+					id: "window-style",
+					title: t("settings.section.windowStyle"),
+					groups: [
+						[
+							{
+								kind: "switch",
+								key: "listShowItemIndex",
+								label: t("settings.row.showItemIndex"),
+							},
+							{
+								kind: "slider",
+								key: "quickMenuRowSpacing",
+								label: t("settings.row.rowSpacing"),
+								min: 0,
+								max: 5,
+								step: 1,
+								stops: 6,
+							},
+							{
+								kind: "select",
+								key: "quickMenuBackdropMaterial",
+								label: t("settings.row.backdropMaterial"),
+								options: getQuickMenuMaterialOptions(false),
+							},
+							{
+								kind: "slider",
+								key: "quickMenuBackdropOpacity",
+								label: t("settings.row.backdropOpacity"),
+								min: 20,
+								max: 95,
+								step: 5,
+								unit: "%",
+							},
 						],
-					},
-					{
-						kind: "select",
-						key: "storageMaxItems",
-						label: "条数上限",
-						options: [
-							{ value: "200", title: "200 条" },
-							{ value: "1000", title: "1000 条" },
-							{ value: "5000", title: "5000 条" },
-							{ value: "unlimited", title: "不限制" },
+					],
+				},
+			];
+		case "paste":
+			return [
+				{
+					id: "behavior",
+					title: t("settings.section.behavior"),
+					groups: [
+						[
+							{
+								kind: "select",
+								key: "quickMenuDefaultAction",
+								label: t("settings.row.defaultAction"),
+								options: [
+									{
+										value: "auto-paste",
+										title: t("settings.option.defaultAction.autoPaste"),
+									},
+									{
+										value: "copy-only",
+										title: t("settings.option.defaultAction.copyOnly"),
+									},
+								],
+							},
+							{
+								kind: "switch",
+								key: "quickMenuMoveToTopAfterUse",
+								label: t("settings.row.moveToTop"),
+							},
 						],
-					},
-					{
-						kind: "select",
-						key: "storageMaxBytes",
-						label: "占用上限",
-						options: [
-							{ value: String(256 * MB), title: "256 MB" },
-							{ value: String(512 * MB), title: "512 MB" },
-							{ value: String(GB), title: "1 GB" },
-							{ value: String(2 * GB), title: "2 GB" },
-							{ value: String(5 * GB), title: "5 GB" },
-							{ value: "unlimited", title: "不限制" },
+					],
+				},
+				{
+					id: "text-processing",
+					title: t("settings.section.textProcessing"),
+					groups: [
+						[
+							{
+								kind: "switch",
+								key: "pasteAsPlainTextDefault",
+								label: t("settings.row.pasteAsPlainText"),
+							},
+							{
+								kind: "switch",
+								key: "trimWhitespace",
+								label: t("settings.row.trimWhitespace"),
+							},
+							{
+								kind: "switch",
+								key: "stripTrackingParams",
+								label: t("settings.row.stripTrackingParams"),
+							},
 						],
-					},
-					{
-						kind: "select",
-						key: "storageMaxImageBytes",
-						label: "单张图片上限",
-						options: [
-							{ value: String(5 * MB), title: "5 MB" },
-							{ value: String(10 * MB), title: "10 MB" },
-							{ value: String(20 * MB), title: "20 MB" },
-							{ value: String(50 * MB), title: "50 MB" },
-							{ value: "unlimited", title: "不限制" },
+					],
+				},
+			];
+		case "storage":
+			return [
+				{
+					id: "recording",
+					title: t("settings.section.recording"),
+					groups: [
+						[
+							{
+								kind: "switch",
+								key: "listAutoDeduplicate",
+								label: t("settings.row.autoDeduplicate"),
+							},
+							{
+								kind: "switch",
+								key: "storageSaveImages",
+								label: t("settings.row.saveImages"),
+							},
+							{
+								kind: "select",
+								key: "storageMaxImageBytes",
+								label: t("settings.row.maxImageBytes"),
+								options: [
+									{ value: String(5 * MB), title: "5 MB" },
+									{ value: String(10 * MB), title: "10 MB" },
+									{ value: String(20 * MB), title: "20 MB" },
+									{ value: String(50 * MB), title: "50 MB" },
+									{ value: "unlimited", title: t("common.unlimited") },
+								],
+							},
+							{
+								kind: "switch",
+								key: "storageSaveFiles",
+								label: t("settings.row.saveFiles"),
+							},
 						],
-					},
-				],
-			],
-		},
-		{
-			title: "存储占用与清理",
-			groups: [
-				[
-					{
-						kind: "usage",
-						label: "当前占用",
-					},
-					{
-						kind: "clear-history",
-						label: "清空历史",
-					},
-				],
-			],
-		},
-	],
-};
+					],
+				},
+				{
+					id: "auto-cleanup",
+					title: t("settings.section.autoCleanup"),
+					groups: [
+						[
+							{
+								kind: "select",
+								key: "storageRetentionDays",
+								label: t("settings.row.retentionDays"),
+								options: [
+									{ value: "1", title: t("settings.option.retentionDays.one") },
+									{
+										value: "7",
+										title: t("settings.option.retentionDays.many", {
+											count: 7,
+										}),
+									},
+									{
+										value: "30",
+										title: t("settings.option.retentionDays.many", {
+											count: 30,
+										}),
+									},
+									{
+										value: "90",
+										title: t("settings.option.retentionDays.many", {
+											count: 90,
+										}),
+									},
+									{ value: "forever", title: t("common.forever") },
+								],
+							},
+							{
+								kind: "select",
+								key: "storageMaxItems",
+								label: t("settings.row.maxItems"),
+								options: [
+									{
+										value: "200",
+										title: t("settings.option.maxItems.many", { count: 200 }),
+									},
+									{
+										value: "1000",
+										title: t("settings.option.maxItems.many", { count: 1000 }),
+									},
+									{
+										value: "5000",
+										title: t("settings.option.maxItems.many", { count: 5000 }),
+									},
+									{ value: "unlimited", title: t("common.unlimited") },
+								],
+							},
+							{
+								kind: "select",
+								key: "storageMaxBytes",
+								label: t("settings.row.maxBytes"),
+								options: [
+									{ value: String(256 * MB), title: "256 MB" },
+									{ value: String(512 * MB), title: "512 MB" },
+									{ value: String(GB), title: "1 GB" },
+									{ value: String(2 * GB), title: "2 GB" },
+									{ value: String(5 * GB), title: "5 GB" },
+									{ value: "unlimited", title: t("common.unlimited") },
+								],
+							},
+						],
+					],
+				},
+				{
+					id: "space-manual-cleanup",
+					title: t("settings.section.spaceAndManualCleanup"),
+					groups: [
+						[
+							{
+								kind: "usage",
+								label: t("settings.row.usage"),
+							},
+							{
+								kind: "clear-history",
+								label: t("settings.row.clearHistory"),
+							},
+						],
+					],
+				},
+			];
+	}
+}
 
 const STORAGE_LIMIT_KEYS = new Set<SettingKey>([
 	"storageRetentionDays",
@@ -561,8 +673,7 @@ const PASTE_BEHAVIOR_KEYS = new Set<SettingKey>([
 	"stripTrackingParams",
 ]);
 
-// shortcut: open on launch for direct UI preview; set to false once launched only from tray/button
-export const settingsWindowOpen = signal(true);
+export const settingsWindowOpen = signal(false);
 
 export type SettingsNavDirection = "tab" | "back" | "forward";
 
@@ -589,20 +700,15 @@ export const storeUsageLabel = computed(() => formatUsageSummary(storeUsage()));
 const navHistory = signal<SettingsPageId[]>(["general"]);
 const navHistoryIndex = signal(0);
 
-export const activeSettingsPage = computed<SettingsPageId>(
-	() => navHistory()[navHistoryIndex()] ?? "general",
-);
+export const activeSettingsPage = computed<SettingsPageId>(() => {
+	const current = navHistory()[navHistoryIndex()] ?? "general";
+	return !isMacOS() && current === "permissions" ? "general" : current;
+});
 
 export const activeSettingsNavItem = computed<SettingsNavItem>(() => {
 	const current = activeSettingsPage();
-	for (const group of SETTINGS_NAV_GROUPS) {
-		for (const item of group) {
-			if (item.id === current) {
-				return item;
-			}
-		}
-	}
-	return SETTINGS_NAV_GROUPS[0][0];
+	const items = visibleSettingsNavItems();
+	return items.find((item) => item.id === current) ?? items[0];
 });
 
 export const canGoBack = computed(() => navHistoryIndex() > 0);
@@ -615,6 +721,14 @@ let initialized = false;
 function applyAppearance(value: string) {
 	if (value === "light" || value === "dark" || value === "system") {
 		setColorScheme(value);
+	}
+}
+
+export function applyLanguage(value: string) {
+	if (value === "zh" || value === "en") {
+		setLocale(value);
+	} else {
+		setLocale(null);
 	}
 }
 
@@ -641,7 +755,8 @@ export async function syncStoreLimits(
 	try {
 		await setStoreLimits(settingsToStoreLimits(values));
 		await refreshStoreUsage();
-	} catch {
+	} catch (error) {
+		log.warn("failed to sync store limits", error);
 		// Ignore store errors in non-native environments.
 	}
 }
@@ -728,12 +843,16 @@ export async function initSettings(): Promise<void> {
 
 	settingsValues.set(loaded);
 	applyAppearance(loaded.appearance);
+	applyLanguage(loaded.language);
 	syncCaptureOptions(loaded);
 	syncPasteBehavior(loaded);
 	await syncStoreLimits(loaded);
 }
 
 export function selectSettingsPage(pageId: SettingsPageId) {
+	if (!isMacOS() && pageId === "permissions") {
+		return;
+	}
 	if (pageId === activeSettingsPage()) {
 		return;
 	}
@@ -774,7 +893,7 @@ export function toggleSidebar() {
 }
 
 export function startShortcutRecording(key: ShortcutSettingKey) {
-	shortcutConflict.set(null);
+	setShortcutConflict(null);
 	void suspendQuickMenuShortcut();
 	recordingShortcutKey.set(key);
 	recordWindowsShortcut((captured) => {
@@ -802,7 +921,7 @@ export function cancelShortcutRecording() {
 		return;
 	}
 	recordingShortcutKey.set(null);
-	shortcutConflict.set(null);
+	setShortcutConflict(null);
 	void resumeQuickMenuShortcut();
 	recordWindowsShortcut(null);
 }
@@ -833,7 +952,7 @@ export function handleShortcutRecordingKeyDown(event: KeyEvent) {
 	if (shortcut) {
 		commitRecordedShortcut(key, shortcut);
 	} else if (normalizeShortcutKey(event) !== null) {
-		shortcutConflict.set("单键仅支持 F1–F24，其他按键请搭配修饰键");
+		setShortcutConflict("singleKey");
 	}
 }
 
@@ -861,8 +980,12 @@ export function updateSetting<K extends SettingKey>(
 	if (key === "appearance" && typeof value === "string") {
 		applyAppearance(value);
 	}
+	if (key === "language" && typeof value === "string") {
+		applyLanguage(value);
+	}
 	if (key === "launchAtLogin" && typeof value === "boolean") {
-		void Application.setLaunchAtLogin(value).catch(async () => {
+		void Application.setLaunchAtLogin(value).catch(async (error: unknown) => {
+			log.warn(`failed to set launch at login to ${value}`, error);
 			try {
 				const actual = await Application.launchAtLogin();
 				settingsValues.update((curr) =>
@@ -935,7 +1058,8 @@ export async function clearHistoryNow(): Promise<void> {
 		}
 		await refreshStoreUsage();
 		outcome = "done";
-	} catch {
+	} catch (error) {
+		log.error("failed to clear history", error);
 		// Surface the failure on the button instead of an unhandled rejection.
 	} finally {
 		clearHistoryStatus.set(outcome);

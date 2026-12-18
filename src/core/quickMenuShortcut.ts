@@ -1,9 +1,27 @@
-import { signal } from "nsh";
+import { computed, signal } from "nsh";
 import { GlobalShortcut } from "nsh/desktop";
+import { t } from "nsh/i18n";
 import { isWindowsSystemShortcut, setSystemShortcut } from "./hotkey";
+import { createLogger } from "./logger";
 
-const CONFLICT_MESSAGE = "快捷键已被占用";
-const FAILURE_MESSAGE = "快捷键注册失败";
+const log = createLogger("shortcut");
+
+export type ShortcutConflictReason = "conflict" | "failure" | "singleKey";
+
+function formatShortcutConflict(
+	reason: ShortcutConflictReason | null,
+): string | null {
+	switch (reason) {
+		case "conflict":
+			return t("settings.shortcut.conflict");
+		case "failure":
+			return t("settings.shortcut.failure");
+		case "singleKey":
+			return t("settings.shortcut.singleKeyHint");
+		default:
+			return null;
+	}
+}
 
 export interface ShortcutBackend {
 	register(shortcut: string, onPress: () => void): boolean | Promise<boolean>;
@@ -22,8 +40,11 @@ export interface ShortcutApplyResult {
  * interleave with recording or with each other.
  */
 export function createShortcutRegistrar(backend: ShortcutBackend) {
+	const shortcutConflictReason = signal<ShortcutConflictReason | null>(null);
 	/** Feedback for the latest registration attempt, shown beside the shortcut control. */
-	const shortcutConflict = signal<string | null>(null);
+	const shortcutConflict = computed(() =>
+		formatShortcutConflict(shortcutConflictReason()),
+	);
 	/** Configured shortcut left unregistered because nothing could be registered instead. */
 	const unavailableShortcut = signal<string | null>(null);
 
@@ -61,10 +82,10 @@ export function createShortcutRegistrar(backend: ShortcutBackend) {
 			if (ok) {
 				release(shortcut);
 			}
-			shortcutConflict.set(ok ? null : CONFLICT_MESSAGE);
+			shortcutConflictReason.set(ok ? null : "conflict");
 			return ok;
 		} catch {
-			shortcutConflict.set(null);
+			shortcutConflictReason.set(null);
 			return true;
 		}
 	}
@@ -80,14 +101,18 @@ export function createShortcutRegistrar(backend: ShortcutBackend) {
 		suspended = null;
 		if (active !== shortcut) {
 			releaseActive();
-			let message = CONFLICT_MESSAGE;
+			let reason: ShortcutConflictReason = "conflict";
 			try {
 				active = (await backend.register(shortcut, onPress)) ? shortcut : null;
-			} catch {
-				message = FAILURE_MESSAGE;
+			} catch (error) {
+				log.warn(`failed to register shortcut ${shortcut}`, error);
+				reason = "failure";
 			}
 			if (!active) {
-				shortcutConflict.set(message);
+				if (reason === "conflict") {
+					log.warn(`shortcut ${shortcut} is taken by another app`);
+				}
+				shortcutConflictReason.set(reason);
 				if (fallback && fallback !== shortcut) {
 					try {
 						active = (await backend.register(fallback, onPress))
@@ -101,13 +126,16 @@ export function createShortcutRegistrar(backend: ShortcutBackend) {
 				return { ok: false, active };
 			}
 		}
-		shortcutConflict.set(null);
+		shortcutConflictReason.set(null);
 		unavailableShortcut.set(null);
 		return { ok: true, active: shortcut };
 	}
 
 	return {
 		shortcutConflict,
+		setShortcutConflict(reason: ShortcutConflictReason | null): void {
+			shortcutConflictReason.set(reason);
+		},
 		unavailableShortcut,
 		setHandler(next: (() => void) | null): void {
 			handler = next;
@@ -158,7 +186,8 @@ const systemBackend: ShortcutBackend = {
 
 const registrar = createShortcutRegistrar(systemBackend);
 
-export const { shortcutConflict, unavailableShortcut } = registrar;
+export const { shortcutConflict, setShortcutConflict, unavailableShortcut } =
+	registrar;
 export const setQuickMenuShortcutHandler = registrar.setHandler;
 export const applyQuickMenuShortcut = registrar.apply;
 export const unregisterQuickMenuShortcut = registrar.unregister;

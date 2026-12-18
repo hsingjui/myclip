@@ -12,6 +12,7 @@ import {
 	token,
 	View,
 } from "nsh";
+import { t } from "nsh/i18n";
 import type { ScrollRef } from "nsh/types";
 import {
 	activateClip,
@@ -28,6 +29,7 @@ import { settingsValues } from "../core/settings";
 import type { ClipItem, ClipPreview, PreviewFileEntry } from "../types";
 import {
 	formatByteSize,
+	formatClipPreview,
 	quickMenuSurface,
 	resolveDataFileUrl,
 	resolveThumbnailUrl,
@@ -91,10 +93,10 @@ export function formatCopyTime(
 	).getTime();
 
 	if (timestampMs >= startOfToday && timestampMs < startOfTomorrow) {
-		return `今天 ${hhmm}`;
+		return t("preview.todayTime", { time: hhmm });
 	}
 	if (timestampMs >= startOfYesterday && timestampMs < startOfToday) {
-		return `昨天 ${hhmm}`;
+		return t("preview.yesterdayTime", { time: hhmm });
 	}
 	const mmdd = `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 	if (date.getFullYear() === now.getFullYear()) {
@@ -142,7 +144,7 @@ function TextPreviewBody(props: { detail: ClipPreview }) {
 			</Text>
 			<If when={props.detail.textTruncated}>
 				<Text class="mt-[8px] text-[11.5px] leading-[16px] text-muted-foreground">
-					内容过长，仅预览前 20,000 字符
+					{t("preview.textTruncated")}
 				</Text>
 			</If>
 		</Scroll>
@@ -170,7 +172,9 @@ function ImagePreviewBody(props: {
 			<If
 				when={imageSrc()}
 				else={
-					<Text class="text-[13px] text-muted-foreground">无法加载图片</Text>
+					<Text class="text-[13px] text-muted-foreground">
+						{t("preview.imageLoadFailed")}
+					</Text>
 				}
 			>
 				{(src) => (
@@ -243,7 +247,7 @@ function FileEntryRow(props: { entry: PreviewFileEntry }) {
 						class="text-[10px] leading-[13px] font-medium"
 						style={{ color: palette().missingText }}
 					>
-						已失效
+						{t("clipboard.filesMissing")}
 					</Text>
 				</View>
 			</If>
@@ -301,10 +305,10 @@ function FilesPreviewBody(props: {
 
 function pasteLabel(): string {
 	if (settingsValues().quickMenuDefaultAction === "copy-only") {
-		return "复制";
+		return t("preview.copy");
 	}
 	const target = targetAppName();
-	return target ? `粘贴到 ${target}` : "粘贴";
+	return target ? t("preview.pasteTo", { target }) : t("preview.paste");
 }
 
 function PreviewFooter(props: { item: ClipItem; detail: ClipPreview }) {
@@ -327,14 +331,27 @@ function PreviewFooter(props: { item: ClipItem; detail: ClipPreview }) {
 		}
 		if (d.kind === "files") {
 			const count = d.files.length;
-			return count > 0 ? `${count} 项` : "文件";
+			if (count === 1) {
+				return t("clipboard.fileCountOne");
+			}
+			return count > 0
+				? t("clipboard.fileCount", { count })
+				: t("preview.filesFallback");
 		}
 		const parts: string[] = [];
 		if (typeof d.lineCount === "number") {
-			parts.push(`${d.lineCount} 行`);
+			parts.push(
+				d.lineCount === 1
+					? t("preview.lineCountOne")
+					: t("preview.lineCount", { count: d.lineCount }),
+			);
 		}
 		if (typeof d.charCount === "number") {
-			parts.push(`${d.charCount} 字符`);
+			parts.push(
+				d.charCount === 1
+					? t("preview.charCountOne")
+					: t("preview.charCount", { count: d.charCount }),
+			);
 		}
 		return parts.join(" · ");
 	};
@@ -564,7 +581,7 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 						>
 							<FilesPreviewBody
 								detail={props.state().detail}
-								fallbackText={props.state().item.preview}
+								fallbackText={formatClipPreview(props.state().item)}
 							/>
 						</If>
 						<If

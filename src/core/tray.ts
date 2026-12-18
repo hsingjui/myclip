@@ -1,6 +1,8 @@
 import { effect } from "nsh";
 import { Application, isAvailable, Tray, Window } from "nsh/desktop";
-import trayIcon from "../../assets/icons/quick-menu.svg";
+import { t } from "nsh/i18n";
+import appIcon from "../../assets/icon.svg";
+import macTrayIcon from "../../assets/icons/tray.svg";
 import {
 	recordingPaused,
 	showPicker,
@@ -8,6 +10,7 @@ import {
 	toggleRecordingPaused,
 } from "./clipboard";
 import {
+	isMacOS,
 	settingsValues,
 	settingsWindowOpen,
 	unavailableShortcut,
@@ -34,27 +37,27 @@ export function setupTray(): void {
 		const paused = recordingPaused();
 		const conflict = unavailableShortcut();
 		const tooltip = conflict
-			? `MyClip（快捷键 ${conflict} 被占用）`
+			? t("tray.tooltipShortcutConflict", { shortcut: conflict })
 			: paused
-				? "MyClip（已暂停记录）"
+				? t("tray.tooltipPaused")
 				: "MyClip";
 
 		Tray.set({
-			icon: trayIcon,
+			icon: isMacOS() ? macTrayIcon : appIcon,
 			tooltip,
 			onClick: (event) => {
 				togglePicker({ trayBounds: event.bounds });
 			},
 			menu: [
 				{
-					label: "打开剪贴板",
+					label: t("tray.openClipboard"),
 					onSelect: () => {
 						showPicker();
 					},
 				},
 				{ type: "separator" },
 				{
-					label: "暂停记录",
+					label: t("tray.pauseRecording"),
 					checked: paused,
 					onSelect: () => {
 						toggleRecordingPaused();
@@ -62,14 +65,14 @@ export function setupTray(): void {
 				},
 				{ type: "separator" },
 				{
-					label: "设置…",
+					label: t("tray.settings"),
 					onSelect: () => {
 						openSettingsWindow();
 					},
 				},
 				{ type: "separator" },
 				{
-					label: "退出 MyClip",
+					label: t("tray.quit"),
 					onSelect: () => {
 						Application.quit();
 					},

@@ -8,13 +8,17 @@ import {
 	Storage,
 } from "nsh";
 import { displays, isAvailable, Window } from "nsh/desktop";
+import { t } from "nsh/i18n";
 import type { Bounds } from "nsh/types";
+import { createLogger } from "./logger";
 import {
 	type AccessibilityStatus,
 	beginAppIconDrag,
 	getAccessibilityStatus,
 	openAccessibilitySettings,
 } from "./paste";
+
+const log = createLogger("permissions");
 
 export const ONBOARDING_STORAGE_KEY = "myclip:onboarding:v1";
 export const ACCESSIBILITY_POLL_INTERVAL_MS = 1000;
@@ -43,7 +47,17 @@ export const onboardingStep = signal<OnboardingStep>("accessibility");
 export const onboardingCompact = signal(false);
 export const onboardingTrigger = signal<OnboardingTrigger>("first-launch");
 export const everGrantedAccessibility = signal(false);
-export const pasteFallbackNotice = signal<string | null>(null);
+const pasteFallbackReason = signal<"accessibility" | "manual" | null>(null);
+export const pasteFallbackNotice = computed(() => {
+	switch (pasteFallbackReason()) {
+		case "accessibility":
+			return t("permissions.copiedAccessibilityNotice");
+		case "manual":
+			return t("permissions.copiedManualNotice");
+		default:
+			return null;
+	}
+});
 export const tccCommandCopied = signal(false);
 
 export const isAccessibilityDenied = computed(
@@ -57,11 +71,11 @@ export const stalePermissionHintVisible = computed(
 export const accessibilityStatusLabel = computed(() => {
 	switch (accessibilityStatus()) {
 		case "granted":
-			return "已授权";
+			return t("permissions.status.granted");
 		case "denied":
-			return "未授权";
+			return t("permissions.status.denied");
 		case "notNeeded":
-			return "无需授权";
+			return t("permissions.status.notNeeded");
 	}
 });
 
@@ -114,7 +128,8 @@ async function writeOnboardingState(
 	storedState = next;
 	try {
 		await Storage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(next));
-	} catch {
+	} catch (error) {
+		log.warn("failed to save onboarding state", error);
 		// Ignore storage errors in non-persistent environments.
 	}
 }
@@ -244,7 +259,7 @@ export async function refreshAccessibilityStatus(): Promise<AccessibilityStatus>
 
 	if (status === "granted") {
 		stopAccessibilityPolling();
-		pasteFallbackNotice.set(null);
+		pasteFallbackReason.set(null);
 		if (!everGrantedAccessibility()) {
 			everGrantedAccessibility.set(true);
 			void writeOnboardingState({ ...storedState, everGranted: true });
@@ -354,20 +369,20 @@ export function triggerAppIconDrag(): void {
 }
 
 export function clearPasteFallbackNotice(): void {
-	pasteFallbackNotice.set(null);
+	pasteFallbackReason.set(null);
 }
 
 export async function handleCopiedOnlyPaste(): Promise<void> {
 	const status = await refreshAccessibilityStatus();
 	if (platform.os === "macos" && status === "denied") {
-		pasteFallbackNotice.set("已复制到剪贴板，请按 ⌘V 粘贴（未授权辅助功能）");
+		pasteFallbackReason.set("accessibility");
 		if (!promptedOnPaste) {
 			promptedOnPaste = true;
 			openOnboarding("paste-fallback", true);
 		}
 		return;
 	}
-	pasteFallbackNotice.set("已复制到剪贴板，请手动粘贴");
+	pasteFallbackReason.set("manual");
 }
 
 export async function copyTccResetCommand(): Promise<void> {
@@ -388,6 +403,6 @@ export function cleanupPermissions(): void {
 	batch(() => {
 		onboardingOpen.set(false);
 		onboardingCompact.set(false);
-		pasteFallbackNotice.set(null);
+		pasteFallbackReason.set(null);
 	});
 }

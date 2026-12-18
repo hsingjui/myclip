@@ -366,6 +366,7 @@ describe("picker window & interactions", () => {
 		const stub = createStoreStub(makeSampleClips());
 		const app = await open("./App.tsx", {
 			platform: "macos",
+			locale: "zh-CN",
 			modules: stub.modules,
 		});
 
@@ -565,6 +566,7 @@ describe("picker window & interactions", () => {
 		const stub = createStoreStub(makeSampleClips());
 		const app = await open("./App.tsx", {
 			platform: "macos",
+			locale: "zh-CN",
 			modules: stub.modules,
 		});
 		await app.reopen();
@@ -692,6 +694,7 @@ describe("macOS Accessibility onboarding & permissions", () => {
 
 		const app = await open("./App.tsx", {
 			platform: "macos",
+			locale: "zh-CN",
 			modules,
 			clock: {},
 		});
@@ -738,6 +741,7 @@ describe("macOS Accessibility onboarding & permissions", () => {
 
 		const app = await open("./App.tsx", {
 			platform: "macos",
+			locale: "zh-CN",
 			modules,
 			clock: {},
 		});
@@ -789,6 +793,7 @@ describe("macOS Accessibility onboarding & permissions", () => {
 
 		const app = await open("./App.tsx", {
 			platform: "macos",
+			locale: "zh-CN",
 			modules,
 			clock: {},
 		});
@@ -835,6 +840,7 @@ describe("macOS Accessibility onboarding & permissions", () => {
 
 		const app = await open("./App.tsx", {
 			platform: "macos",
+			locale: "zh-CN",
 			modules,
 			clock: {},
 		});
@@ -873,11 +879,15 @@ describe("macOS Accessibility onboarding & permissions", () => {
 				"Paste.openAccessibilitySettings": () => {},
 				"Paste.beginAppIconDrag": () => {},
 				"Paste.paste": () => "copiedOnly",
+				"Hotkey.captureKeys": () => {},
+				"Hotkey.onOutsidePress": () => () => {},
+				"Hotkey.setSystemShortcut": () => true,
 			},
 		};
 
 		const app = await open("./App.tsx", {
 			platform: "windows",
+			locale: "zh-CN",
 			modules,
 			clock: {},
 		});
@@ -1065,7 +1075,7 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 		expect(systemShortcutCalls).toContain("meta+v");
 	});
 
-	test("hides macOS-only Accessibility controls in Settings > 权限 on Windows", async () => {
+	test("hides macOS-only 权限 tab in Settings on Windows", async () => {
 		const stub = createStoreStub(makeSampleClips());
 		const modules = {
 			"myclip-core": {
@@ -1079,6 +1089,7 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 
 		const app = await open("./App.tsx", {
 			platform: "windows",
+			locale: "zh-CN",
 			modules,
 			clock: {},
 		});
@@ -1087,15 +1098,15 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 		await app.hover("id:picker-root");
 		await app.waitFor("id:footer-settings");
 		await app.press("id:footer-settings");
-		await app.press("label:权限");
 
 		const texts = app.texts();
-		expect(app.shows("id:settings-accessibility-status")).toBe(true);
-		expect(texts).toContain("无需授权");
+		expect(texts).toContain("常规");
+		expect(texts).toContain("快捷菜单");
+		expect(texts).toContain("粘贴");
+		expect(texts).toContain("存储");
+		expect(texts).not.toContain("权限");
+		expect(app.shows("id:settings-accessibility-status")).toBe(false);
 		expect(app.shows("id:settings-drag-icon")).toBe(false);
-		expect(texts).not.toContain("拖动图标授权");
-		expect(texts).not.toContain("打开系统设置");
-		expect(texts).not.toContain("打开引导小窗");
 	});
 
 	test("Windows non-activating search handles typing, cursor movement, and editing", () => {
@@ -1153,6 +1164,7 @@ describe("settings pages & runtime wiring", () => {
 		const stub = createStoreStub(makeSampleClips());
 		const app = await open("./App.tsx", {
 			platform: "macos",
+			locale: "zh-CN",
 			modules: stub.modules,
 			storage: {
 				"myclip:settings:v1": JSON.stringify({
@@ -1178,11 +1190,15 @@ describe("settings pages & runtime wiring", () => {
 		expect(generalTexts).not.toContain("规则");
 		expect(generalTexts).not.toContain("列表");
 		expect(generalTexts).not.toContain("粘贴格式");
+		expect(generalTexts).toContain("基础");
 		expect(generalTexts).toContain("唤起快捷菜单");
+		expect(generalTexts).toContain("外观模式");
 
 		// Dependent rows on 快捷菜单 are hidden when their parent option makes them inert.
 		await app.press("label:快捷菜单");
 		const quickMenuTexts = app.texts();
+		expect(quickMenuTexts).toContain("弹出与预览");
+		expect(quickMenuTexts).toContain("窗口样式");
 		expect(quickMenuTexts).toContain("弹出位置");
 		expect(quickMenuTexts).not.toContain("备用位置");
 		expect(quickMenuTexts).toContain("鼠标悬停时自动预览");
@@ -1193,6 +1209,8 @@ describe("settings pages & runtime wiring", () => {
 		// 粘贴 groups default action, move-to-top, and text format toggles together.
 		await app.press("label:粘贴");
 		const pasteTexts = app.texts();
+		expect(pasteTexts).toContain("行为");
+		expect(pasteTexts).toContain("文本处理");
 		expect(pasteTexts).toContain("默认行为");
 		expect(pasteTexts).toContain("使用后移至顶部");
 		expect(pasteTexts).toContain("默认纯文本粘贴");
@@ -1202,6 +1220,9 @@ describe("settings pages & runtime wiring", () => {
 		// 存储 hides 单张图片上限 when 记录图片 is turned off, and syncs native capture/paste options.
 		await app.press("label:存储");
 		const storageTexts = app.texts();
+		expect(storageTexts).toContain("记录内容");
+		expect(storageTexts).toContain("自动清理");
+		expect(storageTexts).toContain("空间与手动清理");
 		expect(storageTexts).toContain("自动合并重复记录");
 		expect(storageTexts).toContain("记录图片");
 		expect(storageTexts).toContain("记录文件");
@@ -1251,6 +1272,7 @@ describe("settings pages & runtime wiring", () => {
 		const stub = createStoreStub(makeSampleClips());
 		const app = await open("./App.tsx", {
 			platform: "macos",
+			locale: "zh-CN",
 			clock: {},
 			modules: {
 				...stub.modules,
@@ -1299,6 +1321,104 @@ describe("settings pages & runtime wiring", () => {
 		await app.keyboard.press("tab");
 		await app.keyboard.press("tab");
 		expect(offsets).toEqual([10, 10]);
+	});
+});
+
+describe("i18n & language switching", () => {
+	test("defaults to the user system language for English and Chinese locales", async () => {
+		const enStub = createStoreStub(makeSampleClips());
+		const enApp = await open("./App.tsx", {
+			platform: "macos",
+			locale: "en-US",
+			modules: enStub.modules,
+		});
+		await enApp.reopen();
+		expect(enApp.texts()).toContain("All");
+		expect(enApp.texts()).toContain("Pinned");
+		await enApp.hover("id:picker-root");
+		await enApp.waitFor("id:footer-settings");
+		await enApp.press("id:footer-settings");
+		expect(enApp.texts()).toContain("General");
+		expect(enApp.texts()).toContain("Language");
+		expect(enApp.texts()).toContain("Follow System");
+
+		const zhStub = createStoreStub(makeSampleClips());
+		const zhApp = await open("./App.tsx", {
+			platform: "macos",
+			locale: "zh-CN",
+			modules: zhStub.modules,
+		});
+		await zhApp.reopen();
+		expect(zhApp.texts()).toContain("全部");
+		expect(zhApp.texts()).toContain("收藏");
+		await zhApp.hover("id:picker-root");
+		await zhApp.waitFor("id:footer-settings");
+		await zhApp.press("id:footer-settings");
+		expect(zhApp.texts()).toContain("常规");
+		expect(zhApp.texts()).toContain("语言");
+		expect(zhApp.texts()).toContain("跟随系统");
+	});
+
+	test("switches language reactively in Settings and returns to system default", async () => {
+		const stub = createStoreStub(makeSampleClips());
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			locale: "en-US",
+			modules: stub.modules,
+		});
+
+		await openSettingsFromPicker(app);
+		expect(app.texts()).toContain("General");
+		expect(app.texts()).toContain("Language");
+
+		// Switch from Follow System (en-US) to Simplified Chinese.
+		await app.press("label:Language");
+		await app.press("简体中文");
+		expect(app.texts()).toContain("常规");
+		expect(app.texts()).toContain("语言");
+		expect(app.texts()).toContain("快捷菜单");
+
+		// Switch to English explicitly.
+		await app.press("label:常规");
+		await app.press("label:语言");
+		await app.press("English");
+		expect(app.texts()).toContain("General");
+		expect(app.texts()).toContain("Language");
+		expect(app.texts()).toContain("Quick Menu");
+
+		// Switch back to Follow System (en-US).
+		await app.press("label:Language");
+		await app.press("Follow System");
+		expect(app.texts()).toContain("General");
+		expect(app.texts()).toContain("Follow System");
+	});
+
+	test("honors persisted language override and keeps backward compatibility when language is absent", async () => {
+		const zhOverrideStub = createStoreStub(makeSampleClips());
+		const zhOverrideApp = await open("./App.tsx", {
+			platform: "macos",
+			locale: "en-US",
+			modules: zhOverrideStub.modules,
+			storage: {
+				"myclip:settings:v1": JSON.stringify({ language: "zh" }),
+			},
+		});
+		await openSettingsFromPicker(zhOverrideApp);
+		expect(zhOverrideApp.texts()).toContain("常规");
+		expect(zhOverrideApp.texts()).toContain("简体中文");
+
+		const legacyStub = createStoreStub(makeSampleClips());
+		const legacyApp = await open("./App.tsx", {
+			platform: "macos",
+			locale: "en-US",
+			modules: legacyStub.modules,
+			storage: {
+				"myclip:settings:v1": JSON.stringify({ appearance: "dark" }),
+			},
+		});
+		await openSettingsFromPicker(legacyApp);
+		expect(legacyApp.texts()).toContain("General");
+		expect(legacyApp.texts()).toContain("Follow System");
 	});
 });
 

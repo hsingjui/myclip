@@ -1,5 +1,6 @@
 import { batch, computed, keymap, platform, signal } from "nsh";
 import { displays, isAvailable, Window } from "nsh/desktop";
+import { t } from "nsh/i18n";
 import type { Bounds, KeyEvent, Point, Size } from "nsh/types";
 import type { ClipFilter, ClipItem, ClipPreview } from "../types";
 import {
@@ -31,6 +32,7 @@ import {
 	type PreviewLayout,
 } from "./positioning";
 import { isClipFilesMissing, refreshMissingFiles } from "./fileStatus";
+import { createLogger } from "./logger";
 import { settingsValues } from "./settings";
 import {
 	getClipPreview,
@@ -41,6 +43,8 @@ import {
 	setStoreCleanupDeferred,
 	setStorePaused,
 } from "./store";
+
+const log = createLogger("clipboard");
 
 export const PAGE_SIZE = 10;
 export const SEARCH_DEBOUNCE_MS = 16;
@@ -84,15 +88,20 @@ export type PickerCategory = "all" | "pinned" | "text" | "image" | "files";
 
 export interface PickerCategoryOption {
 	id: PickerCategory;
-	label: string;
+	labelKey:
+		| "clipboard.category.all"
+		| "clipboard.category.pinned"
+		| "clipboard.category.text"
+		| "clipboard.category.image"
+		| "clipboard.category.files";
 }
 
 export const PICKER_CATEGORIES: readonly PickerCategoryOption[] = [
-	{ id: "all", label: "全部" },
-	{ id: "pinned", label: "收藏" },
-	{ id: "text", label: "文本" },
-	{ id: "image", label: "图片" },
-	{ id: "files", label: "文件" },
+	{ id: "all", labelKey: "clipboard.category.all" },
+	{ id: "pinned", labelKey: "clipboard.category.pinned" },
+	{ id: "text", labelKey: "clipboard.category.text" },
+	{ id: "image", labelKey: "clipboard.category.image" },
+	{ id: "files", labelKey: "clipboard.category.files" },
 ];
 
 export interface PickerActionRecord {
@@ -675,7 +684,8 @@ export async function fetchPickerPage(
 				setActivePreview(null);
 			}
 		});
-	} catch {
+	} catch (error) {
+		log.warn(`failed to load page ${currentPage}`, error);
 		if (seq === requestSeq) {
 			pageIndex.set(loadedPageIndex);
 		}
@@ -1032,8 +1042,9 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 		targetAppName.set(
 			target.appName ?? fallbackAppDisplayName(target.app) ?? null,
 		);
-	} catch {
 		lastCapturedApp = null;
+	} catch (error) {
+		log.warn("failed to capture paste target", error);
 		targetAppName.set(null);
 	}
 
@@ -1118,21 +1129,34 @@ export function openRowContextMenu(
 			actions: [
 				{
 					id: "paste",
-					label: "粘贴",
+					label: t("clipboard.menu.paste"),
 					run: () => void pasteClip(item, { plain: false }),
 				},
 				{
 					id: "paste-plain",
-					label: item.kind === "files" ? "粘贴为路径文本" : "纯文本粘贴",
+					label:
+						item.kind === "files"
+							? t("clipboard.menu.pastePaths")
+							: t("clipboard.menu.pastePlain"),
 					run: () => void pasteClip(item, { plain: true }),
 				},
-				{ id: "copy", label: "复制", run: () => void copyClip(item) },
+				{
+					id: "copy",
+					label: t("clipboard.menu.copy"),
+					run: () => void copyClip(item),
+				},
 				{
 					id: "pin",
-					label: item.pinned ? "取消收藏" : "收藏",
+					label: item.pinned
+						? t("clipboard.menu.unpin")
+						: t("clipboard.menu.pin"),
 					run: () => void togglePinClip(item),
 				},
-				{ id: "delete", label: "删除", run: () => void deleteClip(item) },
+				{
+					id: "delete",
+					label: t("clipboard.menu.delete"),
+					run: () => void deleteClip(item),
+				},
 			],
 		});
 	});
@@ -1185,11 +1209,13 @@ export async function pasteClip(
 			restoreFocus: false,
 		});
 		if (outcome === "copiedOnly") {
+			log.info(`clip ${item.id} copied only, paste shortcut not sent`);
 			void handleCopiedOnlyPaste();
 		} else {
 			clearPasteFallbackNotice();
 		}
-	} catch {
+	} catch (error) {
+		log.error(`failed to paste clip ${item.id}`, error);
 		// Native paste refuses clips it cannot write (e.g. all files missing); writing the
 		// preview instead would paste the wrong content and record it as a new clip.
 	}
@@ -1210,7 +1236,8 @@ export async function copyClip(
 			item.id,
 			opts?.plain !== undefined || plain ? { plain } : undefined,
 		);
-	} catch {
+	} catch (error) {
+		log.error(`failed to copy clip ${item.id}`, error);
 		// See `pasteClip`: no preview-text fallback for clips native copy refuses.
 	}
 }
@@ -1472,7 +1499,8 @@ export function syncWindowsPickerHooks(os: string = platform.os): void {
 						hidePicker();
 					}
 				});
-			} catch {
+			} catch (error) {
+				log.warn("failed to install outside-press hook", error);
 				stopOutsidePress = null;
 			}
 		}
@@ -1491,7 +1519,8 @@ export function syncWindowsPickerHooks(os: string = platform.os): void {
 			try {
 				captureBrowseKeys(handleCapturedBrowseKey);
 				browseKeysCaptured = true;
-			} catch {
+			} catch (error) {
+				log.warn("failed to capture browse keys", error);
 				browseKeysCaptured = false;
 			}
 		}

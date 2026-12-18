@@ -1,0 +1,250 @@
+common:
+  confirm: 确认
+  cancel: 取消
+  unlimited: 不限制
+  forever: 永久
+
+tray:
+  tooltipShortcutConflict: "MyClip（快捷键 %{shortcut} 被占用）"
+  tooltipPaused: "MyClip（已暂停记录）"
+  openClipboard: 打开剪贴板
+  pauseRecording: 暂停记录
+  settings: "设置…"
+  about: 关于 MyClip
+  quit: 退出 MyClip
+
+clipboard:
+  category:
+    all: 全部
+    pinned: 收藏
+    text: 文本
+    image: 图片
+    files: 文件
+  menu:
+    a11y: 剪贴板项操作
+    paste: 粘贴
+    pastePlain: 纯文本粘贴
+    pastePaths: 粘贴为路径文本
+    copy: 复制
+    pin: 收藏
+    unpin: 取消收藏
+    delete: 删除
+  search: 搜索
+  empty: 暂无记录
+  filesMissing: 已失效
+  fileCountOne: 1 项
+  fileCount: "%{count} 项"
+  filesSummary: "%{name} 等 %{count} 项"
+  prevPage: 上一页
+  nextPage: 下一页
+  pastePlainAction: 纯文本粘贴
+  settingsAction: 设置
+  pasteFailed: 粘贴失败
+  copyFailed: 复制失败
+  copiedPressCmdV: "已复制，按 ⌘V"
+  copiedPressCtrlV: "已复制，按 Ctrl+V"
+  accessibilityDenied: 未授权辅助功能
+  accessibilityDeniedA11y: 未授权辅助功能，点击授权
+
+preview:
+  todayTime: "今天 %{time}"
+  yesterdayTime: "昨天 %{time}"
+  textTruncated: 内容过长，仅预览前 20,000 字符
+  imageLoadFailed: 无法加载图片
+  copy: 复制
+  paste: 粘贴
+  pasteTo: "粘贴到 %{target}"
+  filesFallback: 文件
+  lineCountOne: 1 行
+  lineCount: "%{count} 行"
+  charCountOne: 1 字符
+  charCount: "%{count} 字符"
+
+permissions:
+  status:
+    granted: 已授权
+    denied: 未授权
+    notNeeded: 无需授权
+  copiedAccessibilityNotice: "已复制到剪贴板，请按 ⌘V 粘贴（未授权辅助功能）"
+  copiedManualNotice: "已复制到剪贴板，请手动粘贴"
+
+onboarding:
+  waiting: "等待授权…"
+  expand: 展开
+  expandA11y: 展开引导
+  skip: 跳过
+  dragIconA11y: 拖动 MyClip 应用图标
+  dragIntoList: 拖入辅助功能列表
+  openSystemSettings: 打开系统设置
+  staleHint: "已勾选仍无效：先移除旧项或运行 %{command}"
+  copyCommand: 复制命令
+  copied: 已复制
+  copyResetCommandA11y: 复制重置命令
+  grantTitle: 授权辅助功能
+  dragIconToAccessibilityA11y: 拖动 MyClip 应用图标到辅助功能
+  grantDescription: 点击打开设置后，将图标拖入辅助功能列表
+  later: 稍后设置
+  shortcutTitle: 设置唤起快捷键
+  recordShortcutA11y: 录制唤起快捷键
+  finish: 完成
+
+settings:
+  windowTitle: 设置
+  toolbar:
+    toggleSidebar: 切换侧边栏
+    back: 后退
+    forward: 前进
+  resetA11y: "恢复默认：%{label}"
+  nav:
+    general: 常规
+    quickMenu: 快捷菜单
+    paste: 粘贴
+    storage: 存储
+    permissions: 权限
+    about: 关于
+  section:
+    basic: 基础
+    accessibility: 辅助功能
+    popupPreview: 弹出与预览
+    windowStyle: 窗口样式
+    behavior: 行为
+    textProcessing: 文本处理
+    recording: 记录内容
+    autoCleanup: 自动清理
+    spaceAndManualCleanup: 空间与手动清理
+  row:
+    launchAtLogin: 开机静默启动
+    showMenuBarIcon: 显示菜单栏图标
+    showTrayIcon: 显示托盘图标
+    shortcutQuickMenu: 唤起快捷菜单
+    appearance: 外观模式
+    language: 语言
+    accessibilityStatus: 授权状态
+    accessibilityDrag: 拖动图标授权
+    openAccessibilitySettings: 系统辅助功能列表
+    openAccessibilityGuide: 浮动拖动引导
+    popupPosition: 弹出位置
+    fallbackPosition: 备用位置
+    hoverPreview: 鼠标悬停时自动预览
+    hoverPreviewDelay: 悬停预览延迟
+    showItemIndex: 显示快速选择序号
+    rowSpacing: 行间距
+    backdropMaterial: 背景材质
+    backdropOpacity: 背景不透明度
+    defaultAction: 默认行为
+    moveToTop: 使用后移至顶部
+    pasteAsPlainText: 默认纯文本粘贴
+    trimWhitespace: 去除首尾空白字符
+    stripTrackingParams: 清理链接追踪参数
+    autoDeduplicate: 自动合并重复记录
+    saveImages: 记录图片
+    maxImageBytes: 单张图片上限
+    saveFiles: 记录文件
+    retentionDays: 保留时长
+    maxItems: 条数上限
+    maxBytes: 占用上限
+    usage: 当前占用
+    pruneHistory: 按规则清理
+    clearHistory: 清空历史
+  action:
+    openSystemSettings: 打开系统设置
+    openGuide: 打开引导小窗
+    dragIntoList: 按住拖入列表
+    dragIntoListA11y: 按住图标拖入辅助功能列表
+    copyResetCommand: 复制重置命令
+    copiedResetCommand: 已复制重置命令
+  option:
+    appearance:
+      system: 跟随系统
+      light: 浅色
+      dark: 深色
+    language:
+      system: 跟随系统
+      zh: 简体中文
+      en: English
+    position:
+      caret: 文字光标
+      mouse: 鼠标光标
+      center: 屏幕中央
+    material:
+      solid: 纯色
+      blur: 毛玻璃
+      popover: 毛玻璃
+      hudWindow: 悬浮毛玻璃
+      glass: 液态玻璃
+    defaultAction:
+      autoPaste: 自动粘贴
+      copyOnly: 仅复制
+    retentionDays:
+      one: 1 天
+      many: "%{count} 天"
+    maxItems:
+      many: "%{count} 条"
+    clearRange:
+      oneHour: 最近 1 小时
+      today: 今天
+      all: 全部
+  shortcut:
+    pressPrompt: "按下快捷键… (Esc 取消)"
+    recordA11y: "录制快捷键：%{label}"
+    conflict: 快捷键已被占用
+    failure: 快捷键注册失败
+    singleKeyHint: 单键仅支持 F1–F24，其他按键请搭配修饰键
+  storage:
+    usageSummaryOne: "1 条 · %{size}"
+    usageSummary: "%{count} 条 · %{size}"
+    includePinned: 含收藏
+    pruneIncludePinnedA11y: 按规则清理时包含收藏项目
+    clearIncludePinnedA11y: 连收藏一起清空
+    clearRangeLabel: 清空范围
+    prune:
+      idle: 立即清理
+      pending: "清理中…"
+      done: 已清理
+      doneCountOne: 已清理 1 条
+      doneCount: "已清理 %{count} 条"
+      doneOrphans: 已清理冗余文件
+      doneNothing: 无需清理
+      error: 清理失败
+    clear:
+      idle: 清空历史
+      pending: "清空中…"
+      done: 已清空
+      error: 清空失败
+    confirmPrune:
+      title: 确认立即清理？
+      description: 将按当前设置清理一次历史记录，删除后无法恢复。
+      detailRetention: "保留时长：%{value}"
+      detailMaxItems: "条数上限：%{value}"
+      detailMaxBytes: "占用上限：%{value}"
+      detailMaxImageBytes: "单张图片上限：%{value}"
+      detailPinned: "收藏项目：%{value}"
+      pinnedInclude: 一并清理
+      pinnedKeep: 保留（不清理）
+      warning: 本次包含收藏项目，符合条件的收藏记录也会被删除。
+      confirmLabel: 立即清理
+    confirmClear:
+      title: 确认清空历史？
+      descriptionAll: 将清空全部剪贴板历史，删除后无法恢复。
+      descriptionOneHour: 将清空最近 1 小时内的剪贴板历史，删除后无法恢复。
+      descriptionToday: 将清空今天内的剪贴板历史，删除后无法恢复。
+      detailRange: "清空范围：%{value}"
+      detailPinned: "收藏项目：%{value}"
+      pinnedInclude: 一并清空
+      pinnedKeep: 保留（不清空）
+      warning: 本次包含收藏项目，所选范围内的收藏记录也会被永久删除。
+      confirmLabel: 确认清空
+
+about:
+  runtimeInfo: 运行信息
+  systemEnv: 系统环境
+  dataDir: 数据目录
+  openDataDirA11y: 打开数据目录
+  logDir: 日志目录
+  openLogDirA11y: 打开日志目录
+  open: 打开
+  project: 项目
+  links:
+    github: GitHub 仓库
+    releases: 版本记录
+    issues: 问题反馈

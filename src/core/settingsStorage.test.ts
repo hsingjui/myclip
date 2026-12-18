@@ -1,3 +1,4 @@
+import { setLocale } from "nsh/i18n";
 import { expect, test } from "nsh/test";
 import {
 	clipboardTextMatchesDeletedClip,
@@ -82,9 +83,19 @@ test("formatByteSize and formatUsageSummary format human-readable sizes", () => 
 	expect(formatByteSize(512)).toBe("512 B");
 	expect(formatByteSize(1536)).toBe("1.5 KB");
 	expect(formatByteSize(10 * 1024 * 1024)).toBe("10.0 MB");
-	expect(formatUsageSummary({ count: 42, bytes: 1024 * 1024 })).toBe(
-		"42 条 · 1.0 MB",
-	);
+	try {
+		setLocale("zh");
+		expect(formatUsageSummary({ count: 42, bytes: 1024 * 1024 })).toBe(
+			"42 条 · 1.0 MB",
+		);
+		setLocale("en");
+		expect(formatUsageSummary({ count: 42, bytes: 1024 * 1024 })).toBe(
+			"42 items · 1.0 MB",
+		);
+		expect(formatUsageSummary({ count: 1, bytes: 512 })).toBe("1 item · 512 B");
+	} finally {
+		setLocale(null);
+	}
 });
 
 test("keyEventToShortcut and formatShortcutLabel handle modifiers and platforms", () => {

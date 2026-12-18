@@ -9,6 +9,7 @@ import {
 	View,
 } from "nsh";
 import { Button } from "nsh/base";
+import { t } from "nsh/i18n";
 import type { ViewRef } from "nsh/types";
 import appIcon from "../../assets/icon.svg";
 import {
@@ -102,30 +103,30 @@ function CompactAccessibilityGuide() {
 						style={{ opacity: dotOpacity }}
 					/>
 					<Text class="text-[12px] leading-4 font-medium text-muted-foreground">
-						等待授权…
+						{t("onboarding.waiting")}
 					</Text>
 				</View>
 				<View class="flex-row items-center gap-1">
 					<Button
 						testID="onboarding-expand"
-						accessibilityLabel="展开引导"
+						accessibilityLabel={t("onboarding.expandA11y")}
 						onPress={expandOnboarding}
 						class="h-6 items-center justify-center rounded-[8px] px-2 transition-all duration-150 hover:bg-muted active:scale-[0.95] motion-reduce:active:scale-100"
 						style={easeStyle()}
 					>
 						<Text class="text-[12px] leading-4 text-muted-foreground">
-							展开
+							{t("onboarding.expand")}
 						</Text>
 					</Button>
 					<Button
 						testID="onboarding-compact-skip"
-						accessibilityLabel="跳过"
+						accessibilityLabel={t("onboarding.skip")}
 						onPress={skipOnboarding}
 						class="h-6 items-center justify-center rounded-[8px] px-2 transition-all duration-150 hover:bg-muted active:scale-[0.95] motion-reduce:active:scale-100"
 						style={easeStyle()}
 					>
 						<Text class="text-[12px] leading-4 text-muted-foreground">
-							跳过
+							{t("onboarding.skip")}
 						</Text>
 					</Button>
 				</View>
@@ -138,22 +139,22 @@ function CompactAccessibilityGuide() {
 							←
 						</Text>
 					</View>
-					<DraggableAppIcon size={64} label="拖动 MyClip 应用图标" />
+					<DraggableAppIcon size={64} label={t("onboarding.dragIconA11y")} />
 				</View>
 				<Text class="text-[14px] leading-5 font-medium text-foreground">
-					拖入辅助功能列表
+					{t("onboarding.dragIntoList")}
 				</Text>
 			</View>
 
 			<Button
 				testID="onboarding-reopen-settings"
-				accessibilityLabel="打开系统设置"
+				accessibilityLabel={t("onboarding.openSystemSettings")}
 				onPress={openSystemAccessibilityAndCompact}
 				class="h-8 items-center justify-center rounded-[8px] bg-muted px-3 transition-all duration-150 hover:bg-secondary active:scale-[0.97] motion-reduce:active:scale-100"
 				style={easeStyle()}
 			>
 				<Text class="text-[12px] leading-4 font-medium text-foreground">
-					打开系统设置
+					{t("onboarding.openSystemSettings")}
 				</Text>
 			</Button>
 		</View>
@@ -203,11 +204,11 @@ function StalePermissionHint() {
 				class="flex-1 text-[12px] leading-4 text-muted-foreground"
 				style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
 			>
-				{`已勾选仍无效：先移除旧项或运行 ${TCC_RESET_COMMAND}`}
+				{t("onboarding.staleHint", { command: TCC_RESET_COMMAND })}
 			</Text>
 			<Button
 				testID="onboarding-copy-tcc"
-				accessibilityLabel="复制重置命令"
+				accessibilityLabel={t("onboarding.copyResetCommandA11y")}
 				onPress={() => {
 					void copyTccResetCommand();
 				}}
@@ -218,7 +219,9 @@ function StalePermissionHint() {
 					<CopiedCheckIcon />
 				</If>
 				<Text class="text-[12px] leading-4 font-medium text-foreground">
-					{tccCommandCopied() ? "已复制" : "复制命令"}
+					{tccCommandCopied()
+						? t("onboarding.copied")
+						: t("onboarding.copyCommand")}
 				</Text>
 			</Button>
 		</View>
@@ -258,7 +261,7 @@ function FullAccessibilityStep() {
 				desktop={{ windowDrag: true }}
 			>
 				<Text class="text-[18px] leading-6 font-semibold text-foreground">
-					授权辅助功能
+					{t("onboarding.grantTitle")}
 				</Text>
 				<View
 					testID="onboarding-status-badge"
@@ -282,9 +285,12 @@ function FullAccessibilityStep() {
 			</View>
 
 			<View class="items-center gap-4 py-2">
-				<DraggableAppIcon size={72} label="拖动 MyClip 应用图标到辅助功能" />
+				<DraggableAppIcon
+					size={72}
+					label={t("onboarding.dragIconToAccessibilityA11y")}
+				/>
 				<Text class="text-[14px] leading-5 text-muted-foreground">
-					点击打开设置后，将图标拖入辅助功能列表
+					{t("onboarding.grantDescription")}
 				</Text>
 				<If when={stalePermissionHintVisible()}>
 					<StalePermissionHint />
@@ -294,24 +300,24 @@ function FullAccessibilityStep() {
 			<View class="flex-row items-center justify-end gap-3">
 				<Button
 					testID="onboarding-skip"
-					accessibilityLabel="稍后设置"
+					accessibilityLabel={t("onboarding.later")}
 					onPress={skipOnboarding}
 					class="h-9 items-center justify-center rounded-[10px] px-4 transition-all duration-150 hover:bg-muted active:scale-[0.97] motion-reduce:active:scale-100"
 					style={easeStyle()}
 				>
 					<Text class="text-[14px] leading-5 font-medium text-muted-foreground">
-						稍后设置
+						{t("onboarding.later")}
 					</Text>
 				</Button>
 				<Button
 					testID="onboarding-open-settings"
-					accessibilityLabel="打开系统设置"
+					accessibilityLabel={t("onboarding.openSystemSettings")}
 					onPress={openSystemAccessibilityAndCompact}
 					class="h-9 items-center justify-center rounded-[10px] bg-primary px-4 transition-all duration-150 hover:opacity-90 active:scale-[0.97] active:opacity-80 motion-reduce:active:scale-100"
 					style={easeStyle()}
 				>
 					<Text class="text-[14px] leading-5 font-medium text-primary-foreground">
-						打开系统设置
+						{t("onboarding.openSystemSettings")}
 					</Text>
 				</Button>
 			</View>
@@ -385,7 +391,7 @@ function ShortcutStep() {
 
 	const currentLabel = () =>
 		isRecordingQuickMenuShortcut()
-			? "按下快捷键… (Esc 取消)"
+			? t("settings.shortcut.pressPrompt")
 			: displayShortcut(settingsValues().shortcutQuickMenu);
 
 	return (
@@ -405,7 +411,7 @@ function ShortcutStep() {
 				desktop={{ windowDrag: true }}
 			>
 				<Text class="text-[18px] leading-6 font-semibold text-foreground">
-					设置唤起快捷键
+					{t("onboarding.shortcutTitle")}
 				</Text>
 				<View
 					class="flex-row items-center gap-1 rounded-[8px] bg-muted px-3 py-1"
@@ -413,7 +419,7 @@ function ShortcutStep() {
 				>
 					<Reicon name="check" color={token("primary")} size={14} />
 					<Text class="text-[12px] leading-4 font-medium text-foreground">
-						已授权
+						{t("permissions.status.granted")}
 					</Text>
 				</View>
 			</View>
@@ -422,7 +428,7 @@ function ShortcutStep() {
 				<View style={shortcutButtonMotion.style}>
 					<Button
 						testID="onboarding-shortcut-button"
-						accessibilityLabel="录制唤起快捷键"
+						accessibilityLabel={t("onboarding.recordShortcutA11y")}
 						onPress={() => {
 							if (isRecordingQuickMenuShortcut()) {
 								cancelShortcutRecording();
@@ -463,13 +469,13 @@ function ShortcutStep() {
 			<View class="flex-row items-center justify-end">
 				<Button
 					testID="onboarding-finish"
-					accessibilityLabel="完成"
+					accessibilityLabel={t("onboarding.finish")}
 					onPress={completeOnboarding}
 					class="h-9 items-center justify-center rounded-[10px] bg-primary px-5 transition-all duration-150 hover:opacity-90 active:scale-[0.97] active:opacity-80 motion-reduce:active:scale-100"
 					style={easeStyle()}
 				>
 					<Text class="text-[14px] leading-5 font-medium text-primary-foreground">
-						完成
+						{t("onboarding.finish")}
 					</Text>
 				</Button>
 			</View>

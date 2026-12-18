@@ -1,6 +1,10 @@
-import { Storage } from "nsh";
 import type { KeyEvent } from "nsh";
 import type { ClipItem, StoreLimits, StoreUsage } from "../types";
+import { Storage } from "nsh";
+import { t } from "nsh/i18n";
+import { createLogger } from "./logger";
+
+const log = createLogger("settings");
 
 export const SETTINGS_STORAGE_KEY = "myclip:settings:v1";
 const MS_PER_HOUR = 3_600_000;
@@ -15,17 +19,22 @@ export interface StorageLimitSettings {
 	storageMaxImageBytes: string;
 }
 
-const DEFAULT_MAX_AGE_DAYS = 30;
-const DEFAULT_MAX_COUNT = 1000;
-const DEFAULT_MAX_BYTES = 1024 * 1024 * 1024;
-const DEFAULT_MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+export const DEFAULT_STORE_LIMITS = {
+	maxAgeDays: 30,
+	maxCount: 1000,
+	maxBytes: 1024 * 1024 * 1024,
+	maxImageBytes: 20 * 1024 * 1024,
+} as const satisfies StoreLimits;
 
-function parsePositiveInt(raw: string, fallback: number): number {
+function parsePositiveInt(
+	raw: string,
+	fallback: number,
+	max = Number.MAX_SAFE_INTEGER,
+): number {
 	const parsed = Number(raw);
-	if (!Number.isFinite(parsed) || parsed <= 0) {
-		return fallback;
-	}
-	return Math.floor(parsed);
+	return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= max
+		? parsed
+		: fallback;
 }
 
 /**
@@ -56,7 +65,8 @@ export function parseStoredSettings<T extends object>(
 			}
 		}
 		return result as T;
-	} catch {
+	} catch (error) {
+		log.warn("stored settings are corrupt, using defaults", error);
 		return { ...defaults };
 	}
 }
@@ -70,19 +80,30 @@ export function settingsToStoreLimits(
 	const maxAgeDays =
 		values.storageRetentionDays === "forever"
 			? null
-			: parsePositiveInt(values.storageRetentionDays, DEFAULT_MAX_AGE_DAYS);
+			: parsePositiveInt(
+					values.storageRetentionDays,
+					DEFAULT_STORE_LIMITS.maxAgeDays,
+					0xffffffff,
+				);
 	const maxCount =
 		values.storageMaxItems === "unlimited"
 			? 0
-			: parsePositiveInt(values.storageMaxItems, DEFAULT_MAX_COUNT);
+			: parsePositiveInt(
+					values.storageMaxItems,
+					DEFAULT_STORE_LIMITS.maxCount,
+					0xffffffff,
+				);
 	const maxBytes =
 		values.storageMaxBytes === "unlimited"
 			? 0
-			: parsePositiveInt(values.storageMaxBytes, DEFAULT_MAX_BYTES);
+			: parsePositiveInt(values.storageMaxBytes, DEFAULT_STORE_LIMITS.maxBytes);
 	const maxImageBytes =
 		values.storageMaxImageBytes === "unlimited"
 			? 0
-			: parsePositiveInt(values.storageMaxImageBytes, DEFAULT_MAX_IMAGE_BYTES);
+			: parsePositiveInt(
+					values.storageMaxImageBytes,
+					DEFAULT_STORE_LIMITS.maxImageBytes,
+				);
 
 	return {
 		maxAgeDays,
@@ -163,7 +184,10 @@ export function formatByteSize(bytes: number): string {
 }
 
 export function formatUsageSummary(usage: StoreUsage): string {
-	return `${usage.count} 条 · ${formatByteSize(usage.bytes)}`;
+	const size = formatByteSize(usage.bytes);
+	return usage.count === 1
+		? t("settings.storage.usageSummaryOne", { size })
+		: t("settings.storage.usageSummary", { count: usage.count, size });
 }
 
 const MODIFIER_ONLY_KEYS = new Set([
@@ -333,7 +357,8 @@ export async function readStoredSettings<T extends object>(
 	try {
 		const raw = await Storage.getItem(SETTINGS_STORAGE_KEY);
 		return parseStoredSettings(raw, defaults);
-	} catch {
+	} catch (error) {
+		log.warn("failed to read settings, using defaults", error);
 		return { ...defaults };
 	}
 }
@@ -343,7 +368,8 @@ export async function writeStoredSettings<T extends object>(
 ): Promise<void> {
 	try {
 		await Storage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(values));
-	} catch {
+	} catch (error) {
+		log.warn("failed to save settings", error);
 		// Ignore storage quota/availability errors in non-persistent environments.
 	}
 }

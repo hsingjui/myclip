@@ -10,6 +10,7 @@ import {
 	View,
 } from "nsh";
 import { Button, NumberInput, Select, Slider, Switch } from "nsh/base";
+import { t } from "nsh/i18n";
 import type { BoxShadowLayer } from "nsh/types";
 import appIcon from "../../assets/icon.svg";
 import {
@@ -26,13 +27,13 @@ import type {
 	ShortcutSettingKey,
 } from "../core/settings";
 import {
-	CLEAR_HISTORY_RANGE_OPTIONS,
 	cancelShortcutRecording,
 	clearHistoryIncludePinned,
 	clearHistoryNow,
 	clearHistoryRange,
 	clearHistoryStatus,
 	displayShortcut,
+	getClearHistoryRangeOptions,
 	isSettingModified,
 	recordingShortcutKey,
 	resetSetting,
@@ -369,7 +370,7 @@ function SettingShortcut(props: {
 	const isRecording = () => recordingShortcutKey() === props.settingKey;
 	const currentLabel = () =>
 		isRecording()
-			? "按下快捷键… (Esc 取消)"
+			? t("settings.shortcut.pressPrompt")
 			: displayShortcut(settingsValues()[props.settingKey]);
 
 	const buttonMotion = createMotion();
@@ -403,7 +404,9 @@ function SettingShortcut(props: {
 			</If>
 			<View style={buttonMotion.style}>
 				<Button
-					accessibilityLabel={`录制快捷键：${props.label}`}
+					accessibilityLabel={t("settings.shortcut.recordA11y", {
+						label: props.label,
+					})}
 					onPress={() => {
 						if (isRecording()) {
 							cancelShortcutRecording();
@@ -446,12 +449,18 @@ function SettingShortcut(props: {
 	);
 }
 
-const CLEAR_HISTORY_LABELS = {
-	idle: "清空历史",
-	pending: "清空中…",
-	done: "已清空",
-	error: "清空失败",
-} as const;
+function clearHistoryButtonLabel() {
+	switch (clearHistoryStatus()) {
+		case "pending":
+			return t("settings.storage.clear.pending");
+		case "done":
+			return t("settings.storage.clear.done");
+		case "error":
+			return t("settings.storage.clear.error");
+		default:
+			return t("settings.storage.clear.idle");
+	}
+}
 
 function isClearHistoryDone() {
 	return clearHistoryStatus() === "done";
@@ -472,12 +481,13 @@ function SettingClearHistory() {
 		<View class="flex-row items-center gap-2">
 			<SettingSelect
 				value={clearHistoryRange()}
-				label="清空范围"
-				options={CLEAR_HISTORY_RANGE_OPTIONS}
+				label={t("settings.storage.clearRangeLabel")}
+				options={getClearHistoryRangeOptions()}
 				onChange={(value) => clearHistoryRange.set(value as ClearHistoryRange)}
 			/>
 			<Button
-				accessibilityLabel="连收藏一起清空"
+				testID="settings-clear-include-pinned"
+				accessibilityLabel={t("settings.storage.clearIncludePinnedA11y")}
 				onPress={() => clearHistoryIncludePinned.update((prev) => !prev)}
 				class="h-8 flex-row items-center gap-1 rounded-[8px] border px-3 transition-all duration-150 active:scale-[0.97] motion-reduce:active:scale-100"
 				classList={{
@@ -503,12 +513,13 @@ function SettingClearHistory() {
 					}}
 					style={easeStyle()}
 				>
-					含收藏
+					{t("settings.storage.includePinned")}
 				</Text>
 			</Button>
 			<Button
+				testID="settings-clear-now"
 				disabled={clearHistoryStatus() === "pending"}
-				accessibilityLabel="清空历史"
+				accessibilityLabel={t("settings.storage.clear.idle")}
 				onPress={() => {
 					void clearHistoryNow();
 				}}
@@ -535,7 +546,7 @@ function SettingClearHistory() {
 					}}
 					style={{ opacity: pendingOpacity }}
 				>
-					{CLEAR_HISTORY_LABELS[clearHistoryStatus()]}
+					{clearHistoryButtonLabel()}
 				</Text>
 			</Button>
 		</View>
@@ -566,7 +577,7 @@ function SettingAccessibilityStatus() {
 			<If when={stalePermissionHintVisible()}>
 				<Button
 					testID="settings-copy-tcc"
-					accessibilityLabel="复制重置命令"
+					accessibilityLabel={t("settings.action.copyResetCommand")}
 					onPress={() => {
 						void copyTccResetCommand();
 					}}
@@ -580,7 +591,9 @@ function SettingAccessibilityStatus() {
 						<ConfirmationCheck color={controlPalette().grantedDot} size={13} />
 					</If>
 					<Text class="-translate-y-[0.5px] text-[12px] leading-4 font-medium text-foreground">
-						{tccCommandCopied() ? "已复制重置命令" : "复制重置命令"}
+						{tccCommandCopied()
+							? t("settings.action.copiedResetCommand")
+							: t("settings.action.copyResetCommand")}
 					</Text>
 				</Button>
 			</If>
@@ -630,7 +643,7 @@ function SettingAccessibilityDrag() {
 	return (
 		<Button
 			testID="settings-drag-icon"
-			accessibilityLabel="按住图标拖入辅助功能列表"
+			accessibilityLabel={t("settings.action.dragIntoListA11y")}
 			onPressDown={() => triggerAppIconDrag()}
 			class="h-8 flex-row items-center gap-2 rounded-[8px] border border-border/80 bg-card px-3 transition-all duration-150 hover:border-border hover:bg-secondary/50 active:scale-[0.97] active:opacity-85 motion-reduce:active:scale-100"
 			style={{
@@ -640,7 +653,7 @@ function SettingAccessibilityDrag() {
 		>
 			<Image src={appIcon} style={{ width: 18, height: 18, borderRadius: 4 }} />
 			<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-medium text-foreground">
-				按住拖入列表
+				{t("settings.action.dragIntoList")}
 			</Text>
 		</Button>
 	);
@@ -665,23 +678,33 @@ function hasSettingKey(
 	);
 }
 
+type SettingRowOf<K extends SettingRowDef["kind"]> = Extract<
+	SettingRowDef,
+	{ kind: K }
+>;
+
 export function SettingRow(props: { row: SettingRowDef }) {
-	const row = props.row;
+	const kind = props.row.kind;
+	const rowAs = <K extends SettingRowDef["kind"]>(_kind: K) =>
+		props.row as SettingRowOf<K>;
+	const isPrimaryAction = () => rowAs("action").emphasis === "primary";
 	const modified = () =>
-		hasSettingKey(row) ? isSettingModified(row.key) : false;
+		hasSettingKey(props.row) ? isSettingModified(props.row.key) : false;
 
 	return (
 		<View class="group min-h-12 flex-row items-center justify-between gap-4 px-4 py-2">
 			<View class="flex-1 flex-row items-center gap-2">
 				<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-medium text-foreground">
-					{row.label}
+					{props.row.label}
 				</Text>
-				<If when={modified() && hasSettingKey(row)}>
+				<If when={modified() && hasSettingKey(props.row)}>
 					<Button
-						accessibilityLabel={`恢复默认：${row.label}`}
+						accessibilityLabel={t("settings.resetA11y", {
+							label: props.row.label,
+						})}
 						onPress={() => {
-							if (hasSettingKey(row)) {
-								resetSetting(row.key);
+							if (hasSettingKey(props.row)) {
+								resetSetting(props.row.key);
 							}
 						}}
 						class="scale-90 rounded-[8px] p-1 opacity-0 transition-all duration-150 group-hover:scale-100 group-hover:opacity-100 group-focus-within:scale-100 group-focus-within:opacity-100 hover:bg-secondary active:scale-90 motion-reduce:scale-100 motion-reduce:active:scale-100"
@@ -697,90 +720,93 @@ export function SettingRow(props: { row: SettingRowDef }) {
 				</If>
 			</View>
 
-			{row.kind === "switch" && (
+			{kind === "switch" && (
 				<SettingSwitch
-					checked={settingsValues()[row.key]}
-					label={row.label}
-					onChange={(checked) => updateSetting(row.key, checked)}
+					checked={settingsValues()[rowAs("switch").key]}
+					label={props.row.label}
+					onChange={(checked) => updateSetting(rowAs("switch").key, checked)}
 				/>
 			)}
 
-			{row.kind === "select" && (
+			{kind === "select" && (
 				<SettingSelect
-					value={settingsValues()[row.key]}
-					label={row.label}
-					options={row.options}
-					onChange={(value) => updateSetting(row.key, value)}
+					value={settingsValues()[rowAs("select").key]}
+					label={props.row.label}
+					options={rowAs("select").options}
+					onChange={(value) => updateSetting(rowAs("select").key, value)}
 				/>
 			)}
 
-			{row.kind === "number" && (
+			{kind === "number" && (
 				<SettingNumber
-					value={settingsValues()[row.key]}
-					label={row.label}
-					min={row.min}
-					max={row.max}
-					step={row.step}
-					unit={row.unit}
-					onChange={(value) => updateSetting(row.key, value)}
+					value={settingsValues()[rowAs("number").key]}
+					label={props.row.label}
+					min={rowAs("number").min}
+					max={rowAs("number").max}
+					step={rowAs("number").step}
+					unit={rowAs("number").unit}
+					onChange={(value) => updateSetting(rowAs("number").key, value)}
 				/>
 			)}
 
-			{row.kind === "slider" && (
+			{kind === "slider" && (
 				<SettingSlider
-					value={settingsValues()[row.key]}
-					label={row.label}
-					min={row.min}
-					max={row.max}
-					step={row.step}
-					stops={row.stops}
-					unit={row.unit}
-					onChange={(value) => updateSetting(row.key, value)}
+					value={settingsValues()[rowAs("slider").key]}
+					label={props.row.label}
+					min={rowAs("slider").min}
+					max={rowAs("slider").max}
+					step={rowAs("slider").step}
+					stops={rowAs("slider").stops}
+					unit={rowAs("slider").unit}
+					onChange={(value) => updateSetting(rowAs("slider").key, value)}
 				/>
 			)}
 
-			{row.kind === "shortcut" && (
-				<SettingShortcut settingKey={row.key} label={row.label} />
+			{kind === "shortcut" && (
+				<SettingShortcut
+					settingKey={rowAs("shortcut").key}
+					label={props.row.label}
+				/>
 			)}
 
-			{row.kind === "usage" && (
+			{kind === "usage" && (
 				<Text class="-translate-y-[0.5px] text-[14px] leading-5 font-normal tabular-nums text-muted-foreground">
 					{storeUsageLabel()}
 				</Text>
 			)}
 
-			{row.kind === "clear-history" && <SettingClearHistory />}
 
-			{row.kind === "accessibility-status" && <SettingAccessibilityStatus />}
+			{kind === "clear-history" && <SettingClearHistory />}
 
-			{row.kind === "accessibility-drag" && <SettingAccessibilityDrag />}
+			{kind === "accessibility-status" && <SettingAccessibilityStatus />}
 
-			{row.kind === "action" && (
+			{kind === "accessibility-drag" && <SettingAccessibilityDrag />}
+
+			{kind === "action" && (
 				<Button
-					accessibilityLabel={row.buttonLabel}
-					onPress={() => runSettingsAction(row.id)}
+					accessibilityLabel={rowAs("action").buttonLabel}
+					onPress={() => runSettingsAction(rowAs("action").id)}
 					class="h-8 items-center justify-center rounded-[8px] px-4 transition-all duration-150 active:scale-[0.97] active:opacity-85 motion-reduce:active:scale-100"
 					classList={{
-						"bg-primary hover:opacity-90": row.emphasis === "primary",
+						"bg-primary hover:opacity-90": isPrimaryAction(),
 						"border border-border/80 bg-card hover:border-border hover:bg-secondary/50":
-							row.emphasis !== "primary",
+							!isPrimaryAction(),
 					}}
 					style={{
 						...easeStyle(),
-						boxShadow:
-							row.emphasis === "primary"
-								? controlPalette().primaryShadow
-								: controlPalette().controlShadow,
+						boxShadow: isPrimaryAction()
+							? controlPalette().primaryShadow
+							: controlPalette().controlShadow,
 					}}
 				>
 					<Text
 						class="-translate-y-[0.5px] text-[14px] leading-5 font-medium"
 						classList={{
-							"text-primary-foreground": row.emphasis === "primary",
-							"text-foreground": row.emphasis !== "primary",
+							"text-primary-foreground": isPrimaryAction(),
+							"text-foreground": !isPrimaryAction(),
 						}}
 					>
-						{row.buttonLabel}
+						{rowAs("action").buttonLabel}
 					</Text>
 				</Button>
 			)}

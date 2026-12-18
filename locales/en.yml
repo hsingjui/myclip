@@ -1,0 +1,250 @@
+common:
+  confirm: Confirm
+  cancel: Cancel
+  unlimited: Unlimited
+  forever: Forever
+
+tray:
+  tooltipShortcutConflict: "MyClip (Shortcut %{shortcut} unavailable)"
+  tooltipPaused: "MyClip (Paused)"
+  openClipboard: Open Clipboard
+  pauseRecording: Pause Recording
+  settings: "Settings…"
+  about: About MyClip
+  quit: Quit MyClip
+
+clipboard:
+  category:
+    all: All
+    pinned: Pinned
+    text: Text
+    image: Image
+    files: Files
+  menu:
+    a11y: Clipboard item actions
+    paste: Paste
+    pastePlain: Paste as Plain Text
+    pastePaths: Paste as Paths
+    copy: Copy
+    pin: Pin
+    unpin: Unpin
+    delete: Delete
+  search: Search
+  empty: No clips yet
+  filesMissing: Missing
+  fileCountOne: 1 item
+  fileCount: "%{count} items"
+  filesSummary: "%{name} (%{count} items)"
+  prevPage: Previous page
+  nextPage: Next page
+  pastePlainAction: Paste as Plain Text
+  settingsAction: Settings
+  pasteFailed: Paste failed
+  copyFailed: Copy failed
+  copiedPressCmdV: "Copied, ⌘V"
+  copiedPressCtrlV: "Copied, Ctrl+V"
+  accessibilityDenied: No Accessibility
+  accessibilityDeniedA11y: Accessibility not granted, press to grant
+
+preview:
+  todayTime: "Today %{time}"
+  yesterdayTime: "Yesterday %{time}"
+  textTruncated: "Content too long; showing first 20,000 characters"
+  imageLoadFailed: Unable to load image
+  copy: Copy
+  paste: Paste
+  pasteTo: "Paste to %{target}"
+  filesFallback: Files
+  lineCountOne: 1 line
+  lineCount: "%{count} lines"
+  charCountOne: 1 char
+  charCount: "%{count} chars"
+
+permissions:
+  status:
+    granted: Granted
+    denied: Not Granted
+    notNeeded: Not Required
+  copiedAccessibilityNotice: "Copied to clipboard. Press ⌘V to paste (Accessibility not granted)"
+  copiedManualNotice: "Copied to clipboard. Paste manually"
+
+onboarding:
+  waiting: "Waiting…"
+  expand: Expand
+  expandA11y: Expand guide
+  skip: Skip
+  dragIconA11y: Drag MyClip app icon
+  dragIntoList: Drag into Accessibility
+  openSystemSettings: Open System Settings
+  staleHint: "Still not working? Remove the old entry or run %{command}"
+  copyCommand: Copy
+  copied: Copied
+  copyResetCommandA11y: Copy reset command
+  grantTitle: Grant Accessibility
+  dragIconToAccessibilityA11y: Drag MyClip app icon to Accessibility
+  grantDescription: Open System Settings, then drag the icon into the Accessibility list
+  later: Later
+  shortcutTitle: Set Quick Menu Shortcut
+  recordShortcutA11y: Record Quick Menu shortcut
+  finish: Done
+
+settings:
+  windowTitle: Settings
+  toolbar:
+    toggleSidebar: Toggle sidebar
+    back: Back
+    forward: Forward
+  resetA11y: "Reset to default: %{label}"
+  nav:
+    general: General
+    quickMenu: Quick Menu
+    paste: Paste
+    storage: Storage
+    permissions: Permissions
+    about: About
+  section:
+    basic: General
+    accessibility: Accessibility
+    popupPreview: Popup & Preview
+    windowStyle: Window Style
+    behavior: Behavior
+    textProcessing: Text Processing
+    recording: Recording
+    autoCleanup: Auto Cleanup
+    spaceAndManualCleanup: Usage & Cleanup
+  row:
+    launchAtLogin: Launch at login silently
+    showMenuBarIcon: Show menu bar icon
+    showTrayIcon: Show tray icon
+    shortcutQuickMenu: Quick Menu shortcut
+    appearance: Appearance
+    language: Language
+    accessibilityStatus: Status
+    accessibilityDrag: Drag icon to grant
+    openAccessibilitySettings: System Accessibility list
+    openAccessibilityGuide: Floating drag guide
+    popupPosition: Popup position
+    fallbackPosition: Fallback position
+    hoverPreview: Preview on hover
+    hoverPreviewDelay: Hover preview delay
+    showItemIndex: Show item numbers
+    rowSpacing: Row spacing
+    backdropMaterial: Backdrop material
+    backdropOpacity: Backdrop opacity
+    defaultAction: Default action
+    moveToTop: Move to top after use
+    pasteAsPlainText: Paste as plain text by default
+    trimWhitespace: Trim surrounding whitespace
+    stripTrackingParams: Strip link tracking parameters
+    autoDeduplicate: Merge duplicate clips
+    saveImages: Save images
+    maxImageBytes: Max size per image
+    saveFiles: Save files
+    retentionDays: Retention period
+    maxItems: Max items
+    maxBytes: Max storage
+    usage: Current usage
+    pruneHistory: Rule-based cleanup
+    clearHistory: Clear history
+  action:
+    openSystemSettings: Open System Settings
+    openGuide: Open Guide
+    dragIntoList: Drag into list
+    dragIntoListA11y: Press and drag icon into Accessibility list
+    copyResetCommand: Copy Reset Command
+    copiedResetCommand: Reset Command Copied
+  option:
+    appearance:
+      system: Follow System
+      light: Light
+      dark: Dark
+    language:
+      system: Follow System
+      zh: 简体中文
+      en: English
+    position:
+      caret: Text cursor
+      mouse: Mouse cursor
+      center: Screen center
+    material:
+      solid: Solid
+      blur: Blur
+      popover: Frost
+      hudWindow: HUD Frost
+      glass: Liquid Glass
+    defaultAction:
+      autoPaste: Auto paste
+      copyOnly: Copy only
+    retentionDays:
+      one: 1 day
+      many: "%{count} days"
+    maxItems:
+      many: "%{count} items"
+    clearRange:
+      oneHour: Last hour
+      today: Today
+      all: All
+  shortcut:
+    pressPrompt: "Press shortcut… (Esc to cancel)"
+    recordA11y: "Record shortcut: %{label}"
+    conflict: Shortcut already in use
+    failure: Failed to register shortcut
+    singleKeyHint: "Only F1–F24 work alone; add a modifier for other keys"
+  storage:
+    usageSummaryOne: "1 item · %{size}"
+    usageSummary: "%{count} items · %{size}"
+    includePinned: Pinned
+    pruneIncludePinnedA11y: Include pinned items in rule-based cleanup
+    clearIncludePinnedA11y: Include pinned items when clearing
+    clearRangeLabel: Clear range
+    prune:
+      idle: Clean Now
+      pending: "Cleaning…"
+      done: Cleaned
+      doneCountOne: Cleaned 1 item
+      doneCount: "Cleaned %{count} items"
+      doneOrphans: Cleaned unused files
+      doneNothing: Nothing to clean
+      error: Cleanup failed
+    clear:
+      idle: Clear
+      pending: "Clearing…"
+      done: Cleared
+      error: Clear failed
+    confirmPrune:
+      title: Clean up history now?
+      description: History will be cleaned according to your current rules. Deleted items cannot be recovered.
+      detailRetention: "Retention period: %{value}"
+      detailMaxItems: "Max items: %{value}"
+      detailMaxBytes: "Max storage: %{value}"
+      detailMaxImageBytes: "Max size per image: %{value}"
+      detailPinned: "Pinned items: %{value}"
+      pinnedInclude: Include in cleanup
+      pinnedKeep: Keep (excluded)
+      warning: Pinned items are included. Matching pinned clips will also be permanently deleted.
+      confirmLabel: Clean Now
+    confirmClear:
+      title: Clear clipboard history?
+      descriptionAll: All clipboard history will be permanently deleted.
+      descriptionOneHour: Clipboard history from the last hour will be permanently deleted.
+      descriptionToday: Clipboard history from today will be permanently deleted.
+      detailRange: "Range: %{value}"
+      detailPinned: "Pinned items: %{value}"
+      pinnedInclude: Clear too
+      pinnedKeep: Keep (excluded)
+      warning: Pinned items are included. Pinned clips in the selected range will also be permanently deleted.
+      confirmLabel: Clear History
+
+about:
+  runtimeInfo: Runtime Info
+  systemEnv: System
+  dataDir: Data Directory
+  openDataDirA11y: Open data directory
+  logDir: Log Directory
+  openLogDirA11y: Open log directory
+  open: Open
+  project: Project
+  links:
+    github: GitHub Repository
+    releases: Releases
+    issues: Report an Issue

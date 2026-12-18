@@ -10,6 +10,7 @@ import {
 	View,
 } from "nsh";
 import { Button, TitleBar } from "nsh/base";
+import { t } from "nsh/i18n";
 import type { ViewRef } from "nsh/types";
 import type {
 	SettingRowDef,
@@ -24,20 +25,20 @@ import {
 	cancelShortcutRecording,
 	canGoBack,
 	canGoForward,
+	getQuickMenuMaterialOptions,
+	getSettingsPageSections,
 	goBackSettingsPage,
 	goForwardSettingsPage,
 	handleShortcutRecordingKeyDown,
 	initSettings,
 	isMacOS,
-	QUICK_MENU_MATERIAL_OPTIONS_MACOS,
 	recordingShortcutKey,
-	SETTINGS_NAV_GROUPS,
-	SETTINGS_PAGES,
 	selectSettingsPage,
 	settingsNavDirection,
 	settingsValues,
 	sidebarOpen,
 	toggleSidebar,
+	visibleSettingsNavItems,
 } from "../core/settings";
 import { Reicon } from "./Icon";
 import {
@@ -95,7 +96,7 @@ function SidebarRevealToggle() {
 		<View style={motion.style}>
 			<ToolbarIconButton
 				icon="sidebar"
-				label="切换侧边栏"
+				label={t("settings.toolbar.toggleSidebar")}
 				onPress={toggleSidebar}
 			/>
 		</View>
@@ -148,13 +149,27 @@ function resolveSettingRow(
 		return null;
 	}
 	if (mac && row.kind === "select" && row.key === "quickMenuBackdropMaterial") {
-		return { ...row, options: QUICK_MENU_MATERIAL_OPTIONS_MACOS };
+		return { ...row, options: getQuickMenuMaterialOptions(true) };
 	}
 	return row;
 }
 
+function settingRowKey(row: SettingRowDef): string {
+	switch (row.kind) {
+		case "action":
+			return `action:${row.id}`;
+		case "usage":
+		case "clear-history":
+		case "accessibility-status":
+		case "accessibility-drag":
+			return row.kind;
+		default:
+			return `${row.kind}:${row.key}`;
+	}
+}
+
 function currentSections(): readonly SettingsSectionDef[] {
-	const sections = SETTINGS_PAGES[activeSettingsPage()];
+	const sections = getSettingsPageSections(activeSettingsPage());
 	const mac = isMacOS();
 	const values = settingsValues();
 	const filtered: SettingsSectionDef[] = [];
@@ -174,12 +189,47 @@ function currentSections(): readonly SettingsSectionDef[] {
 		}
 		if (groups.length > 0) {
 			filtered.push({
+				id: section.id,
 				title: section.title,
 				groups,
 			});
 		}
 	}
 	return filtered;
+}
+
+function SettingsSectionsView() {
+	return (
+		<View class="w-full gap-8">
+			<Each of={currentSections()} key={(section) => section.id}>
+				{(section) => (
+					<View class="gap-3">
+						<Text class="px-1 text-[14px] leading-5 font-medium text-muted-foreground">
+							{section().title}
+						</Text>
+						<View class="gap-3">
+							<Each of={section().groups} key="index">
+								{(group) => (
+									<View class="overflow-hidden rounded-[12px] border border-border/60 bg-muted/70">
+										<Each of={group()} key={settingRowKey}>
+											{(row, index) => (
+												<View>
+													<If when={index() > 0}>
+														<View class="mx-4 h-px bg-border/50" />
+													</If>
+													<SettingRow row={row()} />
+												</View>
+											)}
+										</Each>
+									</View>
+								)}
+							</Each>
+						</View>
+					</View>
+				)}
+			</Each>
+		</View>
+	);
 }
 
 export function SettingsView() {
@@ -275,7 +325,7 @@ export function SettingsView() {
 						<View class="flex-1 flex-row items-center justify-end px-3">
 							<ToolbarIconButton
 								icon="sidebar"
-								label="切换侧边栏"
+								label={t("settings.toolbar.toggleSidebar")}
 								onPress={toggleSidebar}
 							/>
 						</View>
@@ -283,59 +333,55 @@ export function SettingsView() {
 
 					<Scroll
 						class="min-h-0 flex-1"
-						contentClass="gap-4 px-3 pt-1 pb-4"
+						contentClass="px-3 pt-1 pb-3"
 						scrollbar={false}
 					>
-						<Each of={SETTINGS_NAV_GROUPS}>
-							{(group) => (
-								<View class="gap-1">
-									<Each of={group()} key={(item) => item.id}>
-										{(item) => {
-											const selected = () => activeSettingsPage() === item().id;
-											return (
-												<Button
-													selected={selected()}
-													role="tab"
-													accessibilityLabel={item().label}
-													onPress={() => selectSettingsPage(item().id)}
-													class="h-9 flex-row items-center gap-2 rounded-[8px] px-3 transition-all duration-150 active:scale-[0.985] motion-reduce:active:scale-100"
-													classList={{
-														"bg-sidebar-accent": selected(),
-														"hover:bg-sidebar-accent/60": !selected(),
-													}}
-													style={easeStyle()}
-												>
-													<View
-														class="transition-transform duration-150 motion-reduce:scale-100"
-														classList={{
-															"scale-105": selected(),
-															"scale-100": !selected(),
-														}}
-														style={easeStyle()}
-													>
-														<Reicon
-															name={item().icon}
-															color={NAV_ICON_COLORS[item().id][colorScheme()]}
-														/>
-													</View>
-													<Text
-														class="-translate-y-[0.5px] text-[14px] leading-5 transition-colors duration-150"
-														classList={{
-															"font-medium text-foreground": selected(),
-															"font-normal text-sidebar-foreground":
-																!selected(),
-														}}
-														style={easeStyle()}
-													>
-														{item().label}
-													</Text>
-												</Button>
-											);
-										}}
-									</Each>
-								</View>
-							)}
-						</Each>
+						<View class="gap-1">
+							<Each of={visibleSettingsNavItems()} key={(item) => item.id}>
+								{(item) => {
+									const selected = () => activeSettingsPage() === item().id;
+									return (
+										<Button
+											testID={`settings-nav-${item().id}`}
+											selected={selected()}
+											role="tab"
+											accessibilityLabel={item().label}
+											onPress={() => selectSettingsPage(item().id)}
+											class="h-9 flex-row items-center gap-2 rounded-[8px] px-3 transition-all duration-150 active:scale-[0.985] motion-reduce:active:scale-100"
+											classList={{
+												"bg-sidebar-accent": selected(),
+												"hover:bg-sidebar-accent/60": !selected(),
+											}}
+											style={easeStyle()}
+										>
+											<View
+												class="transition-transform duration-150 motion-reduce:scale-100"
+												classList={{
+													"scale-105": selected(),
+													"scale-100": !selected(),
+												}}
+												style={easeStyle()}
+											>
+												<Reicon
+													name={item().icon}
+													color={NAV_ICON_COLORS[item().id][colorScheme()]}
+												/>
+											</View>
+											<Text
+												class="-translate-y-[0.5px] text-[14px] leading-5 transition-colors duration-150"
+												classList={{
+													"font-medium text-foreground": selected(),
+													"font-normal text-sidebar-foreground": !selected(),
+												}}
+												style={easeStyle()}
+											>
+												{item().label}
+											</Text>
+										</Button>
+									);
+								}}
+							</Each>
+						</View>
 					</Scroll>
 				</View>
 			</View>
@@ -349,13 +395,13 @@ export function SettingsView() {
 							</If>
 							<ToolbarIconButton
 								icon="chevron-left"
-								label="后退"
+								label={t("settings.toolbar.back")}
 								disabled={!canGoBack()}
 								onPress={goBackSettingsPage}
 							/>
 							<ToolbarIconButton
 								icon="chevron-right"
-								label="前进"
+								label={t("settings.toolbar.forward")}
 								disabled={!canGoForward()}
 								onPress={goForwardSettingsPage}
 							/>
@@ -373,33 +419,7 @@ export function SettingsView() {
 					contentClass="px-8 pt-4 pb-12"
 				>
 					<View class="w-full gap-8" style={contentMotion.style}>
-						<Each of={currentSections()} key={(section) => section.title}>
-							{(section) => (
-								<View class="gap-3">
-									<Text class="px-1 text-[14px] leading-5 font-medium text-muted-foreground">
-										{section().title}
-									</Text>
-									<View class="gap-3">
-										<Each of={section().groups}>
-											{(group) => (
-												<View class="overflow-hidden rounded-[12px] border border-border/60 bg-muted/70">
-													<Each of={group()}>
-														{(row, index) => (
-															<View>
-																<If when={index() > 0}>
-																	<View class="mx-4 h-px bg-border/50" />
-																</If>
-																<SettingRow row={row()} />
-															</View>
-														)}
-													</Each>
-												</View>
-											)}
-										</Each>
-									</View>
-								</View>
-							)}
-						</Each>
+						<SettingsSectionsView />
 					</View>
 				</Scroll>
 			</View>

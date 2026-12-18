@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, mount, platform, setTheme } from "nsh";
 import { Application, isAvailable, Window } from "nsh/desktop";
+import { t } from "nsh/i18n";
 import nshConfig from "./nsh.json";
 import {
 	fetchPickerPage,
@@ -39,11 +40,14 @@ import {
 	settingsWindowOpen,
 	unregisterQuickMenuShortcut,
 } from "./src/core/settings";
+import { createLogger, logFilePath } from "./src/core/logger";
 import { setupTray } from "./src/core/tray";
 import { ClipboardView } from "./src/ui/ClipboardView";
 import { OnboardingView } from "./src/ui/OnboardingView";
 import { PreviewView } from "./src/ui/PreviewView";
 import { SettingsView } from "./src/ui/SettingsView";
+
+const log = createLogger("app");
 
 function App() {
 	if (platform.os === "macos") {
@@ -59,8 +63,6 @@ function App() {
 		});
 	}
 
-	settingsWindowOpen.set(false);
-
 	if (isAvailable) {
 		Application.setQuitMode("explicit");
 		setupTray();
@@ -73,6 +75,9 @@ function App() {
 
 		const stopReopen = Application.on("reopen", () => {
 			showPicker();
+		});
+		const stopQuit = Application.on("quit", () => {
+			log.info("quitting");
 		});
 
 		effect(() => {
@@ -108,6 +113,7 @@ function App() {
 
 		cleanup(() => {
 			stopReopen();
+			stopQuit();
 			cancelShortcutRecording();
 			teardownWindowsPickerHooks();
 			unregisterQuickMenuShortcut();
@@ -187,7 +193,7 @@ function App() {
 						cancelShortcutRecording();
 					}
 				}}
-				title="设置"
+				title={t("settings.windowTitle")}
 				titleBar={{ style: "hidden", height: 48 }}
 				defaultSize={{ width: 840, height: 640 }}
 				minSize={{ width: 680, height: 480 }}

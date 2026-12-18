@@ -11,13 +11,6 @@ import type {
 	StoreUsage,
 } from "../types";
 
-export const DEFAULT_STORE_LIMITS: StoreLimits = {
-	maxAgeDays: 30,
-	maxCount: 1000,
-	maxBytes: 1024 * 1024 * 1024,
-	maxImageBytes: 20 * 1024 * 1024,
-};
-
 export function listClips(query: ClipListQuery): Promise<ClipListResult> {
 	return Store.list(query);
 }
