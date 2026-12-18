@@ -32,6 +32,7 @@ import {
 	ONBOARDING_FULL_SIZE,
 	onboardingCompact,
 	onboardingOpen,
+	presentOnboardingWindow,
 	setPermissionsSettingsVisible,
 } from "./src/core/permissions";
 import {
@@ -234,6 +235,7 @@ function App() {
 			<Window
 				id="onboarding"
 				open={onboardingOpen()}
+				ref={presentOnboardingWindow}
 				onOpenChange={(event) => {
 					if (!event.open) {
 						cancelShortcutRecording();

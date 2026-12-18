@@ -8,7 +8,7 @@ import {
 	signal,
 	Storage,
 } from "nsh";
-import { displays, isAvailable, Window } from "nsh/desktop";
+import { displays, isAvailable, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import type { Bounds } from "nsh/types";
 import nshConfig from "../../nsh.json";
@@ -168,11 +168,11 @@ export function computeCompactOnboardingBounds(
 	};
 }
 
-function applyOnboardingWindowLayout(compact: boolean, animated = false): void {
-	if (!isAvailable) {
-		return;
-	}
-	const win = Window.get("onboarding");
+function applyOnboardingWindowLayout(
+	compact: boolean,
+	animated = false,
+	win = isAvailable ? Window.get("onboarding") : null,
+): void {
 	if (!win) {
 		return;
 	}
@@ -310,6 +310,11 @@ export async function initPermissions(): Promise<void> {
 	}
 }
 
+export function presentOnboardingWindow(win: WindowRef): void {
+	applyOnboardingWindowLayout(onboardingCompact(), false, win);
+	win.focus();
+}
+
 export function openOnboarding(
 	trigger: OnboardingTrigger = "settings",
 	compact = false,
@@ -317,6 +322,7 @@ export function openOnboarding(
 	if (platform.os !== "macos") {
 		return;
 	}
+	const win = isAvailable ? Window.get("onboarding") : null;
 	batch(() => {
 		onboardingTrigger.set(trigger);
 		onboardingStep.set("accessibility");
@@ -325,9 +331,8 @@ export function openOnboarding(
 		tccCommandCopied.set(false);
 	});
 	void refreshAccessibilityStatus();
-	applyOnboardingWindowLayout(compact);
-	if (isAvailable) {
-		Window.get("onboarding")?.focus();
+	if (win) {
+		presentOnboardingWindow(win);
 	}
 }
 
