@@ -216,6 +216,8 @@ export const pickerBounds = computed<Bounds>(() => {
 });
 
 let requestSeq = 0;
+/** Page that `clipItems` currently holds; `pageIndex` moves ahead of it while a fetch is in flight. */
+let loadedPageIndex = 0;
 let previewRequestSeq = 0;
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let hoverPreviewTimer: ReturnType<typeof setTimeout> | null = null;
@@ -591,6 +593,7 @@ export async function fetchPickerPage(
 				listTransitionDirection.set(options.transition);
 				listTransitionVersion.update((v) => v + 1);
 			}
+			loadedPageIndex = currentPage;
 			clipItems.set(result.items);
 			totalClips.set(result.total);
 			// Hidden warm refreshes skip the file-existence check; showing the picker re-fetches.
@@ -611,8 +614,8 @@ export async function fetchPickerPage(
 			}
 		});
 	} catch {
-		if (seq !== requestSeq) {
-			return;
+		if (seq === requestSeq) {
+			pageIndex.set(loadedPageIndex);
 		}
 	}
 }

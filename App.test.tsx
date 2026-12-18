@@ -1273,6 +1273,33 @@ describe("settings pages & runtime wiring", () => {
 		expect(app.texts()).toContain("清空历史");
 		expect(app.texts()).not.toContain("清空失败");
 	});
+
+	test("rolls the page back when a page fetch fails", async () => {
+		const stub = createStoreStub(makeSampleClips());
+		const offsets: number[] = [];
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			modules: {
+				...stub.modules,
+				"myclip-core": {
+					...stub.modules["myclip-core"],
+					"Store.list": (query: ClipListQuery) => {
+						offsets.push(query.offset ?? 0);
+						if ((query.offset ?? 0) > 0) {
+							throw new Error("busy");
+						}
+						return stub.modules["myclip-core"]["Store.list"](query);
+					},
+				},
+			},
+		});
+
+		await app.reopen();
+		offsets.length = 0;
+		await app.keyboard.press("tab");
+		await app.keyboard.press("tab");
+		expect(offsets).toEqual([10, 10]);
+	});
 });
 
 async function openSettingsFromPicker(app: Awaited<ReturnType<typeof open>>) {
