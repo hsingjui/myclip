@@ -16,27 +16,20 @@ import type { ViewRef } from "nsh/types";
 import { formatShortVersion, getAboutMetadata } from "../core/about";
 import { getAppUpdater } from "../core/updater";
 import type {
-	SettingRowDef,
 	SettingsConfirmRequest,
-	SettingsIconName,
 	SettingsPageId,
-	SettingsSectionDef,
 	SettingsValues,
 } from "../core/settings";
 import {
-	activeSettingsNavItem,
 	activeSettingsPage,
 	cancelShortcutRecording,
 	canGoBack,
 	canGoForward,
 	confirmSettingsAction,
 	dismissSettingsConfirm,
-	getQuickMenuMaterialOptions,
-	getSettingsPageSections,
 	goBackSettingsPage,
 	goForwardSettingsPage,
 	handleShortcutRecordingKeyDown,
-	initSettings,
 	isMacOS,
 	pendingSettingsConfirm,
 	recordingShortcutKey,
@@ -45,12 +38,10 @@ import {
 	settingsValues,
 	sidebarOpen,
 	toggleSidebar,
-	visibleSettingsNavItems,
 } from "../core/settings";
 import { AboutView } from "./AboutView";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Reicon } from "./Icon";
-import { UpdateDialog } from "./UpdateDialog";
 import {
 	animateLayoutEase,
 	DURATION_MICRO,
@@ -62,6 +53,18 @@ import {
 	playEnter,
 } from "./motion";
 import { SettingRow } from "./SettingsControls";
+import type {
+	SettingRowDef,
+	SettingsIconName,
+	SettingsSectionDef,
+} from "./settings/schema";
+import {
+	activeSettingsNavItem,
+	getQuickMenuMaterialOptions,
+	getSettingsPageSections,
+	visibleSettingsNavItems,
+} from "./settings/schema";
+import { UpdateDialog } from "./UpdateDialog";
 
 const NAV_ICON_COLORS: Record<SettingsPageId, { light: string; dark: string }> =
 	{
@@ -245,8 +248,6 @@ function SettingsSectionsView() {
 }
 
 export function SettingsView() {
-	void initSettings();
-
 	let rootRef: ViewRef | undefined;
 	const contentMotion = createMotion();
 	const titleMotion = createMotion();

@@ -53,10 +53,7 @@ export function setStoreLimits(opts: StoreLimits): Promise<void> {
 }
 
 export function setStoreCaptureOptions(opts: CaptureOptions): void {
-	const store = Store as typeof Store & {
-		setCaptureOptions?: (options: CaptureOptions) => void;
-	};
-	store.setCaptureOptions?.(opts);
+	Store.setCaptureOptions(opts);
 }
 
 export function setStorePaused(paused: boolean): void {

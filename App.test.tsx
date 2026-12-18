@@ -159,6 +159,7 @@ function createStoreStub(initialItems: ClipItem[]) {
 
 	const modules = {
 		"myclip-core": {
+			"Capture.start": () => {},
 			"Store.list": (query: ClipListQuery) => {
 				listCalls.push(query);
 				const filtered = filterItems(query);

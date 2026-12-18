@@ -13,6 +13,7 @@ pub mod store;
 #[native_module("myclip-core")]
 fn native(registry: &mut Registry) {
     registry.module::<store::Store>();
+    registry.module::<capture::Capture>();
     registry.module::<paste::Paste>();
     registry.module::<hotkey::Hotkey>();
 }

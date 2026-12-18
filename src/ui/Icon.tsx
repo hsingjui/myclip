@@ -21,7 +21,6 @@ import settingsIcon from "../../assets/icons/settings.svg";
 import shieldIcon from "../../assets/icons/shield.svg";
 import sidebarIcon from "../../assets/icons/sidebar.svg";
 import storageIcon from "../../assets/icons/storage.svg";
-import type { SettingsIconName } from "../core/settings";
 
 const ICONS = {
 	settings: settingsIcon,
@@ -45,7 +44,7 @@ const ICONS = {
 	"key-shift": keyShiftIcon,
 	"key-tab": keyTabIcon,
 	"arrow-up-right": arrowUpRightIcon,
-} satisfies Record<SettingsIconName, ImageAsset> & Record<string, ImageAsset>;
+} satisfies Record<string, ImageAsset>;
 
 export type IconName = keyof typeof ICONS;
 

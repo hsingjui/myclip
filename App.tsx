@@ -24,6 +24,7 @@ import {
 	togglePicker,
 } from "./src/core/clipboard";
 import { raiseWindowsPicker } from "./src/core/hotkey";
+import { createLogger, logFilePath } from "./src/core/logger";
 import {
 	cleanupPermissions,
 	closeOnboarding,
@@ -38,15 +39,19 @@ import {
 	usesCustomPopupShadow,
 } from "./src/core/positioning";
 import {
-	activeSettingsPage,
 	bindQuickMenuShortcutHandler,
+	initSettings,
+	syncCaptureOptions,
+} from "./src/core/preferences";
+import { startRecording } from "./src/core/recording";
+import {
+	activeSettingsPage,
 	cancelShortcutRecording,
 	dismissSettingsConfirm,
-	initSettings,
 	settingsWindowOpen,
+	subscribeStoreUsage,
 	unregisterQuickMenuShortcut,
 } from "./src/core/settings";
-import { createLogger, logFilePath } from "./src/core/logger";
 import { setupTray } from "./src/core/tray";
 import { disposeAppUpdater, initAppUpdater } from "./src/core/updater";
 import { ClipboardView } from "./src/ui/ClipboardView";
@@ -76,16 +81,21 @@ function App() {
 		});
 	}
 
+	const preferencesReady = initSettings();
 	if (isAvailable) {
 		Application.setQuitMode("explicit");
 		initAppUpdater();
 		setupTray();
 
-		void initSettings().then(() =>
-			bindQuickMenuShortcutHandler(() => {
+		const stopStoreUsage = subscribeStoreUsage();
+		let disposed = false;
+		void preferencesReady.then(() => {
+			if (disposed) return;
+			if (syncCaptureOptions()) startRecording();
+			return bindQuickMenuShortcutHandler(() => {
 				togglePicker();
-			}),
-		);
+			});
+		});
 
 		const stopReopen = Application.on("reopen", () => {
 			showPicker();
@@ -126,6 +136,8 @@ function App() {
 		});
 
 		cleanup(() => {
+			disposed = true;
+			stopStoreUsage();
 			stopReopen();
 			stopQuit();
 			cancelShortcutRecording();

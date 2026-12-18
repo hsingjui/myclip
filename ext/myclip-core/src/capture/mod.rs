@@ -11,9 +11,11 @@ pub mod watcher;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
-use crate::store::db::StoreEngine;
+use nsh_core::prelude::*;
+
+use crate::store::global_store;
 
 pub use self::{
     processor::{
@@ -26,22 +28,29 @@ pub use self::{
 
 static GLOBAL_CAPTURE: OnceLock<Option<CaptureService>> = OnceLock::new();
 
-/// Ensures the process-wide clipboard capture watcher is started for `store`.
-///
-/// Fails soft if the host environment has no accessible clipboard service or if
-/// `MYCLIP_DISABLE_CAPTURE=1` is set.
-pub fn ensure_global_capture(store: Arc<StoreEngine>) {
-    if std::env::var_os("MYCLIP_DISABLE_CAPTURE").is_some() {
-        return;
+/// Native clipboard capture lifecycle exported to TypeScript as `Capture`.
+#[module]
+pub struct Capture;
+
+#[module]
+impl Capture {
+    /// Starts the process-wide clipboard watcher after capture preferences have been applied.
+    /// Does nothing when `MYCLIP_DISABLE_CAPTURE` is set and logs unavailable clipboard services.
+    pub fn start() -> Result<(), JsError> {
+        if std::env::var_os("MYCLIP_DISABLE_CAPTURE").is_some() {
+            return Ok(());
+        }
+        let store = global_store()?;
+        GLOBAL_CAPTURE.get_or_init(|| match CaptureService::start(store) {
+            Ok(service) => {
+                log::info!("clipboard capture started");
+                Some(service)
+            }
+            Err(err) => {
+                log::error!("clipboard capture unavailable: {err}");
+                None
+            }
+        });
+        Ok(())
     }
-    let _ = GLOBAL_CAPTURE.get_or_init(|| match CaptureService::start(store) {
-        Ok(service) => {
-            log::info!("clipboard capture started");
-            Some(service)
-        }
-        Err(err) => {
-            log::error!("clipboard capture unavailable: {err}");
-            None
-        }
-    });
 }
