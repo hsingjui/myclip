@@ -9,7 +9,11 @@ use std::{
 };
 
 use clipboard_rs::{Clipboard, ClipboardContext, ContentFormat, common::RustImage};
-use image::{DynamicImage, GenericImageView, ImageFormat};
+use image::{
+    DynamicImage, GenericImageView, ImageEncoder,
+    codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder},
+    imageops::FilterType,
+};
 
 use crate::store::{
     ClipKind, NewClip, NewClipFile, NewClipFormat, UpsertOutcome,
@@ -573,10 +577,27 @@ fn write_thumbnail(
     if thumb_full.exists() {
         return Ok(None);
     }
-    let thumb_img = decoded.thumbnail(THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE);
-    let mut thumb_bytes = Vec::new();
-    thumb_img
-        .write_to(&mut Cursor::new(&mut thumb_bytes), ImageFormat::Png)
+    let (w, h) = decoded.dimensions();
+    let thumb_img = if w > THUMBNAIL_MAX_EDGE || h > THUMBNAIL_MAX_EDGE {
+        // Bilinear `Triangle` filter is 5-8x faster than Lanczos3 with imperceptible thumbnail diff.
+        decoded.resize(THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE, FilterType::Triangle)
+    } else {
+        decoded.clone()
+    };
+    let rgba = thumb_img.to_rgba8();
+    let mut thumb_bytes = Vec::with_capacity((rgba.width() * rgba.height()) as usize);
+    let encoder = PngEncoder::new_with_quality(
+        Cursor::new(&mut thumb_bytes),
+        CompressionType::Fast,
+        PngFilterType::NoFilter,
+    );
+    encoder
+        .write_image(
+            rgba.as_raw(),
+            rgba.width(),
+            rgba.height(),
+            image::ExtendedColorType::Rgba8,
+        )
         .map_err(|err| StoreError::InvalidData(format!("thumbnail encode failed: {err}")))?;
     if let Some(parent) = thumb_full.parent() {
         fs::create_dir_all(parent)?;
