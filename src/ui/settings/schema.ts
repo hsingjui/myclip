@@ -340,6 +340,15 @@ export function getSettingsPageSections(
 					groups: [
 						[
 							{
+								kind: "select",
+								key: "quickMenuPageSize",
+								label: t("settings.row.defaultItemCount"),
+								options: [
+									{ value: "5", title: "5" },
+									{ value: "10", title: "10" },
+								],
+							},
+							{
 								kind: "switch",
 								key: "listShowItemIndex",
 								label: t("settings.row.showItemIndex"),

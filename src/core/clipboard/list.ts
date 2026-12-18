@@ -1,4 +1,4 @@
-import { batch } from "nsh";
+import { batch, effect, untracked } from "nsh";
 import type { ClipFilter } from "../../types";
 import { refreshMissingFiles } from "../fileStatus";
 import { createLogger } from "../logger";
@@ -16,10 +16,10 @@ import {
 	listMutationVersion,
 	listTransitionDirection,
 	listTransitionVersion,
-	PAGE_SIZE,
 	PICKER_CATEGORIES,
 	type PickerCategory,
 	pageIndex,
+	pickerPageSize,
 	pickerVisible,
 	previewItem,
 	SEARCH_DEBOUNCE_MS,
@@ -66,6 +66,7 @@ export async function fetchPickerPage(
 ): Promise<void> {
 	const seq = ++requestSeq;
 	const currentPage = pageIndex();
+	const pageSize = pickerPageSize();
 	const trimmedQuery = searchQuery().trim();
 	const filter = categoryToFilter(activeCategory());
 
@@ -73,13 +74,13 @@ export async function fetchPickerPage(
 		const result = await listClips({
 			query: trimmedQuery.length > 0 ? trimmedQuery : undefined,
 			filter,
-			limit: PAGE_SIZE,
-			offset: currentPage * PAGE_SIZE,
+			limit: pageSize,
+			offset: currentPage * pageSize,
 		});
 		if (seq !== requestSeq) {
 			return;
 		}
-		const maxPage = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
+		const maxPage = Math.max(0, Math.ceil(result.total / pageSize) - 1);
 		if (currentPage > maxPage && result.total > 0) {
 			pageIndex.set(maxPage);
 			await fetchPickerPage(select, options);
@@ -123,6 +124,25 @@ export async function fetchPickerPage(
 			pageIndex.set(loadedPageIndex);
 		}
 	}
+}
+
+export function watchPickerPageSize(): void {
+	effect(() => {
+		const pageSize = pickerPageSize();
+		untracked(() => {
+			batch(() => {
+				pageIndex.set(0);
+				selectedIndex.set(0);
+				if (loadedPageIndex !== 0) {
+					loadedPageIndex = 0;
+					clipItems.set([]);
+				} else if (clipItems().length > pageSize) {
+					clipItems.set(clipItems().slice(0, pageSize));
+				}
+			});
+			void fetchPickerPage("first");
+		});
+	});
 }
 
 export function setSearchInput(value: string, cursor?: number): void {

@@ -25,6 +25,7 @@ export interface SettingsValues {
 	quickMenuHoverPreview: boolean;
 	quickMenuHoverPreviewDelay: number;
 	quickMenuMoveToTopAfterUse: boolean;
+	quickMenuPageSize: string;
 	quickMenuRowSpacing: number;
 	quickMenuBackdropMaterial: string;
 	quickMenuBackdropOpacity: number;
@@ -60,6 +61,7 @@ export const DEFAULT_SETTINGS: SettingsValues = {
 	quickMenuHoverPreview: true,
 	quickMenuHoverPreviewDelay: 400,
 	quickMenuMoveToTopAfterUse: true,
+	quickMenuPageSize: "10",
 	quickMenuRowSpacing: 4,
 	quickMenuBackdropMaterial: "solid",
 	quickMenuBackdropOpacity: 70,
@@ -166,6 +168,9 @@ export function syncPasteBehavior(
 
 export async function initSettings(): Promise<void> {
 	const loaded = await readStoredSettings(DEFAULT_SETTINGS);
+	if (loaded.quickMenuPageSize !== "5" && loaded.quickMenuPageSize !== "10") {
+		loaded.quickMenuPageSize = DEFAULT_SETTINGS.quickMenuPageSize;
+	}
 	try {
 		loaded.launchAtLogin = await Application.launchAtLogin();
 	} catch {

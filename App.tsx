@@ -8,7 +8,6 @@ import {
 	getAboutMetadata,
 } from "./src/core/about";
 import {
-	fetchPickerPage,
 	handlePickerBoundsChange,
 	handlePickerFocusChange,
 	pickerBaseSize,
@@ -22,6 +21,7 @@ import {
 	syncWindowsPickerHooks,
 	teardownWindowsPickerHooks,
 	togglePicker,
+	watchPickerPageSize,
 } from "./src/core/clipboard";
 import { raiseWindowsPicker } from "./src/core/hotkey";
 import { createLogger, logFilePath } from "./src/core/logger";
@@ -159,7 +159,7 @@ function App() {
 		cleanupPermissions();
 	});
 
-	void fetchPickerPage("first");
+	watchPickerPageSize();
 
 	return (
 		<>

@@ -33,6 +33,7 @@ export {
 	setSearchInputFocused,
 	shiftCategory,
 	subscribePickerStoreChanges,
+	watchPickerPageSize,
 } from "./clipboard/list";
 export {
 	cancelHoverPreview,
@@ -64,7 +65,6 @@ export {
 	listTransitionVersion,
 	MACOS_CLIP_IMAGE_ROW_HEIGHT,
 	MACOS_PICKER_SIZE,
-	PAGE_SIZE,
 	PICKER_CATEGORIES,
 	PICKER_SIZE,
 	PREVIEW_FOOTER_HEIGHT,

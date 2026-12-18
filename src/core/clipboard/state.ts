@@ -10,7 +10,7 @@ import { settingsValues } from "../preferences";
 
 export { hasImageThumbnail };
 
-export const PAGE_SIZE = 10;
+const DEFAULT_PAGE_SIZE = 10;
 export const SEARCH_DEBOUNCE_MS = 16;
 export const CLIP_ROW_HEIGHT = 34;
 export const CLIP_IMAGE_ROW_HEIGHT = 48;
@@ -26,12 +26,25 @@ export function clipImageRowHeight(): number {
 		: CLIP_IMAGE_ROW_HEIGHT;
 }
 
+export const pickerPageSize = computed(() =>
+	settingsValues().quickMenuPageSize === "5" ? 5 : DEFAULT_PAGE_SIZE,
+);
+
 export function pickerBaseSize(): Size {
-	return platform.os === "macos" ? MACOS_PICKER_SIZE : PICKER_SIZE;
+	const base = platform.os === "macos" ? MACOS_PICKER_SIZE : PICKER_SIZE;
+	return {
+		width: base.width,
+		height:
+			base.height + (pickerPageSize() - DEFAULT_PAGE_SIZE) * CLIP_ROW_HEIGHT,
+	};
+}
+
+function listVerticalPadding(): number {
+	return platform.os === "macos" ? 10 : 12;
 }
 
 export function baseListHeight(): number {
-	return PAGE_SIZE * CLIP_ROW_HEIGHT + (platform.os === "macos" ? 10 : 12);
+	return pickerPageSize() * CLIP_ROW_HEIGHT + listVerticalPadding();
 }
 
 export function rowIndexToDigit(index: number): number {
@@ -131,7 +144,7 @@ export const pickerFooterVisible = computed(
 );
 
 export const totalPages = computed(() =>
-	Math.max(1, Math.ceil(totalClips() / PAGE_SIZE)),
+	Math.max(1, Math.ceil(totalClips() / pickerPageSize())),
 );
 
 export function selectedClip(): ClipItem | null {

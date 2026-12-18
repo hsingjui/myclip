@@ -125,6 +125,7 @@ settings:
     fallbackPosition: Fallback position
     hoverPreview: Preview on hover
     hoverPreviewDelay: Hover preview delay
+    defaultItemCount: Default items per page
     showItemIndex: Show item numbers
     rowSpacing: Row spacing
     backdropMaterial: Backdrop material

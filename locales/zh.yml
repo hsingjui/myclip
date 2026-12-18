@@ -125,6 +125,7 @@ settings:
     fallbackPosition: 备用位置
     hoverPreview: 鼠标悬停时自动预览
     hoverPreviewDelay: 悬停预览延迟
+    defaultItemCount: 默认展示数量
     showItemIndex: 显示快速选择序号
     rowSpacing: 行间距
     backdropMaterial: 背景材质
