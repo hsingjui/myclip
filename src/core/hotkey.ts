@@ -71,14 +71,6 @@ export function onOutsidePickerPress(
 }
 
 /**
- * Windows keeps the picker non-activating (`WS_EX_NOACTIVATE`) across both browse
- * and search modes so focus-sensitive popups (e.g. uTools, Explorer rename) stay open.
- */
-export function isPickerFocusable(_isSearchMode: boolean, os: string): boolean {
-	return os !== "windows";
-}
-
-/**
  * Returns `true` on Windows when a shortcut contains a Win/Meta/Super modifier
  * (e.g. `meta+v`, `win+v`) that Windows reserves and must be intercepted via
  * `Hotkey.setSystemShortcut` (`WH_KEYBOARD_LL`) instead of `GlobalShortcut`.

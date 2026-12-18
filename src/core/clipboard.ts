@@ -48,9 +48,7 @@ const log = createLogger("clipboard");
 
 export const PAGE_SIZE = 10;
 export const SEARCH_DEBOUNCE_MS = 16;
-export const HOVER_PREVIEW_DELAY_MS = 350;
 const PREVIEW_CACHE_MAX = 32;
-export const DEFAULT_SUMMON_SHORTCUT = "mod+shift+v";
 export const CLIP_ROW_HEIGHT = 34;
 export const CLIP_IMAGE_ROW_HEIGHT = 48;
 export const MACOS_CLIP_IMAGE_ROW_HEIGHT = 44;
@@ -104,12 +102,6 @@ export const PICKER_CATEGORIES: readonly PickerCategoryOption[] = [
 	{ id: "files", labelKey: "clipboard.category.files" },
 ];
 
-export interface PickerActionRecord {
-	type: "paste" | "copy";
-	id: number;
-	plain?: boolean;
-}
-
 export type ListTransitionDirection =
 	| "none"
 	| "next"
@@ -136,7 +128,20 @@ export const previewDetail = signal<ClipPreview | null>(null);
 export const targetAppName = signal<string | null>(null);
 const pickerOrigin = signal<Point>({ x: 0, y: 0 });
 export const recordingPaused = signal(false);
-export const shortcutConflict = signal<string | null>(null);
+const pickerActionErrorKind = signal<"paste" | "copy" | null>(null);
+export const pickerActionError = computed(() => {
+	switch (pickerActionErrorKind()) {
+		case "paste":
+			return t("clipboard.pasteFailed");
+		case "copy":
+			return t("clipboard.copyFailed");
+		default:
+			return null;
+	}
+});
+export function clearPickerActionError(): void {
+	pickerActionErrorKind.set(null);
+}
 export const rowContextMenu = signal<{
 	position: Point;
 	actions: { id: string; label: string; run: () => void }[];
@@ -145,11 +150,11 @@ export const rowContextMenuIndex = signal(-1);
 const contextMenuOpen = computed(() => rowContextMenu() !== null);
 const pickerHovered = signal(false);
 const pickerFooterClosing = signal(false);
-export const lastPickerAction = signal<PickerActionRecord | null>(null);
 
 export const pickerFooterExpanded = computed(
 	() =>
 		pickerHovered() ||
+		pickerActionError() !== null ||
 		pasteFallbackNotice() !== null ||
 		isAccessibilityDenied(),
 );
@@ -259,11 +264,11 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let hoverPreviewTimer: ReturnType<typeof setTimeout> | null = null;
 let pickerHoverLeaveTimer: ReturnType<typeof setTimeout> | null = null;
 let pickerFooterShrinkTimer: ReturnType<typeof setTimeout> | null = null;
-let lastCapturedApp: string | null = null;
 let lastAppliedPickerBounds: Bounds | null = null;
 let previewWindowShown = false;
 let stopOutsidePress: (() => void) | null = null;
 let browseKeysCaptured = false;
+let pendingClipboardActions = 0;
 const clipListOffsetY = signal(0);
 const rowBoundsMap = new Map<number, { y: number; height: number }>();
 export const clipRowBoundsVersion = signal(0);
@@ -272,10 +277,6 @@ export function getClipRowBounds(
 	index: number,
 ): { y: number; height: number } | undefined {
 	return rowBoundsMap.get(index);
-}
-
-export function getLastCapturedApp(): string | null {
-	return lastCapturedApp;
 }
 
 export function fallbackAppDisplayName(
@@ -457,7 +458,7 @@ export function scheduleHoverPreview(index: number): void {
 			return;
 		}
 		const current = clipItems()[index];
-		if (!current) {
+		if (current?.id !== item.id || selectedIndex() !== index) {
 			return;
 		}
 		setActivePreview(current);
@@ -649,13 +650,16 @@ export async function fetchPickerPage(
 		if (seq !== requestSeq) {
 			return;
 		}
-		if (currentPage > 0 && result.items.length === 0 && result.total > 0) {
-			const maxPage = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
+		const maxPage = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
+		if (currentPage > maxPage && result.total > 0) {
 			pageIndex.set(maxPage);
 			await fetchPickerPage(select, options);
 			return;
 		}
 		batch(() => {
+			if (result.total === 0) {
+				pageIndex.set(0);
+			}
 			rowBoundsMap.clear();
 			if (options?.animateMutation) {
 				listMutationVersion.update((v) => v + 1);
@@ -693,6 +697,7 @@ export async function fetchPickerPage(
 }
 
 export function setSearchInput(value: string, cursor?: number): void {
+	requestSeq += 1;
 	clearSearchTimer();
 	cancelHoverPreview();
 	const charLen = Array.from(value).length;
@@ -833,15 +838,13 @@ export function shiftCategory(delta: -1 | 1): void {
 }
 
 export function selectIndex(index: number): void {
-	const items = clipItems();
-	if (items.length === 0) {
-		selectedIndex.set(0);
+	const item = clipItems()[index];
+	if (!item) {
 		return;
 	}
-	const clamped = Math.max(0, Math.min(items.length - 1, index));
-	selectedIndex.set(clamped);
+	selectedIndex.set(index);
 	if (previewItem() !== null) {
-		setActivePreview(items[clamped] ?? null);
+		setActivePreview(item);
 	}
 }
 
@@ -949,6 +952,7 @@ export function setPickerHovered(hovered: boolean): void {
 }
 
 export function hidePicker(): void {
+	requestSeq += 1;
 	clearSearchTimer();
 	cancelHoverPreview();
 	clearPickerHoverLeaveTimer();
@@ -963,14 +967,22 @@ export function hidePicker(): void {
 		searchInputFocused.set(false);
 		setActivePreview(null);
 	});
+	resumeCleanupWhenIdle();
+	if (isAvailable) {
+		Window.get("preview")?.hide();
+		Window.get("picker")?.hide();
+	}
+}
+
+function resumeCleanupWhenIdle(): void {
+	// Hiding the picker must not let cleanup delete a clip before copy or paste reads it.
+	if (pickerVisible() || pendingClipboardActions > 0) {
+		return;
+	}
 	try {
 		setStoreCleanupDeferred(false);
 	} catch {
 		// Ignore when store is unavailable.
-	}
-	if (isAvailable) {
-		Window.get("preview")?.hide();
-		Window.get("picker")?.hide();
 	}
 }
 
@@ -1038,11 +1050,9 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 	let target: ReturnType<typeof captureTarget> | null = null;
 	try {
 		target = captureTarget(!options?.trayBounds && position === "caret");
-		lastCapturedApp = target.app ?? null;
 		targetAppName.set(
 			target.appName ?? fallbackAppDisplayName(target.app) ?? null,
 		);
-		lastCapturedApp = null;
 	} catch (error) {
 		log.warn("failed to capture paste target", error);
 		targetAppName.set(null);
@@ -1201,9 +1211,11 @@ export async function pasteClip(
 		return;
 	}
 	const plain = opts?.plain ?? settingsValues().pasteAsPlainTextDefault;
-	lastPickerAction.set({ type: "paste", id: item.id, plain });
-	hidePicker();
+	pickerActionErrorKind.set(null);
+	clearPasteFallbackNotice();
+	pendingClipboardActions += 1;
 	try {
+		hidePicker();
 		const outcome = await nativePasteClip(item.id, {
 			plain,
 			restoreFocus: false,
@@ -1211,13 +1223,15 @@ export async function pasteClip(
 		if (outcome === "copiedOnly") {
 			log.info(`clip ${item.id} copied only, paste shortcut not sent`);
 			void handleCopiedOnlyPaste();
-		} else {
-			clearPasteFallbackNotice();
 		}
 	} catch (error) {
 		log.error(`failed to paste clip ${item.id}`, error);
 		// Native paste refuses clips it cannot write (e.g. all files missing); writing the
 		// preview instead would paste the wrong content and record it as a new clip.
+		pickerActionErrorKind.set("paste");
+	} finally {
+		pendingClipboardActions -= 1;
+		resumeCleanupWhenIdle();
 	}
 }
 
@@ -1229,9 +1243,11 @@ export async function copyClip(
 		return;
 	}
 	const plain = opts?.plain ?? settingsValues().pasteAsPlainTextDefault;
-	lastPickerAction.set({ type: "copy", id: item.id, plain });
-	hidePicker();
+	pickerActionErrorKind.set(null);
+	clearPasteFallbackNotice();
+	pendingClipboardActions += 1;
 	try {
+		hidePicker();
 		await nativeCopyClip(
 			item.id,
 			opts?.plain !== undefined || plain ? { plain } : undefined,
@@ -1239,6 +1255,10 @@ export async function copyClip(
 	} catch (error) {
 		log.error(`failed to copy clip ${item.id}`, error);
 		// See `pasteClip`: no preview-text fallback for clips native copy refuses.
+		pickerActionErrorKind.set("copy");
+	} finally {
+		pendingClipboardActions -= 1;
+		resumeCleanupWhenIdle();
 	}
 }
 

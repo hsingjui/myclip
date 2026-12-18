@@ -7,6 +7,7 @@ import {
 	handlePickerKeyDown,
 	pickerVisible,
 	previewItem,
+	SEARCH_DEBOUNCE_MS,
 	searchActive,
 	searchCursor,
 	searchQuery,
@@ -505,6 +506,53 @@ describe("picker window & interactions", () => {
 		expect(app.window("picker").state()?.visible).toBe(false);
 	});
 
+	test("ignores an old search response while the next query is debouncing", async () => {
+		const stub = createStoreStub(makeSampleClips());
+		let oldQueryStartedResolve: (() => void) | undefined;
+		const oldQueryStarted = new Promise<void>((resolve) => {
+			oldQueryStartedResolve = resolve;
+		});
+		let finishOldQuery: (() => void) | undefined;
+		const oldQueryPending = new Promise<void>((resolve) => {
+			finishOldQuery = resolve;
+		});
+		const app = await open("./App.tsx", {
+			platform: "macos",
+			modules: {
+				...stub.modules,
+				"myclip-core": {
+					...stub.modules["myclip-core"],
+					"Store.list": async (query: ClipListQuery) => {
+						const result = stub.modules["myclip-core"]["Store.list"](query);
+						if (query.query === "1") {
+							oldQueryStartedResolve?.();
+							await oldQueryPending;
+						}
+						return result;
+					},
+				},
+			},
+			clock: {},
+		});
+		await app.reopen();
+		await app.keyboard.press("mod+f");
+		app.clock?.pause();
+		await app.type("id:picker-search-input", "1");
+		const oldQueryRun = app.clock?.runFor(SEARCH_DEBOUNCE_MS);
+		await oldQueryStarted;
+		expect(stub.listCalls[stub.listCalls.length - 1]?.query).toBe("1");
+
+		await app.type("id:picker-search-input", "4");
+		finishOldQuery?.();
+		await oldQueryRun;
+		expect(app.texts()).toContain("剪贴板条目 0");
+		expect(app.texts()).not.toContain("剪贴板条目 14");
+
+		await app.clock?.runFor(SEARCH_DEBOUNCE_MS);
+		expect(app.texts()).toContain("剪贴板条目 14");
+		expect(app.texts()).not.toContain("剪贴板条目 0");
+	});
+
 	test("buffers fast typing in browse mode before search input receives focus", () => {
 		// Unit-level verification of pre-focus buffering in handlePickerKeyDown.
 		pickerVisible.set(true);
@@ -992,7 +1040,7 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 				},
 				"Store.setCleanupDeferred": (deferred: boolean) => {
 					if (!deferred) {
-						events.push("hidePicker");
+						events.push("resumeCleanup");
 					}
 					stub.modules["myclip-core"]["Store.setCleanupDeferred"](deferred);
 				},
@@ -1000,6 +1048,7 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 					id: number,
 					opts?: { plain?: boolean; restoreFocus?: boolean },
 				) => {
+					expect(app.window("picker").state()?.visible).toBe(false);
 					events.push(`paste:${id}`);
 					return stub.modules["myclip-core"]["Paste.paste"](id, opts);
 				},
@@ -1021,7 +1070,7 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 		await app.waitFor("id:footer-plain-text");
 		await app.press("id:footer-plain-text");
 		await app.clock?.runFor(20);
-		expect(events).toEqual(["hidePicker", "paste:1"]);
+		expect(events).toEqual(["paste:1", "resumeCleanup"]);
 		expect(stub.pasteCalls[0]).toEqual({
 			id: 1,
 			opts: { plain: true, restoreFocus: false },
@@ -1038,7 +1087,7 @@ describe("Windows hotkey wiring, focus order, and permissions view", () => {
 		expect(app.window("picker").state()?.focused).not.toBe(true);
 		await app.press("id:clip-row-0");
 		await app.clock?.runFor(20);
-		expect(events).toEqual(["hidePicker", "paste:1"]);
+		expect(events).toEqual(["paste:1", "resumeCleanup"]);
 		expect(stub.pasteCalls[1]).toEqual({
 			id: 1,
 			opts: { plain: false, restoreFocus: false },

@@ -34,6 +34,7 @@ import {
 	CLIP_ROW_HEIGHT,
 	cancelHoverPreview,
 	chooseRowContextMenuAction,
+	clearPickerActionError,
 	clearSearch,
 	clipImageRowHeight,
 	clipItems,
@@ -54,6 +55,7 @@ import {
 	type PickerCategory,
 	pageIndex,
 	pasteClip,
+	pickerActionError,
 	pickerBounds,
 	pickerFooterExpanded,
 	pickerFooterVisible,
@@ -1556,11 +1558,14 @@ function AccessibilityNoticePill() {
 			role="button"
 			testID="picker-accessibility-notice"
 			accessibilityLabel={
+				pickerActionError() ??
 				pasteFallbackNotice() ??
 				t("clipboard.accessibilityDeniedA11y")
 			}
 			onPress={() => {
-				if (platform.os === "macos" && isAccessibilityDenied()) {
+				if (pickerActionError()) {
+					clearPickerActionError();
+				} else if (platform.os === "macos" && isAccessibilityDenied()) {
 					openOnboarding("settings", false);
 				} else {
 					clearPasteFallbackNotice();
@@ -1581,11 +1586,12 @@ function AccessibilityNoticePill() {
 				class="text-[11px] leading-[14px] font-medium text-foreground"
 				style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
 			>
-				{pasteFallbackNotice()
-					? platform.os === "macos"
-						? t("clipboard.copiedPressCmdV")
-						: t("clipboard.copiedPressCtrlV")
-					: t("clipboard.accessibilityDenied")}
+				{pickerActionError() ??
+					(pasteFallbackNotice()
+						? platform.os === "macos"
+							? t("clipboard.copiedPressCmdV")
+							: t("clipboard.copiedPressCtrlV")
+						: t("clipboard.accessibilityDenied"))}
 			</Text>
 		</View>
 	);
@@ -1895,7 +1901,13 @@ function PickerBottomSection(props: {
 				>
 					<PickerPager />
 
-					<If when={pasteFallbackNotice() !== null || isAccessibilityDenied()}>
+					<If
+						when={
+							pickerActionError() !== null ||
+							pasteFallbackNotice() !== null ||
+							isAccessibilityDenied()
+						}
+					>
 						<AccessibilityNoticePill />
 					</If>
 
