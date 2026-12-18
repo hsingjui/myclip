@@ -13,7 +13,6 @@ import {
 import { Button, TitleBar } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { ViewRef } from "nsh/types";
-import { formatShortVersion, getAboutMetadata } from "../core/about";
 import { getAppUpdater } from "../core/updater";
 import type {
 	SettingsConfirmRequest,
@@ -303,8 +302,6 @@ export function SettingsView() {
 		(previous: SettingsConfirmRequest | null | undefined) =>
 			pendingSettingsConfirm() ?? previous ?? null,
 	);
-	const aboutMeta = getAboutMetadata();
-	const shortVersion = formatShortVersion(aboutMeta);
 	const updater = getAppUpdater();
 
 	return (
@@ -321,12 +318,12 @@ export function SettingsView() {
 				class="overflow-hidden border-sidebar-border bg-sidebar"
 				style={{
 					pointerEvents: sidebarOpen() ? "auto" : "none",
-					width: sidebarOpen() ? 208 : 0,
+					width: sidebarOpen() ? 180 : 0,
 					borderRightWidth: sidebarOpen() ? 1 : 0,
 				}}
 			>
 				<View
-					class="w-[208px] flex-1 shrink-0"
+					class="w-[180px] flex-1 shrink-0"
 					style={{
 						opacity: sidebarOpen() ? 1 : 0,
 						transform:
@@ -411,15 +408,6 @@ export function SettingsView() {
 							</Each>
 						</View>
 					</Scroll>
-
-					<View class="px-6 py-4">
-						<Text
-							testID="settings-sidebar-version"
-							class="text-[12px] leading-4 font-normal tabular-nums text-muted-foreground/80"
-						>
-							{`${aboutMeta.name} ${shortVersion}`}
-						</Text>
-					</View>
 				</View>
 			</View>
 

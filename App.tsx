@@ -223,7 +223,7 @@ function App() {
 				}}
 				title={t("settings.windowTitle")}
 				titleBar={{ style: "hidden", height: 48 }}
-				defaultSize={{ width: 840, height: 640 }}
+				defaultSize={{ width: 760, height: 580 }}
 				minSize={{ width: 680, height: 480 }}
 				defaultPosition="center"
 				resizable
