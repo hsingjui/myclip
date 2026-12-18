@@ -1579,6 +1579,11 @@ describe("i18n & language switching", () => {
 		expect(app.texts()).toContain("语言");
 		expect(app.texts()).toContain("快捷菜单");
 
+		// About page also reflects the switched language.
+		await app.press("id:settings-nav-about");
+		expect(app.texts()).toContain("运行信息");
+		expect(app.texts()).toContain("GitHub 仓库");
+
 		// Switch to English explicitly.
 		await app.press("label:常规");
 		await app.press("label:语言");

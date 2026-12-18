@@ -1,8 +1,7 @@
 import { effect } from "nsh";
 import { Application, isAvailable, Tray, Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
-import appIcon from "../../assets/icon.svg";
-import macTrayIcon from "../../assets/icons/tray.svg";
+import trayIcon from "../../assets/icons/tray.svg";
 import {
 	recordingPaused,
 	showPicker,
@@ -10,7 +9,8 @@ import {
 	toggleRecordingPaused,
 } from "./clipboard";
 import {
-	isMacOS,
+	type SettingsPageId,
+	selectSettingsPage,
 	settingsValues,
 	settingsWindowOpen,
 	unavailableShortcut,
@@ -21,6 +21,11 @@ export function openSettingsWindow(): void {
 	if (isAvailable) {
 		Window.get("settings")?.focus();
 	}
+}
+
+export function openSettingsPage(page: SettingsPageId): void {
+	selectSettingsPage(page);
+	openSettingsWindow();
 }
 
 export function setupTray(): void {
@@ -43,7 +48,7 @@ export function setupTray(): void {
 				: "MyClip";
 
 		Tray.set({
-			icon: isMacOS() ? macTrayIcon : appIcon,
+			icon: trayIcon,
 			tooltip,
 			onClick: (event) => {
 				togglePicker({ trayBounds: event.bounds });
@@ -68,6 +73,12 @@ export function setupTray(): void {
 					label: t("tray.settings"),
 					onSelect: () => {
 						openSettingsWindow();
+					},
+				},
+				{
+					label: t("tray.about"),
+					onSelect: () => {
+						openSettingsPage("about");
 					},
 				},
 				{ type: "separator" },

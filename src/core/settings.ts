@@ -50,7 +50,8 @@ export type SettingsPageId =
 	| "permissions"
 	| "quick-menu"
 	| "paste"
-	| "storage";
+	| "storage"
+	| "about";
 
 export type SettingsIconName =
 	| "settings"
@@ -58,6 +59,7 @@ export type SettingsIconName =
 	| "quick-menu"
 	| "format"
 	| "storage"
+	| "info"
 	| "chevron-left"
 	| "chevron-right"
 	| "chevrons-up-down"
@@ -88,6 +90,7 @@ export function getSettingsNavItems(): readonly SettingsNavItem[] {
 			label: t("settings.nav.permissions"),
 			icon: "shield",
 		},
+		{ id: "about", label: t("settings.nav.about"), icon: "info" },
 	];
 }
 
@@ -663,6 +666,8 @@ export function getSettingsPageSections(
 					],
 				},
 			];
+		case "about":
+			return [];
 	}
 }
 

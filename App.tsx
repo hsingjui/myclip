@@ -3,6 +3,11 @@ import { Application, isAvailable, Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import nshConfig from "./nsh.json";
 import {
+	formatPlatformSummary,
+	formatVersionDetail,
+	getAboutMetadata,
+} from "./src/core/about";
+import {
 	fetchPickerPage,
 	handlePickerBoundsChange,
 	handlePickerFocusChange,
@@ -51,6 +56,12 @@ import { SettingsView } from "./src/ui/SettingsView";
 const log = createLogger("app");
 
 function App() {
+	const meta = getAboutMetadata();
+	log.info(
+		`${meta.name} ${formatVersionDetail(meta)} starting on ${formatPlatformSummary(meta)}`,
+		{ logFile: logFilePath() },
+	);
+
 	if (platform.os === "macos") {
 		const macosThemeVars: Record<string, string | number> = {
 			...nshConfig.theme.cssVars.theme,

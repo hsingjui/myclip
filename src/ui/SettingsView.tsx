@@ -13,6 +13,7 @@ import {
 import { Button, TitleBar } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { ViewRef } from "nsh/types";
+import { formatShortVersion, getAboutMetadata } from "../core/about";
 import type {
 	SettingRowDef,
 	SettingsConfirmRequest,
@@ -45,6 +46,7 @@ import {
 	toggleSidebar,
 	visibleSettingsNavItems,
 } from "../core/settings";
+import { AboutView } from "./AboutView";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Reicon } from "./Icon";
 import {
@@ -66,6 +68,7 @@ const NAV_ICON_COLORS: Record<SettingsPageId, { light: string; dark: string }> =
 		"quick-menu": { light: "#1f6fe0", dark: "#5a9eff" },
 		paste: { light: "#8456c4", dark: "#b089e8" },
 		storage: { light: "#5c667a", dark: "#94a0b8" },
+		about: { light: "#3d7a9e", dark: "#6fb3db" },
 	};
 
 function ToolbarIconButton(props: {
@@ -297,6 +300,8 @@ export function SettingsView() {
 		(previous: SettingsConfirmRequest | null | undefined) =>
 			pendingSettingsConfirm() ?? previous ?? null,
 	);
+	const aboutMeta = getAboutMetadata();
+	const shortVersion = formatShortVersion(aboutMeta);
 
 	return (
 		<View
@@ -381,7 +386,7 @@ export function SettingsView() {
 												/>
 											</View>
 											<Text
-												class="-translate-y-[0.5px] text-[14px] leading-5 transition-colors duration-150"
+												class="-translate-y-[0.5px] flex-1 text-[14px] leading-5 transition-colors duration-150"
 												classList={{
 													"font-medium text-foreground": selected(),
 													"font-normal text-sidebar-foreground": !selected(),
@@ -396,6 +401,15 @@ export function SettingsView() {
 							</Each>
 						</View>
 					</Scroll>
+
+					<View class="px-6 py-4">
+						<Text
+							testID="settings-sidebar-version"
+							class="text-[12px] leading-4 font-normal tabular-nums text-muted-foreground/80"
+						>
+							{`${aboutMeta.name} ${shortVersion}`}
+						</Text>
+					</View>
 				</View>
 			</View>
 
@@ -432,7 +446,12 @@ export function SettingsView() {
 					contentClass="px-8 pt-4 pb-12"
 				>
 					<View class="w-full gap-8" style={contentMotion.style}>
-						<SettingsSectionsView />
+						<If
+							when={activeSettingsPage() === "about"}
+							else={<SettingsSectionsView />}
+						>
+							<AboutView />
+						</If>
 					</View>
 				</Scroll>
 			</View>
