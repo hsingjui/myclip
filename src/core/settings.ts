@@ -7,18 +7,21 @@ import {
 	signal,
 } from "nsh";
 import type { KeyEvent } from "nsh";
-import { Application, GlobalShortcut } from "nsh/desktop";
+import { Application } from "nsh/desktop";
 import type { StoreUsage } from "../types";
-import {
-	isWindowsSystemShortcut,
-	recordWindowsShortcut,
-	setSystemShortcut,
-} from "./hotkey";
+import { recordWindowsShortcut } from "./hotkey";
 import { openAccessibilitySettings, setPasteOptions } from "./paste";
 import {
 	openSystemAccessibilityAndCompact,
 	refreshAccessibilityStatus,
 } from "./permissions";
+import {
+	applyQuickMenuShortcut,
+	resumeQuickMenuShortcut,
+	setQuickMenuShortcutHandler,
+	shortcutConflict,
+	suspendQuickMenuShortcut,
+} from "./quickMenuShortcut";
 import type { ClearHistoryRange } from "./settingsStorage";
 import {
 	clipboardTextMatchesDeletedClip,
@@ -582,7 +585,12 @@ export const clearHistoryIncludePinned = signal(false);
 export const clearHistoryPending = signal(false);
 export const clearHistoryCompleted = signal(false);
 export const recordingShortcutKey = signal<ShortcutSettingKey | null>(null);
-export const shortcutConflict = signal<string | null>(null);
+
+export {
+	shortcutConflict,
+	unavailableShortcut,
+	unregisterQuickMenuShortcut,
+} from "./quickMenuShortcut";
 
 let clearHistoryCompletedTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -613,10 +621,6 @@ export const canGoForward = computed(
 );
 
 let initialized = false;
-let registeredShortcut: string | null = null;
-let registeredViaSystemHook = false;
-let suspendedShortcut: string | null = null;
-let quickMenuShortcutHandler: (() => void) | null = null;
 
 function applyAppearance(value: string) {
 	if (value === "light" || value === "dark" || value === "system") {
@@ -758,104 +762,25 @@ function playCopyFeedbackSound(): void {
 export async function bindQuickMenuShortcutHandler(
 	handler: () => void,
 ): Promise<boolean> {
-	quickMenuShortcutHandler = handler;
-	return applyQuickMenuShortcut(settingsValues().shortcutQuickMenu);
+	setQuickMenuShortcutHandler(handler);
+	const result = await applyQuickMenuShortcut(
+		settingsValues().shortcutQuickMenu,
+	);
+	return result.ok;
 }
 
-export function unregisterQuickMenuShortcut(): void {
-	const prev = registeredShortcut;
-	const viaHook = registeredViaSystemHook;
-	registeredShortcut = null;
-	registeredViaSystemHook = false;
-	if (!prev) {
+async function applyShortcutSetting(shortcut: string): Promise<void> {
+	const { ok, active } = await applyQuickMenuShortcut(shortcut);
+	// A taken shortcut rolled back to the previous one: keep the stored value equal to the live one.
+	if (
+		ok ||
+		active === null ||
+		settingsValues().shortcutQuickMenu !== shortcut
+	) {
 		return;
 	}
-	try {
-		if (viaHook) {
-			setSystemShortcut(null);
-		} else {
-			GlobalShortcut.unregister(prev);
-		}
-	} catch {
-		// Ignore unregister errors.
-	}
-}
-
-async function applyQuickMenuShortcut(shortcut: string): Promise<boolean> {
-	const handler = quickMenuShortcutHandler;
-	const useSystemHook = isWindowsSystemShortcut(shortcut);
-
-	if (!handler) {
-		unregisterQuickMenuShortcut();
-		// Probe availability when no picker handler is attached yet, then release.
-		try {
-			if (useSystemHook) {
-				const ok = setSystemShortcut(shortcut);
-				if (ok) {
-					setSystemShortcut(null);
-					shortcutConflict.set(null);
-				} else {
-					shortcutConflict.set("快捷键已被占用");
-				}
-				return ok;
-			}
-			const ok = await GlobalShortcut.register(shortcut, () => {});
-			if (ok) {
-				GlobalShortcut.unregister(shortcut);
-				shortcutConflict.set(null);
-			} else {
-				shortcutConflict.set("快捷键已被占用");
-			}
-			return ok;
-		} catch {
-			shortcutConflict.set(null);
-			return true;
-		}
-	}
-
-	const prevRegistered = registeredShortcut ?? suspendedShortcut;
-	const prevViaSystemHook = registeredShortcut
-		? registeredViaSystemHook
-		: prevRegistered !== null && isWindowsSystemShortcut(prevRegistered);
-	suspendedShortcut = null;
-	if (
-		registeredShortcut === shortcut &&
-		registeredViaSystemHook === useSystemHook
-	) {
-		shortcutConflict.set(null);
-		return true;
-	}
-	unregisterQuickMenuShortcut();
-
-	try {
-		const ok = useSystemHook
-			? setSystemShortcut(shortcut, () => handler())
-			: await GlobalShortcut.register(shortcut, handler);
-		if (ok) {
-			registeredShortcut = shortcut;
-			registeredViaSystemHook = useSystemHook;
-			shortcutConflict.set(null);
-			return true;
-		}
-		shortcutConflict.set("快捷键已被占用");
-	} catch {
-		shortcutConflict.set("快捷键注册失败");
-	}
-
-	if (prevRegistered) {
-		try {
-			const restored = prevViaSystemHook
-				? setSystemShortcut(prevRegistered, () => handler())
-				: await GlobalShortcut.register(prevRegistered, handler);
-			if (restored) {
-				registeredShortcut = prevRegistered;
-				registeredViaSystemHook = prevViaSystemHook;
-			}
-		} catch {
-			// Ignore rollback errors.
-		}
-	}
-	return false;
+	settingsValues.update((curr) => ({ ...curr, shortcutQuickMenu: active }));
+	void writeStoredSettings(settingsValues());
 }
 
 /**
@@ -935,10 +860,7 @@ export function toggleSidebar() {
 
 export function startShortcutRecording(key: ShortcutSettingKey) {
 	shortcutConflict.set(null);
-	if (registeredShortcut) {
-		suspendedShortcut = registeredShortcut;
-		unregisterQuickMenuShortcut();
-	}
+	void suspendQuickMenuShortcut();
 	recordingShortcutKey.set(key);
 	recordWindowsShortcut((captured) => {
 		handleShortcutRecordingKeyDown({
@@ -966,11 +888,7 @@ export function cancelShortcutRecording() {
 	}
 	recordingShortcutKey.set(null);
 	shortcutConflict.set(null);
-	const restore = suspendedShortcut;
-	suspendedShortcut = null;
-	if (restore && quickMenuShortcutHandler) {
-		void applyQuickMenuShortcut(restore);
-	}
+	void resumeQuickMenuShortcut();
 	recordWindowsShortcut(null);
 }
 
@@ -981,8 +899,8 @@ export function commitRecordedShortcut(
 	recordingShortcutKey.set(null);
 	const unchanged = settingsValues()[key] === shortcut;
 	updateSetting(key, shortcut);
-	if (unchanged && key === "shortcutQuickMenu" && quickMenuShortcutHandler) {
-		void applyQuickMenuShortcut(shortcut);
+	if (unchanged && key === "shortcutQuickMenu") {
+		void applyShortcutSetting(shortcut);
 	}
 	recordWindowsShortcut(null);
 }
@@ -1044,7 +962,7 @@ export function updateSetting<K extends SettingKey>(
 		});
 	}
 	if (key === "shortcutQuickMenu" && typeof value === "string") {
-		void applyQuickMenuShortcut(value);
+		void applyShortcutSetting(value);
 	}
 }
 

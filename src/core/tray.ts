@@ -8,9 +8,9 @@ import {
 	toggleRecordingPaused,
 } from "./clipboard";
 import {
-	shortcutConflict as settingsShortcutConflict,
 	settingsValues,
 	settingsWindowOpen,
+	unavailableShortcut,
 } from "./settings";
 
 export function openSettingsWindow(): void {
@@ -32,9 +32,7 @@ export function setupTray(): void {
 			return;
 		}
 		const paused = recordingPaused();
-		const conflict = settingsShortcutConflict()
-			? settings.shortcutQuickMenu
-			: null;
+		const conflict = unavailableShortcut();
 		const tooltip = conflict
 			? `MyClip（快捷键 ${conflict} 被占用）`
 			: paused
