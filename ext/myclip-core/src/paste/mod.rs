@@ -681,6 +681,9 @@ async fn load_payload_for_clip(
         .get_payload_data(id)
         .await?
         .ok_or(PasteError::ClipNotFound(id))?;
+    if clip.kind != ClipKind::Files && formats.is_empty() {
+        return Err(PasteError::EmptyPayload);
+    }
 
     prepare_payload(clip.kind, &clip.preview, &formats, &files, plain, |path| {
         path.exists()
