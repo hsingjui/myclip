@@ -5,6 +5,7 @@ import {
 	createMotion,
 	effect,
 	Image,
+	linkedSignal,
 	platform,
 	Scroll,
 	signal,
@@ -13,7 +14,7 @@ import {
 	View,
 } from "nsh";
 import { t } from "nsh/i18n";
-import type { ScrollRef } from "nsh/types";
+import type { JSX, ScrollEvent, ScrollRef } from "nsh/types";
 import {
 	activateClip,
 	isImagePreview,
@@ -114,24 +115,104 @@ function isSingleLineUrl(text: string): boolean {
 	);
 }
 
-function TextPreviewBody(props: { detail: ClipPreview }) {
+const PREVIEW_SCROLL_FADE = 24;
+
+function clamp01(value: number): number {
+	return value <= 0 ? 0 : value >= 1 ? 1 : value;
+}
+
+function buildScrollMaskImage(
+	viewportHeight: number,
+	contentHeight: number,
+	scrollY: number,
+): string {
+	const maxScroll = contentHeight - viewportHeight;
+	if (viewportHeight <= 0 || maxScroll <= 1) {
+		return "none";
+	}
+	const fade = Math.min(PREVIEW_SCROLL_FADE, viewportHeight / 2);
+	const topStrength = clamp01(scrollY / fade);
+	const bottomStrength = clamp01((maxScroll - scrollY) / fade);
+	if (topStrength <= 0.005 && bottomStrength <= 0.005) {
+		return "none";
+	}
+	const edgePct = Math.min(50, (fade / viewportHeight) * 100);
+	const topAlpha = (1 - topStrength).toFixed(3);
+	const bottomAlpha = (1 - bottomStrength).toFixed(3);
+	return `linear-gradient(to bottom, rgba(0, 0, 0, ${topAlpha}) 0%, rgba(0, 0, 0, 1) ${edgePct.toFixed(2)}%, rgba(0, 0, 0, 1) ${(100 - edgePct).toFixed(2)}%, rgba(0, 0, 0, ${bottomAlpha}) 100%)`;
+}
+
+// shortcut: wrapper View maskImage works around nsh 0.10.0 Scroll fadingEdgeLength shifting its mask on macOS, switch back to fadingEdgeLength once nsh fixes scroll container mask bounds.
+function PreviewScroll(props: {
+	resetKey: () => number;
+	testID?: string;
+	contentClass: string;
+	children?: JSX.Element;
+}) {
 	let scrollRef: ScrollRef | undefined;
-	const text = () => props.detail.text ?? "";
-	const isUrl = () => isSingleLineUrl(text());
+	const viewportHeight = signal(0);
+	const contentHeight = signal(0);
+	const resetKey = computed(() => props.resetKey());
+	const scrollY = linkedSignal(() => {
+		resetKey();
+		return 0;
+	});
+	const maskImage = computed(() =>
+		buildScrollMaskImage(viewportHeight(), contentHeight(), scrollY()),
+	);
 
 	effect(() => {
-		void props.detail.id;
+		resetKey();
 		scrollRef?.scrollTo({ x: 0, y: 0, animated: false });
 	});
 
+	const handleScroll = (e: ScrollEvent) => {
+		if (e.size.height !== viewportHeight()) {
+			viewportHeight.set(e.size.height);
+		}
+		if (e.contentSize.height !== contentHeight()) {
+			contentHeight.set(e.contentSize.height);
+		}
+		scrollY.set(e.offset.y);
+	};
+
 	return (
-		<Scroll
-			ref={(node) => {
-				scrollRef = node;
-			}}
-			class="min-h-0 flex-1"
+		<View class="min-h-0 flex-1" style={{ maskImage: maskImage() }}>
+			<Scroll
+				ref={(node) => {
+					scrollRef = node;
+				}}
+				testID={props.testID}
+				class="min-h-0 flex-1"
+				bounces={!isMacUi()}
+				scrollEventThrottle={16}
+				onLayout={(e) => {
+					viewportHeight.set(e.bounds.size.height);
+				}}
+				onScroll={handleScroll}
+				scrollbar
+			>
+				<View
+					class={`w-full ${props.contentClass}`}
+					onLayout={(e) => {
+						contentHeight.set(e.bounds.size.height);
+					}}
+				>
+					{props.children}
+				</View>
+			</Scroll>
+		</View>
+	);
+}
+
+function TextPreviewBody(props: { detail: ClipPreview }) {
+	const text = () => props.detail.text ?? "";
+	const isUrl = () => isSingleLineUrl(text());
+
+	return (
+		<PreviewScroll
+			resetKey={() => props.detail.id}
 			contentClass="px-[16px] pt-[14px] pb-[6px]"
-			scrollbar
 		>
 			<Text
 				testID="preview-text-content"
@@ -147,7 +228,7 @@ function TextPreviewBody(props: { detail: ClipPreview }) {
 					{t("preview.textTruncated")}
 				</Text>
 			</If>
-		</Scroll>
+		</PreviewScroll>
 	);
 }
 
@@ -270,22 +351,11 @@ function FilesPreviewBody(props: {
 	detail: ClipPreview;
 	fallbackText: string;
 }) {
-	let scrollRef: ScrollRef | undefined;
-
-	effect(() => {
-		void props.detail.id;
-		scrollRef?.scrollTo({ x: 0, y: 0, animated: false });
-	});
-
 	return (
-		<Scroll
-			ref={(node) => {
-				scrollRef = node;
-			}}
+		<PreviewScroll
+			resetKey={() => props.detail.id}
 			testID="preview-files-content"
-			class="min-h-0 flex-1"
 			contentClass="gap-[4px] px-[8px] pt-[8px] pb-[4px]"
-			scrollbar
 		>
 			<If
 				when={props.detail.files.length > 0}
@@ -299,7 +369,7 @@ function FilesPreviewBody(props: {
 					{(entry) => <FileEntryRow entry={entry()} />}
 				</Each>
 			</If>
-		</Scroll>
+		</PreviewScroll>
 	);
 }
 

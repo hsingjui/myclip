@@ -5,6 +5,7 @@ import {
 	createMotion,
 	effect,
 	Image,
+	platform,
 	reduceMotion,
 	Scroll,
 	Text,
@@ -226,6 +227,7 @@ export function UpdateDialog(props: { update: AppUpdater }) {
 					testID="update-dialog-notes"
 					class="h-[220px]"
 					contentClass="px-5 py-4"
+					bounces={platform.os !== "macos"}
 				>
 					<If
 						when={update.previewMode()}

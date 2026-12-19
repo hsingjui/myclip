@@ -355,6 +355,7 @@ export function SettingsView() {
 					<Scroll
 						class="min-h-0 flex-1"
 						contentClass="px-3 pt-1 pb-3"
+						bounces={!isMacOS()}
 						scrollbar={false}
 					>
 						<View class="gap-1">
@@ -444,6 +445,7 @@ export function SettingsView() {
 				<Scroll
 					class="min-h-0 flex-1 bg-background"
 					contentClass="px-8 pt-4 pb-12"
+					bounces={!isMacOS()}
 				>
 					<View class="w-full gap-8" style={contentMotion.style}>
 						<If
