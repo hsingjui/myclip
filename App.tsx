@@ -172,7 +172,7 @@ function App() {
 				id="picker"
 				kind="popup"
 				frame="none"
-				level="floating"
+				level="aboveDock"
 				workspaces="all"
 				activate={false}
 				focusable={pickerFocusable()}

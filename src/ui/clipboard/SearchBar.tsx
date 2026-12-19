@@ -33,6 +33,7 @@ import {
 	EASE_OUT,
 	jump,
 } from "../motion";
+import { quickMenuSurface } from "./surface";
 
 const SEARCH_BAR_HEIGHT = 32;
 const SEARCH_BAR_ENTER_OFFSET_Y = 8;
@@ -125,6 +126,28 @@ function WindowsSearchField() {
 }
 
 export function FloatingSearchBar() {
+	const surface = computed(() => {
+		const surface = quickMenuSurface();
+		// Blur the list beneath this overlay, not the desktop behind the window.
+		const backdropFilter = surface.windowsBackdrop
+			? "blur(20px)"
+			: surface.backdropFilter;
+		return {
+			macosBackdrop: surface.macosBackdrop
+				? { ...surface.macosBackdrop, blending: "withinWindow" as const }
+				: undefined,
+			style: {
+				height: SEARCH_BAR_HEIGHT,
+				glassEffect: surface.glassEffect,
+				glassTintColor: surface.glassTintColor,
+				backdropFilter,
+				backgroundColor:
+					surface.macosBackdrop || backdropFilter
+						? surface.backgroundColor
+						: token("popover"),
+			},
+		};
+	});
 	let inputRef: InputRef | undefined;
 	let focusRequested = false;
 	let closeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -275,8 +298,9 @@ export function FloatingSearchBar() {
 			<If when={rendered()}>
 				<View
 					testID="picker-search-bar"
-					class="w-[172px] flex-row items-center gap-[8px] rounded-[10px] border border-border bg-popover px-[11px]"
-					style={{ height: SEARCH_BAR_HEIGHT }}
+					macos={{ backdrop: surface().macosBackdrop }}
+					class="w-[172px] flex-row items-center gap-[8px] rounded-[10px] border border-border px-[11px]"
+					style={surface().style}
 				>
 					<Reicon
 						name="search"

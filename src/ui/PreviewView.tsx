@@ -803,22 +803,7 @@ function isMacUi(): boolean {
 }
 
 function PreviewCard(props: { state: () => ActivePreviewState }) {
-	const initialLayout = props.state().layout;
-	const cardMotion = createMotion({
-		initial: {
-			opacity: 0,
-			scale: 0.98,
-			translateX: initialLayout.side === "right" ? -5 : 5,
-		},
-	});
 	const bodyMotion = createMotion();
-
-	playEnter(cardMotion, {
-		fromOpacity: 0,
-		fromScale: 0.98,
-		fromX: initialLayout.side === "right" ? -5 : 5,
-		duration: DURATION_PANEL,
-	});
 
 	let lastItemId = props.state().item.id;
 	let lastRowIndex = selectedIndex();
@@ -841,7 +826,6 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 	});
 
 	cleanup(() => {
-		cardMotion.stop();
 		bodyMotion.stop();
 	});
 
@@ -864,7 +848,6 @@ function PreviewCard(props: { state: () => ActivePreviewState }) {
 					"rounded-[12px]": !isMacUi(),
 				}}
 				style={{
-					...cardMotion.style,
 					boxShadow: surface().boxShadow,
 				}}
 			>
