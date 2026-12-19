@@ -149,7 +149,7 @@ const PREVIEW_VIEWS: readonly {
 export function SettingOnboardingPreview() {
 	return (
 		<View class="flex-row items-center gap-2">
-			<Each of={PREVIEW_VIEWS} key="view">
+			<Each of={PREVIEW_VIEWS} key={(item) => item.view}>
 				{(item) => (
 					<Button
 						testID={item().testID}
