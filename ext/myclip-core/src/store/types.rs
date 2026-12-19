@@ -207,6 +207,8 @@ pub struct ClipPreview {
     pub text: Option<String>,
     /// Whether `text` was truncated for preview display.
     pub text_truncated: bool,
+    /// Whether `text` comes from the normalized list summary instead of the stored body.
+    pub summary_only: bool,
     /// Total line count of the full text content, or `null` for non-text clips.
     pub line_count: Option<u32>,
     /// Total character count of the full text content, or `null` for non-text clips.

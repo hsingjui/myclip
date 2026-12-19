@@ -447,10 +447,11 @@ describe("picker window & interactions", () => {
 		expect(stub.listCalls.at(-1)?.offset).toBe(0);
 		expect(app.accessibility("id:clip-row-9")?.selected).toBe(true);
 
-		// Left/right arrow switches category when search is empty.
+		// Right opens the preview; left returns to the list without changing category.
 		await app.keyboard.press("right");
-		expect(app.accessibility("id:category-pinned")?.selected).toBe(true);
+		expect(app.shows("id:picker-preview")).toBe(true);
 		await app.keyboard.press("left");
+		expect(app.shows("id:picker-preview")).toBe(false);
 		expect(app.accessibility("id:category-all")?.selected).toBe(true);
 	});
 

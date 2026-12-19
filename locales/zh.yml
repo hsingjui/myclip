@@ -59,6 +59,29 @@ preview:
   charCountOne: 1 字符
   charCount: "%{count} 字符"
 
+smart:
+  raw: 原文
+  kind:
+    timestamp: 时间
+  summary:
+    urlParamOne: 1 个参数
+    urlParams: "%{count} 个参数"
+  label:
+    localTime: 本地时间
+    utcTime: UTC
+    seconds: 秒
+    milliseconds: 毫秒
+    decodedUrl: 解码链接
+  action:
+    minifyJson: 压缩 JSON
+    toLocalTime: 转为本地时间
+    toIsoTime: 转为 ISO 时间
+    toUnixSeconds: 转为秒级时间戳
+    toUnixMillis: 转为毫秒时间戳
+    decodeBase64: Base64 解码
+    decodeUrl: URL 解码
+    encodeUrl: URL 参数值编码
+
 permissions:
   status:
     granted: 已授权

@@ -1,6 +1,6 @@
-import { batch, computed, platform } from "nsh";
+import { batch, computed, platform, reduceMotion } from "nsh";
 import { displays, isAvailable, Window } from "nsh/desktop";
-import type { Size } from "nsh/types";
+import type { Bounds, Size } from "nsh/types";
 import type { ClipItem, ClipPreview } from "../../types";
 import {
 	computePreviewLayout,
@@ -8,6 +8,7 @@ import {
 	type PreviewLayout,
 } from "../positioning";
 import { settingsValues } from "../preferences";
+import { resolveClipPreviewSmartContent } from "../smartContent";
 import { getClipPreview } from "../store";
 import {
 	CLIP_ROW_HEIGHT,
@@ -25,6 +26,7 @@ import {
 	pickerVisible,
 	previewDetail,
 	previewItem,
+	previewSmartOpen,
 	selectedClip,
 	selectedIndex,
 } from "./state";
@@ -34,10 +36,14 @@ const PREVIEW_CACHE_MAX = 32;
 let previewRequestSeq = 0;
 let hoverPreviewTimer: ReturnType<typeof setTimeout> | null = null;
 let previewWindowShown = false;
+let lastAppliedPreviewBounds: Bounds | null = null;
+let lastPreviewItemId: number | null = null;
+let lastPreviewSide: PreviewLayout["side"] | null = null;
+let lastPreviewSmartOpen = false;
 
 const previewDetailCache = new Map<number, ClipPreview>();
 
-function getCachedPreview(id: number): ClipPreview | undefined {
+export function getCachedClipPreview(id: number): ClipPreview | undefined {
 	const cached = previewDetailCache.get(id);
 	if (cached !== undefined) {
 		// Refresh LRU position.
@@ -47,7 +53,7 @@ function getCachedPreview(id: number): ClipPreview | undefined {
 	return cached;
 }
 
-function cachePreview(detail: ClipPreview): void {
+export function cacheClipPreview(detail: ClipPreview): void {
 	if (previewDetailCache.has(detail.id)) {
 		previewDetailCache.delete(detail.id);
 	} else if (previewDetailCache.size >= PREVIEW_CACHE_MAX) {
@@ -111,6 +117,7 @@ function buildFallbackPreview(item: ClipItem): ClipPreview {
 		byteSize: item.byteSize,
 		text,
 		textTruncated: false,
+		summaryOnly: isText,
 		lineCount,
 		charCount,
 		imagePath,
@@ -129,14 +136,16 @@ export function setActivePreview(item: ClipItem | null): void {
 		batch(() => {
 			previewItem.set(null);
 			previewDetail.set(null);
+			previewSmartOpen.set(false);
 		});
 		return;
 	}
-	const cached = getCachedPreview(item.id);
+	const cached = getCachedClipPreview(item.id);
 	if (cached) {
 		batch(() => {
 			previewItem.set(item);
 			previewDetail.set(cached);
+			previewSmartOpen.set(false);
 		});
 		return;
 	}
@@ -144,11 +153,12 @@ export function setActivePreview(item: ClipItem | null): void {
 	batch(() => {
 		previewItem.set(item);
 		previewDetail.set(fallback);
+		previewSmartOpen.set(false);
 	});
 	void getClipPreview(item.id)
 		.then((detail) => {
 			if (detail) {
-				cachePreview(detail);
+				cacheClipPreview(detail);
 			}
 			if (seq !== previewRequestSeq || previewItem()?.id !== item.id) {
 				return;
@@ -218,6 +228,22 @@ export function togglePreview(): void {
 	}
 }
 
+export function navigatePreview(direction: -1 | 1): void {
+	cancelHoverPreview();
+	if (direction === -1) {
+		if (previewSmartOpen()) {
+			previewSmartOpen.set(false);
+		} else if (previewItem() !== null) {
+			setActivePreview(null);
+		}
+	} else if (previewItem() === null) {
+		const item = selectedClip();
+		if (item) setActivePreview(item);
+	} else if (resolveClipPreviewSmartContent(previewDetail())?.preview) {
+		previewSmartOpen.set(true);
+	}
+}
+
 export function isImagePreview(detail: ClipPreview): boolean {
 	return (
 		detail.kind === "image" ||
@@ -225,7 +251,32 @@ export function isImagePreview(detail: ClipPreview): boolean {
 	);
 }
 
-function estimatePreviewCardSize(detail: ClipPreview): Size {
+const PREVIEW_SMART_BAR_HEIGHT = 36;
+
+function estimateWrappedTextLines(
+	text: string,
+	lineWidthPx: number,
+	maxLines: number,
+): number {
+	const rawLines = text.split(/\r\n|\r|\n/);
+	let wrappedLines = 0;
+	for (const line of rawLines) {
+		let width = 0;
+		for (const ch of line) {
+			width += (ch.codePointAt(0) ?? 0) > 0x2e7f ? 14 : 7.5;
+		}
+		wrappedLines += Math.max(1, Math.ceil(width / lineWidthPx));
+		if (wrappedLines >= maxLines) {
+			return maxLines;
+		}
+	}
+	return wrappedLines;
+}
+
+function estimatePreviewCardSize(
+	detail: ClipPreview,
+	smartOpen: boolean,
+): Size {
 	if (isImagePreview(detail)) {
 		const maxW = 420;
 		const maxH = 420;
@@ -249,23 +300,42 @@ function estimatePreviewCardSize(detail: ClipPreview): Size {
 		};
 	}
 
-	const text = detail.text ?? "";
-	const rawLines = text.split(/\r\n|\r|\n/);
-	let wrappedLines = 0;
-	for (const line of rawLines) {
-		let width = 0;
-		for (const ch of line) {
-			width += (ch.codePointAt(0) ?? 0) > 0x2e7f ? 14 : 7;
+	const smart = resolveClipPreviewSmartContent(detail);
+	if (smartOpen && smart?.preview) {
+		if (smart.preview.type === "kv") {
+			let rowsHeight = 0;
+			for (const row of smart.preview.rows) {
+				const valueLines = estimateWrappedTextLines(row.value, 240, 4);
+				rowsHeight += valueLines * 18 + 16;
+			}
+			const gapsHeight = Math.max(0, smart.preview.rows.length - 1) * 4;
+			const contentH = Math.max(76, Math.min(300, rowsHeight + gapsHeight + 8));
+			return {
+				width: 368,
+				height: PREVIEW_SMART_BAR_HEIGHT + contentH + PREVIEW_FOOTER_HEIGHT,
+			};
 		}
-		wrappedLines += Math.max(1, Math.ceil(width / 334));
-		if (wrappedLines >= 16) {
-			break;
-		}
+		const wrappedLines = estimateWrappedTextLines(
+			smart.preview.content,
+			334,
+			16,
+		);
+		const contentH = Math.max(42, Math.min(320, wrappedLines * 20 + 22));
+		return {
+			width: 368,
+			height: PREVIEW_SMART_BAR_HEIGHT + contentH + PREVIEW_FOOTER_HEIGHT,
+		};
 	}
+
+	const text = detail.text ?? "";
+	const wrappedLines = estimateWrappedTextLines(text, 334, 16);
 	const contentH = Math.max(42, Math.min(320, wrappedLines * 22 + 20));
 	return {
 		width: 368,
-		height: contentH + PREVIEW_FOOTER_HEIGHT,
+		height:
+			contentH +
+			(smart?.preview ? PREVIEW_SMART_BAR_HEIGHT : 0) +
+			PREVIEW_FOOTER_HEIGHT,
 	};
 }
 
@@ -305,12 +375,27 @@ export const previewLayout = computed<PreviewLayout | null>(() => {
 	return computePreviewLayout({
 		pickerBounds: pickerBounds(),
 		rowCenterY: previewAnchorRowCenterY(),
-		cardSize: estimatePreviewCardSize(detail),
+		cardSize: estimatePreviewCardSize(detail, previewSmartOpen()),
 		displays: displays(),
 	});
 });
 
+function sameBounds(a: Bounds | null, b: Bounds | null): boolean {
+	if (!a || !b) {
+		return false;
+	}
+	return (
+		Math.abs(a.origin.x - b.origin.x) < 0.5 &&
+		Math.abs(a.origin.y - b.origin.y) < 0.5 &&
+		Math.abs(a.size.width - b.size.width) < 0.5 &&
+		Math.abs(a.size.height - b.size.height) < 0.5
+	);
+}
+
 export function resetPreviewWindowShown(): void {
+	lastAppliedPreviewBounds = null;
+	lastPreviewItemId = null;
+	lastPreviewSide = null;
 	previewWindowShown = false;
 }
 
@@ -324,15 +409,53 @@ export function syncPreviewWindow(): void {
 		return;
 	}
 	if (!layout) {
+		lastAppliedPreviewBounds = null;
+		lastPreviewItemId = null;
+		lastPreviewSide = null;
 		if (previewWindowShown) {
 			previewWindowShown = false;
 			win.hide();
 		}
 		return;
 	}
-	win.setBounds(expandBoundsForShadow(layout.windowBounds));
+	const itemId = previewItem()?.id ?? null;
+	const smartOpen = previewSmartOpen();
+	const pageChanged = smartOpen !== lastPreviewSmartOpen;
+	lastPreviewSmartOpen = smartOpen;
+	const target = expandBoundsForShadow(layout.windowBounds);
+
 	if (!previewWindowShown) {
+		lastAppliedPreviewBounds = target;
+		lastPreviewItemId = itemId;
+		lastPreviewSide = layout.side;
 		previewWindowShown = true;
+		win.setBounds(target);
 		win.show();
+		return;
 	}
+
+	const prevBounds = lastAppliedPreviewBounds;
+	const sameItem = lastPreviewItemId !== null && lastPreviewItemId === itemId;
+	const sameSide = lastPreviewSide !== null && lastPreviewSide === layout.side;
+	lastPreviewItemId = itemId;
+	lastPreviewSide = layout.side;
+
+	if (sameBounds(prevBounds, target)) {
+		return;
+	}
+
+	const sameOrigin =
+		prevBounds !== null &&
+		Math.abs(prevBounds.origin.x - target.origin.x) < 0.5 &&
+		Math.abs(prevBounds.origin.y - target.origin.y) < 0.5;
+	lastAppliedPreviewBounds = target;
+	const boundsUpdate = sameOrigin ? { size: target.size } : target;
+	// NSH queues hide() behind native resize animations on macOS.
+	const animate =
+		platform.os !== "macos" &&
+		pageChanged &&
+		sameItem &&
+		sameSide &&
+		!reduceMotion();
+	win.setBounds(animate ? { ...boundsUpdate, animated: true } : boundsUpdate);
 }

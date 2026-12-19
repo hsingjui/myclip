@@ -1,10 +1,14 @@
 export {
 	activateClip,
+	activateText,
 	chooseRowContextMenuAction,
 	copyClip,
+	copyText,
 	deleteClip,
 	openRowContextMenu,
 	pasteClip,
+	pasteText,
+	submitPickerSelection,
 	togglePinClip,
 } from "./clipboard/actions";
 export {
@@ -23,6 +27,7 @@ export {
 	insertSearchText,
 	moveSearchCursor,
 	moveSelection,
+	nextCategory,
 	nextPage,
 	openSearch,
 	prevPage,
@@ -31,7 +36,6 @@ export {
 	setSearchCursorTo,
 	setSearchInput,
 	setSearchInputFocused,
-	shiftCategory,
 	subscribePickerStoreChanges,
 	watchPickerPageSize,
 } from "./clipboard/list";
@@ -86,6 +90,7 @@ export {
 	pickerVisible,
 	previewDetail,
 	previewItem,
+	previewSmartOpen,
 	rowContextMenu,
 	rowContextMenuIndex,
 	rowIndexToDigit,
@@ -110,5 +115,4 @@ export {
 	setPickerHovered,
 	showPicker,
 	syncPickerWindowSize,
-	togglePicker,
 } from "./clipboard/window";

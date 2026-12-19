@@ -59,11 +59,11 @@ Download the latest release (or daily Nightly build) from [GitHub Releases](http
 
 | Action                                                | macOS                                                                 | Windows                                                                  |
 | ----------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Toggle quick menu (customizable)                      | <kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>V</kbd>                            | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd>                        |
+| Open quick menu / cycle category when open (customizable) | <kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>V</kbd>                            | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd>                        |
 | Move selection up / down                              | <kbd>↑</kbd> / <kbd>↓</kbd>                                           | <kbd>↑</kbd> / <kbd>↓</kbd>                                              |
-| Switch category (All / Pinned / Text / Image / Files) | <kbd>←</kbd> / <kbd>→</kbd>                                           | <kbd>←</kbd> / <kbd>→</kbd>                                              |
+| Enter preview / go back one level (browse mode)        | <kbd>→</kbd> / <kbd>←</kbd>                                           | <kbd>→</kbd> / <kbd>←</kbd>                                              |
 | Next / previous page                                  | <kbd>Tab</kbd> / <kbd>⇧</kbd> + <kbd>Tab</kbd>                        | <kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd>                       |
-| Perform default action (paste or copy)                | <kbd>Enter</kbd>                                                      | <kbd>Enter</kbd>                                                         |
+| Paste or copy the selected item (the processed result if it is the only one in the open detail preview) | <kbd>Enter</kbd>                                                      | <kbd>Enter</kbd>                                                         |
 | Toggle plain-text / original-format paste             | <kbd>⇧</kbd> + <kbd>Enter</kbd>                                       | <kbd>Shift</kbd> + <kbd>Enter</kbd>                                      |
 | Quick-activate item 1–10 on current page              | <kbd>1</kbd>–<kbd>0</kbd> or <kbd>⌘</kbd> + <kbd>1</kbd>–<kbd>0</kbd> | <kbd>1</kbd>–<kbd>0</kbd> or <kbd>Ctrl</kbd> + <kbd>1</kbd>–<kbd>0</kbd> |
 | Focus item 1–10 without pasting                       | <kbd>⌥</kbd> + <kbd>1</kbd>–<kbd>0</kbd>                              | <kbd>Alt</kbd> + <kbd>1</kbd>–<kbd>0</kbd>                               |

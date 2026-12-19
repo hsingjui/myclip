@@ -11,6 +11,7 @@ import {
 	copyClip,
 	deleteClip,
 	handleRowContextMenuKey,
+	submitPickerSelection,
 	togglePinClip,
 } from "./actions";
 import {
@@ -26,9 +27,8 @@ import {
 	selectIndex,
 	setSearchCursorTo,
 	setSearchInput,
-	shiftCategory,
 } from "./list";
-import { togglePreview } from "./preview";
+import { navigatePreview, togglePreview } from "./preview";
 import {
 	clipItems,
 	contextMenuOpen,
@@ -134,19 +134,15 @@ export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
 			moveSelection(1);
 			break;
 		case "ArrowLeft":
+		case "ArrowRight": {
+			const direction = key === "ArrowLeft" ? -1 : 1;
 			if (searchActive() && searchQuery().length > 0) {
-				moveSearchCursor(-1);
+				moveSearchCursor(direction);
 			} else {
-				shiftCategory(-1);
+				navigatePreview(direction);
 			}
 			break;
-		case "ArrowRight":
-			if (searchActive() && searchQuery().length > 0) {
-				moveSearchCursor(1);
-			} else {
-				shiftCategory(1);
-			}
-			break;
+		}
 		case "Home":
 			if (searchActive()) {
 				setSearchCursorTo(0);
@@ -169,13 +165,9 @@ export function handleCapturedBrowseKey(event: CapturedKeyEvent): void {
 				nextPage();
 			}
 			break;
-		case "Enter": {
-			const item = selectedClip();
-			if (item) {
-				void activateClip(item, { invertPlain: event.shift });
-			}
+		case "Enter":
+			submitPickerSelection(event.shift);
 			break;
-		}
 		case "Escape":
 			if (searchActive()) {
 				clearSearch();
@@ -346,17 +338,11 @@ export function bindPickerKeymap(): void {
 		},
 		enter: () => {
 			if (!pickerVisible() || handleRowContextMenuKey("Enter")) return;
-			const item = selectedClip();
-			if (item) {
-				void activateClip(item);
-			}
+			submitPickerSelection();
 		},
 		"shift+enter": () => {
 			if (!canBrowse()) return;
-			const item = selectedClip();
-			if (item) {
-				void activateClip(item, { invertPlain: true });
-			}
+			submitPickerSelection(true);
 		},
 		"mod+f": () => {
 			if (!canBrowse()) return;
@@ -433,16 +419,10 @@ export function bindPickerKeymap(): void {
 			}
 		},
 		left: () => {
-			if (!canBrowse()) return;
-			if (searchQuery().length === 0) {
-				shiftCategory(-1);
-			}
+			if (canBrowse()) navigatePreview(-1);
 		},
 		right: () => {
-			if (!canBrowse()) return;
-			if (searchQuery().length === 0) {
-				shiftCategory(1);
-			}
+			if (canBrowse()) navigatePreview(1);
 		},
 	};
 

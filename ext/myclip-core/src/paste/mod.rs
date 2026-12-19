@@ -438,6 +438,37 @@ impl Paste {
         Ok(())
     }
 
+    /// Writes plain text directly to the system clipboard with the self-write marker
+    /// and synthesizes the platform paste shortcut (degrading to `"copiedOnly"` when
+    /// Accessibility is not granted).
+    pub fn paste_text(text: String, opts: Option<PasteOptions>) -> Later<PasteOutcome> {
+        let target = take_paste_target();
+        Later::new(async move {
+            let payload = ClipboardWritePayload::RichOrText {
+                plain: Some(text),
+                html: None,
+                rtf: None,
+            };
+            let restore_focus = opts.and_then(|o| o.restore_focus).unwrap_or(false);
+            dispatch_paste_payload(payload, restore_focus, target)
+                .await
+                .map_err(JsError::from)
+        })
+    }
+
+    /// Writes plain text directly to the system clipboard with the self-write marker
+    /// without synthesizing a paste shortcut.
+    pub async fn copy_text(text: String) -> Result<(), JsError> {
+        let payload = ClipboardWritePayload::RichOrText {
+            plain: Some(text),
+            html: None,
+            rtf: None,
+        };
+        dispatch_copy_payload(payload)
+            .await
+            .map_err(JsError::from)
+    }
+
     /// Checks on-disk existence for the referenced paths of one or more `files` clips
     /// so the UI can grey out stale entries and disable paste when all files are missing.
     pub async fn check_files(ids: Vec<i64>) -> Result<Vec<ClipFileStatus>, JsError> {

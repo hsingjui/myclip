@@ -59,6 +59,29 @@ preview:
   charCountOne: 1 char
   charCount: "%{count} chars"
 
+smart:
+  raw: Raw
+  kind:
+    timestamp: Time
+  summary:
+    urlParamOne: 1 param
+    urlParams: "%{count} params"
+  label:
+    localTime: Local
+    utcTime: UTC
+    seconds: Seconds
+    milliseconds: Milliseconds
+    decodedUrl: Decoded URL
+  action:
+    minifyJson: Minify JSON
+    toLocalTime: Convert to Local Time
+    toIsoTime: Convert to ISO Time
+    toUnixSeconds: Convert to Unix (s)
+    toUnixMillis: Convert to Unix (ms)
+    decodeBase64: Decode Base64
+    decodeUrl: Decode URL
+    encodeUrl: Encode URL Component
+
 permissions:
   status:
     granted: Granted

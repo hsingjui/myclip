@@ -16,6 +16,7 @@ import {
 	clipListPointerScreenY,
 	clipRowGap,
 	clipRowHeight,
+	closeRowContextMenu,
 	type ListTransitionDirection,
 	listMutationVersion,
 	listTransitionDirection,
@@ -299,23 +300,19 @@ export function selectCategory(category: PickerCategory): void {
 	cancelHoverPreview();
 	batch(() => {
 		activeCategory.set(category);
+		closeRowContextMenu();
 		setActivePreview(null);
 		pageIndex.set(0);
 	});
 	void fetchPickerPage("first", { transition });
 }
 
-export function shiftCategory(delta: -1 | 1): void {
+export function nextCategory(): void {
 	const currentIdx = PICKER_CATEGORIES.findIndex(
 		(cat) => cat.id === activeCategory(),
 	);
-	const nextIdx = Math.max(
-		0,
-		Math.min(PICKER_CATEGORIES.length - 1, currentIdx + delta),
-	);
-	if (nextIdx !== currentIdx) {
-		selectCategory(PICKER_CATEGORIES[nextIdx].id);
-	}
+	const nextIdx = (currentIdx + 1) % PICKER_CATEGORIES.length;
+	selectCategory(PICKER_CATEGORIES[nextIdx].id);
 }
 
 export function selectIndex(index: number): void {

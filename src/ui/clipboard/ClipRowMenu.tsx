@@ -8,7 +8,7 @@ import {
 	rowContextMenuIndex,
 } from "../../core/clipboard";
 
-const ROW_MENU_WIDTH = 168;
+const ROW_MENU_WIDTH = 184;
 const ROW_MENU_ITEM_HEIGHT = 32;
 const ROW_MENU_SEPARATOR_HEIGHT = 9;
 const ROW_MENU_MARGIN = 8;
@@ -24,10 +24,19 @@ export function ClipRowMenu() {
 	return (
 		<If when={rowContextMenu()}>
 			{(menu) => {
-				const height = () =>
-					menu().actions.length * ROW_MENU_ITEM_HEIGHT +
-					ROW_MENU_SEPARATOR_HEIGHT +
-					2 * (ROW_MENU_PADDING + 1);
+				const height = () => {
+					let separators = 0;
+					for (const action of menu().actions) {
+						if (action.separatorBefore) {
+							separators += 1;
+						}
+					}
+					return (
+						menu().actions.length * ROW_MENU_ITEM_HEIGHT +
+						separators * ROW_MENU_SEPARATOR_HEIGHT +
+						2 * (ROW_MENU_PADDING + 1)
+					);
+				};
 				return (
 					<View class="absolute inset-0" style={{ zIndex: 1 }}>
 						<View
@@ -60,7 +69,7 @@ export function ClipRowMenu() {
 							<Each of={menu().actions} key={(action) => action.id}>
 								{(action, index) => (
 									<>
-										<If when={action().id === "pin"}>
+										<If when={Boolean(action().separatorBefore)}>
 											<View
 												class="shrink-0 justify-center"
 												style={{ height: ROW_MENU_SEPARATOR_HEIGHT }}
@@ -91,6 +100,7 @@ export function ClipRowMenu() {
 													"text-destructive": action().id === "delete",
 													"text-popover-foreground": action().id !== "delete",
 												}}
+												style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
 											>
 												{action().label}
 											</Text>

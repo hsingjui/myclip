@@ -14,16 +14,15 @@ import { Input } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { InputRef } from "nsh/types";
 import {
-	activateClip,
 	closeRowContextMenu,
 	pickerVisible,
 	rowContextMenu,
 	searchActive,
 	searchCursor,
 	searchQuery,
-	selectedClip,
 	setSearchInput,
 	setSearchInputFocused,
+	submitPickerSelection,
 } from "../../core/clipboard";
 import { Reicon } from "../Icon";
 import {
@@ -345,11 +344,7 @@ export function FloatingSearchBar() {
 										setSearchInput(e.value);
 									}}
 									onSubmit={() => {
-										if (rowContextMenu()) return;
-										const item = selectedClip();
-										if (item) {
-											void activateClip(item);
-										}
+										if (!rowContextMenu()) submitPickerSelection();
 									}}
 									class="min-w-0 flex-1 bg-transparent text-[13px] leading-[18px] font-medium text-foreground"
 								/>

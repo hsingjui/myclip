@@ -78,6 +78,32 @@ export function copyClip(
 	return Paste.copy(id, opts);
 }
 
+export function pasteText(
+	text: string,
+	opts?: PasteOptions,
+): Promise<PasteOutcome> {
+	const paste = Paste as typeof Paste & {
+		pasteText?: (
+			content: string,
+			options?: PasteOptions,
+		) => Promise<PasteOutcome>;
+	};
+	if (typeof paste.pasteText !== "function") {
+		return Promise.reject(new Error("Paste.pasteText is unavailable"));
+	}
+	return paste.pasteText(text, opts);
+}
+
+export function copyText(text: string): Promise<void> {
+	const paste = Paste as typeof Paste & {
+		copyText?: (content: string) => Promise<void>;
+	};
+	if (typeof paste.copyText !== "function") {
+		return Promise.reject(new Error("Paste.copyText is unavailable"));
+	}
+	return paste.copyText(text);
+}
+
 export function setPasteOptions(opts: PasteBehaviorOptions): void {
 	const paste = Paste as typeof Paste & {
 		setOptions?: (options: PasteBehaviorOptions) => void;

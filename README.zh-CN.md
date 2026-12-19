@@ -59,11 +59,11 @@ MyClip 在后台安静常驻，自动记录本地剪贴板历史；按下全局�
 
 | 操作                                         | macOS                                                                 | Windows                                                                  |
 | -------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| 唤起 / 关闭快捷菜单（可自定义）              | <kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>V</kbd>                            | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd>                        |
+| 唤起快捷菜单 / 已打开时循环切换分类（可自定义） | <kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>V</kbd>                            | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd>                        |
 | 上下移动选中项                               | <kbd>↑</kbd> / <kbd>↓</kbd>                                           | <kbd>↑</kbd> / <kbd>↓</kbd>                                              |
-| 切换分类（全部 / 收藏 / 文本 / 图片 / 文件） | <kbd>←</kbd> / <kbd>→</kbd>                                           | <kbd>←</kbd> / <kbd>→</kbd>                                              |
+| 进入预览 / 返回上一级（浏览态）               | <kbd>→</kbd> / <kbd>←</kbd>                                           | <kbd>→</kbd> / <kbd>←</kbd>                                              |
 | 翻页（下一页 / 上一页）                      | <kbd>Tab</kbd> / <kbd>⇧</kbd> + <kbd>Tab</kbd>                        | <kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd>                       |
-| 执行默认操作（粘贴或复制）                   | <kbd>Enter</kbd>                                                      | <kbd>Enter</kbd>                                                         |
+| 粘贴或复制选中项（二级预览仅有一项时，使用处理后的内容） | <kbd>Enter</kbd>                                                      | <kbd>Enter</kbd>                                                         |
 | 切换纯文本 / 原格式粘贴                      | <kbd>⇧</kbd> + <kbd>Enter</kbd>                                       | <kbd>Shift</kbd> + <kbd>Enter</kbd>                                      |
 | 快速执行当页第 1–10 项                       | <kbd>1</kbd>–<kbd>0</kbd> 或 <kbd>⌘</kbd> + <kbd>1</kbd>–<kbd>0</kbd> | <kbd>1</kbd>–<kbd>0</kbd> 或 <kbd>Ctrl</kbd> + <kbd>1</kbd>–<kbd>0</kbd> |
 | 仅定位当页第 1–10 项                         | <kbd>⌥</kbd> + <kbd>1</kbd>–<kbd>0</kbd>                              | <kbd>Alt</kbd> + <kbd>1</kbd>–<kbd>0</kbd>                               |

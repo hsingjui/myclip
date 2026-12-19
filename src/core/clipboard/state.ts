@@ -107,6 +107,7 @@ export const searchActive = signal(false);
 export const searchInputFocused = signal(false);
 export const previewItem = signal<ClipItem | null>(null);
 export const previewDetail = signal<ClipPreview | null>(null);
+export const previewSmartOpen = signal(false);
 export const targetAppName = signal<string | null>(null);
 export const pickerPlacement = signal<PickerPlacement & { bodyHeight: number }>(
 	{
@@ -132,9 +133,17 @@ export function clearPickerActionError(): void {
 	pickerActionErrorKind.set(null);
 }
 
+export interface RowMenuAction {
+	id: string;
+	label: string;
+	separatorBefore?: boolean;
+	run: () => void;
+}
+
 export const rowContextMenu = signal<{
+	itemId: number;
 	position: Point;
-	actions: { id: string; label: string; run: () => void }[];
+	actions: RowMenuAction[];
 } | null>(null);
 export const rowContextMenuIndex = signal(-1);
 export const contextMenuOpen = computed(() => rowContextMenu() !== null);
@@ -206,9 +215,21 @@ export const targetClipListHeight = computed(() => {
 		fullHeight,
 		listVerticalPadding() + rowsHeight + searchClearance,
 	);
-	return contextMenuOpen()
-		? Math.max(compactHeight, CONTEXT_MENU_MIN_LIST_HEIGHT)
-		: compactHeight;
+	const menu = rowContextMenu();
+	if (!menu) {
+		return compactHeight;
+	}
+	let separators = 0;
+	for (const action of menu.actions) {
+		if (action.separatorBefore) {
+			separators += 1;
+		}
+	}
+	const minMenuListHeight = Math.max(
+		CONTEXT_MENU_MIN_LIST_HEIGHT,
+		menu.actions.length * 32 + separators * 9 + 16 - 34,
+	);
+	return Math.max(compactHeight, minMenuListHeight);
 });
 
 export const animatedClipListHeight = signal<number | null>(null);

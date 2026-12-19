@@ -88,6 +88,7 @@ export interface ClipPreview {
 	byteSize: number;
 	text?: string | null;
 	textTruncated: boolean;
+	summaryOnly?: boolean;
 	lineCount?: number | null;
 	charCount?: number | null;
 	imagePath?: string | null;

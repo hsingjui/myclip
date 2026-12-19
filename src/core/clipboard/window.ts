@@ -335,14 +335,6 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 	}
 }
 
-export function togglePicker(options?: { trayBounds?: Bounds | null }): void {
-	if (pickerVisible()) {
-		hidePicker();
-	} else {
-		showPicker(options);
-	}
-}
-
 export function handlePickerFocusChange(focused: boolean): void {
 	if (!focused && pickerVisible()) {
 		hidePicker();

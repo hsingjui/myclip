@@ -17,11 +17,13 @@ import { t } from "nsh/i18n";
 import type { JSX, ScrollEvent, ScrollRef } from "nsh/types";
 import {
 	activateClip,
+	activateText,
 	isImagePreview,
 	PREVIEW_FOOTER_HEIGHT,
 	previewDetail,
 	previewItem,
 	previewLayout,
+	previewSmartOpen,
 	selectedIndex,
 	targetAppName,
 } from "../core/clipboard";
@@ -33,10 +35,22 @@ import {
 } from "../core/clipMeta";
 import { popupShadowPad, type PreviewLayout } from "../core/positioning";
 import { settingsValues } from "../core/preferences";
+import {
+	formatSmartLabel,
+	resolveClipPreviewSmartContent,
+	type SmartContentResult,
+	type SmartKvRow,
+} from "../core/smartContent";
 import type { ClipItem, ClipPreview, PreviewFileEntry } from "../types";
 import { quickMenuSurface } from "./clipboard/surface";
 import { Reicon } from "./Icon";
-import { DURATION_MICRO, DURATION_PANEL, easeStyle, playEnter } from "./motion";
+import {
+	DURATION_MICRO,
+	DURATION_PANEL,
+	easeStyle,
+	jump,
+	playEnter,
+} from "./motion";
 
 const PREVIEW_PALETTE = {
 	light: {
@@ -144,7 +158,7 @@ function buildScrollMaskImage(
 
 // shortcut: wrapper View maskImage works around nsh 0.10.0 Scroll fadingEdgeLength shifting its mask on macOS, switch back to fadingEdgeLength once nsh fixes scroll container mask bounds.
 function PreviewScroll(props: {
-	resetKey: () => number;
+	resetKey: () => number | string;
 	testID?: string;
 	contentClass: string;
 	children?: JSX.Element;
@@ -205,13 +219,156 @@ function PreviewScroll(props: {
 	);
 }
 
-function TextPreviewBody(props: { detail: ClipPreview }) {
+function SmartPreviewBanner(props: {
+	smart: SmartContentResult;
+	onOpenDetail: () => void;
+}) {
+	const kindLabel = () => formatSmartLabel(props.smart.kindLabel);
+	const summaryText = () =>
+		props.smart.summary ? formatSmartLabel(props.smart.summary.label) : null;
+
+	return (
+		<View class="h-[36px] shrink-0 justify-center px-[12px]">
+			<View
+				accessible
+				role="button"
+				testID="preview-smart-open"
+				accessibilityLabel={
+					summaryText() ? `${kindLabel()} ${summaryText()}` : kindLabel()
+				}
+				onPress={props.onOpenDetail}
+				class="h-[28px] flex-row items-center justify-between gap-[8px] rounded-[8px] border border-border/60 bg-muted/50 px-[8px] transition-all duration-100 hover:bg-muted active:scale-[0.99] motion-reduce:active:scale-100"
+				style={easeStyle()}
+			>
+				<Text class="shrink-0 text-[12px] leading-[16px] font-medium text-muted-foreground">
+					{kindLabel()}
+				</Text>
+				<If when={summaryText()}>
+					{(text) => (
+						<Text
+							class="min-w-0 flex-1 text-[12px] leading-[16px] font-medium text-foreground"
+							classList={{
+								"tabular-nums": Boolean(props.smart.summary?.mono),
+							}}
+							style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+						>
+							{text()}
+						</Text>
+					)}
+				</If>
+				<Reicon
+					name="chevron-right"
+					size={12}
+					boxClass="h-[12px] w-[12px] shrink-0"
+					color={token("muted-foreground")}
+				/>
+			</View>
+		</View>
+	);
+}
+
+function SmartDetailHeader(props: {
+	smart: SmartContentResult;
+	onBack: () => void;
+}) {
+	const codeAction = () =>
+		props.smart.preview?.type === "code"
+			? props.smart.preview.primaryAction
+			: null;
+	const actionLabel = () =>
+		settingsValues().quickMenuDefaultAction === "copy-only"
+			? t("preview.copy")
+			: t("preview.paste");
+
+	return (
+		<View class="h-[36px] shrink-0 flex-row items-center justify-between gap-[8px] px-[12px] pt-[8px] pb-[4px]">
+			<View class="min-w-0 flex-row items-center gap-[6px]">
+				<View
+					accessible
+					role="button"
+					testID="preview-smart-back"
+					accessibilityLabel={t("smart.raw")}
+					onPress={props.onBack}
+					class="h-[24px] shrink-0 flex-row items-center gap-[2px] rounded-[6px] pl-[4px] pr-[8px] transition-all duration-100 hover:bg-muted active:scale-[0.97] motion-reduce:active:scale-100"
+					style={easeStyle()}
+				>
+					<Reicon
+						name="chevron-left"
+						size={13}
+						boxClass="h-[13px] w-[13px]"
+						color={token("muted-foreground")}
+					/>
+					<Text class="text-[12px] leading-[16px] font-medium text-muted-foreground">
+						{t("smart.raw")}
+					</Text>
+				</View>
+				<Text class="text-[12px] leading-[16px] text-muted-foreground/60">
+					{"·"}
+				</Text>
+				<Text class="text-[12px] leading-[16px] font-medium text-foreground">
+					{formatSmartLabel(props.smart.kindLabel)}
+				</Text>
+			</View>
+
+			<If when={codeAction()}>
+				{(action) => (
+					<View
+						accessible
+						role="button"
+						testID="preview-smart-action"
+						accessibilityLabel={formatSmartLabel(action().label)}
+						onPress={() => void activateText(action().value)}
+						class="h-[24px] shrink-0 items-center justify-center rounded-[6px] px-[8px] transition-all duration-100 hover:bg-muted active:scale-[0.97] motion-reduce:active:scale-100"
+						style={easeStyle()}
+					>
+						<Text class="text-[12px] leading-[16px] font-medium text-primary">
+							{actionLabel()}
+						</Text>
+					</View>
+				)}
+			</If>
+		</View>
+	);
+}
+
+function SmartKvRowView(props: { row: SmartKvRow }) {
+	const label = () => formatSmartLabel(props.row.label);
+
+	return (
+		<View
+			accessible
+			role="button"
+			testID={`preview-smart-row-${props.row.id}`}
+			accessibilityLabel={`${label()} ${props.row.value}`}
+			onPress={() => void activateText(props.row.value)}
+			class="flex-row items-baseline gap-[12px] rounded-[8px] px-[8px] py-[8px] transition-colors duration-100 hover:bg-muted active:scale-[0.99] motion-reduce:active:scale-100"
+			style={easeStyle()}
+		>
+			<Text
+				class="w-[80px] shrink-0 text-[12px] leading-[18px] font-normal text-muted-foreground"
+				style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+			>
+				{label()}
+			</Text>
+			<Text
+				class="min-w-0 flex-1 text-[13px] leading-[18px] font-medium text-foreground"
+				classList={{
+					"tabular-nums": Boolean(props.row.mono),
+				}}
+			>
+				{props.row.value}
+			</Text>
+		</View>
+	);
+}
+
+function RawTextScroll(props: { detail: ClipPreview }) {
 	const text = () => props.detail.text ?? "";
 	const isUrl = () => isSingleLineUrl(text());
 
 	return (
 		<PreviewScroll
-			resetKey={() => props.detail.id}
+			resetKey={() => `${props.detail.id}:raw`}
 			contentClass="px-[16px] pt-[14px] pb-[6px]"
 		>
 			<Text
@@ -229,6 +386,104 @@ function TextPreviewBody(props: { detail: ClipPreview }) {
 				</Text>
 			</If>
 		</PreviewScroll>
+	);
+}
+
+function TextPreviewBody(props: { detail: ClipPreview }) {
+	const smart = () => resolveClipPreviewSmartContent(props.detail);
+	const detailOpen = () => previewSmartOpen() && smart()?.preview != null;
+	const pageMotion = createMotion();
+	let lastDetailId = props.detail.id;
+	let lastDetailOpen = detailOpen();
+
+	effect(() => {
+		const id = props.detail.id;
+		const open = detailOpen();
+		if (id !== lastDetailId) {
+			lastDetailId = id;
+			lastDetailOpen = open;
+			pageMotion.stop();
+			jump(pageMotion.opacity, 1);
+			jump(pageMotion.translateX, 0);
+			return;
+		}
+		if (open !== lastDetailOpen) {
+			lastDetailOpen = open;
+			playEnter(pageMotion, {
+				fromOpacity: 0,
+				fromX: open ? 14 : -14,
+				duration: DURATION_PANEL,
+			});
+		}
+	});
+
+	cleanup(() => {
+		pageMotion.stop();
+	});
+
+	return (
+		<View class="min-h-0 flex-1" style={pageMotion.style}>
+			<If
+				when={detailOpen() ? smart() : null}
+				else={
+					<View class="min-h-0 flex-1">
+						<RawTextScroll detail={props.detail} />
+						<If when={smart()?.preview ? smart() : null}>
+							{(resolved) => (
+								<SmartPreviewBanner
+									smart={resolved()}
+									onOpenDetail={() => previewSmartOpen.set(true)}
+								/>
+							)}
+						</If>
+					</View>
+				}
+			>
+				{(resolved) => (
+					<View class="min-h-0 flex-1">
+						<SmartDetailHeader
+							smart={resolved()}
+							onBack={() => previewSmartOpen.set(false)}
+						/>
+						<If
+							when={resolved().preview?.type === "code"}
+							else={
+								<PreviewScroll
+									resetKey={() => `${props.detail.id}:kv`}
+									testID="preview-smart-kv"
+									contentClass="gap-[4px] px-[8px] pt-[4px] pb-[4px]"
+								>
+									<Each
+										of={
+											resolved().preview?.type === "kv"
+												? resolved().preview.rows
+												: []
+										}
+										key={(row) => row.id}
+									>
+										{(row) => <SmartKvRowView row={row()} />}
+									</Each>
+								</PreviewScroll>
+							}
+						>
+							<PreviewScroll
+								resetKey={() => `${props.detail.id}:code`}
+								contentClass="px-[16px] pt-[8px] pb-[8px]"
+							>
+								<Text
+									testID="preview-smart-code"
+									class="font-mono text-[13px] leading-[20px] font-normal text-foreground"
+								>
+									{resolved().preview?.type === "code"
+										? resolved().preview.content
+										: ""}
+								</Text>
+							</PreviewScroll>
+						</If>
+					</View>
+				)}
+			</If>
+		</View>
 	);
 }
 

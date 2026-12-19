@@ -273,6 +273,7 @@ pub(crate) fn exec_get_preview(
 
     let mut text = None;
     let mut text_truncated = false;
+    let mut summary_only = false;
     let mut line_count = None;
     let mut char_count = None;
     let mut image_path = None;
@@ -296,9 +297,11 @@ pub(crate) fn exec_get_preview(
                     char_count = Some(total_chars);
                     line_count = Some(total_lines);
                     let prefix_bytes =
-                        read_file_prefix(&data_dir.join(rel), MAX_PREVIEW_BLOB_READ_BYTES)
-                            .unwrap_or_else(|_| clip.preview.as_bytes().to_vec());
-                    let prefix_str = String::from_utf8_lossy(&prefix_bytes);
+                        read_file_prefix(&data_dir.join(rel), MAX_PREVIEW_BLOB_READ_BYTES).ok();
+                    summary_only = prefix_bytes.is_none();
+                    let prefix_str = String::from_utf8_lossy(
+                        prefix_bytes.as_deref().unwrap_or(clip.preview.as_bytes()),
+                    );
                     if (total_chars as usize) > MAX_PREVIEW_DISPLAY_CHARS {
                         let end_byte = prefix_str
                             .char_indices()
@@ -312,12 +315,14 @@ pub(crate) fn exec_get_preview(
                 }
                 _ => {
                     let full_text = match raw_row {
-                        Some((Some(bytes), _)) => String::from_utf8_lossy(&bytes).into_owned(),
+                        Some((Some(bytes), _)) => Some(String::from_utf8_lossy(&bytes).into_owned()),
                         Some((None, Some(rel))) => fs::read(data_dir.join(rel))
-                            .map(|b| String::from_utf8_lossy(&b).into_owned())
-                            .unwrap_or_else(|_| clip.preview.clone()),
-                        _ => clip.preview.clone(),
+                            .ok()
+                            .map(|b| String::from_utf8_lossy(&b).into_owned()),
+                        _ => None,
                     };
+                    summary_only = full_text.is_none();
+                    let full_text = full_text.unwrap_or_else(|| clip.preview.clone());
 
                     let (total_chars, total_lines) = cached_stats.unwrap_or_else(|| {
                         let c = u32::try_from(full_text.chars().count()).unwrap_or(u32::MAX);
@@ -392,6 +397,7 @@ pub(crate) fn exec_get_preview(
         byte_size: clip.byte_size,
         text,
         text_truncated,
+        summary_only,
         line_count,
         char_count,
         image_path,

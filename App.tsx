@@ -10,6 +10,7 @@ import {
 import {
 	handlePickerBoundsChange,
 	handlePickerFocusChange,
+	nextCategory,
 	pickerBaseSize,
 	pickerFocusable,
 	pickerVisible,
@@ -20,7 +21,6 @@ import {
 	syncPreviewWindow,
 	syncWindowsPickerHooks,
 	teardownWindowsPickerHooks,
-	togglePicker,
 	watchPickerPageSize,
 } from "./src/core/clipboard";
 import { raiseWindowsPicker } from "./src/core/hotkey";
@@ -94,7 +94,11 @@ function App() {
 			if (disposed) return;
 			if (syncCaptureOptions()) startRecording();
 			return bindQuickMenuShortcutHandler(() => {
-				togglePicker();
+				if (pickerVisible()) {
+					nextCategory();
+				} else {
+					showPicker();
+				}
 			});
 		});
 
