@@ -37,6 +37,12 @@ export function setSystemShortcut(
 	return Hotkey.setSystemShortcut(shortcut, onPress);
 }
 
+export function setRegisteredShortcut(shortcut: string | null): void {
+	if (platform.os === "windows") {
+		Hotkey.setRegisteredShortcut(shortcut);
+	}
+}
+
 export function recordWindowsShortcut(
 	listener: ((event: RecordedKeyEvent) => void) | null,
 ): void {

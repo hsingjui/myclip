@@ -71,6 +71,7 @@ const SWALLOW_REPEAT_WINDOW_MS: u32 = 1500;
 
 struct HookState {
     shortcut: Mutex<Option<(String, ParsedShortcut)>>,
+    registered_shortcut: Mutex<Option<ParsedShortcut>>,
     swallowed_shortcut_vk: AtomicU32,
     swallowed_at_ms: AtomicU32,
     capture_keys_enabled: AtomicBool,
@@ -98,6 +99,7 @@ fn state() -> &'static HookState {
         let (outside_tx, _) = broadcast::channel(CHANNEL_CAPACITY);
         HookState {
             shortcut: Mutex::new(None),
+            registered_shortcut: Mutex::new(None),
             swallowed_shortcut_vk: AtomicU32::new(0),
             swallowed_at_ms: AtomicU32::new(0),
             capture_keys_enabled: AtomicBool::new(false),
@@ -160,6 +162,10 @@ pub fn set_system_shortcut(
         maybe_shutdown_hooks_if_idle();
     }
     Ok(st.shortcut_tx.subscribe())
+}
+
+pub fn set_registered_shortcut(shortcut: Option<ParsedShortcut>) {
+    *state().registered_shortcut.lock().unwrap() = shortcut;
 }
 
 /// Enables or disables low-level shortcut recording on Windows.
@@ -477,6 +483,13 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
 
     // 2. Non-activating picker key capture (navigation + search typing).
     if st.capture_keys_enabled.load(Ordering::SeqCst) {
+        // Let RegisterHotKey receive the configured chord before assigning browse actions.
+        if st.registered_shortcut.try_lock().is_ok_and(|shortcut| {
+            shortcut.is_some_and(|parsed| shortcut_matches(&parsed, kb.vkCode, mods))
+        }) {
+            return unsafe { CallNextHookEx(Some(HHOOK::default()), code, wparam, lparam) };
+        }
+
         let scan_code = if kb.scanCode != 0 {
             kb.scanCode
         } else {

@@ -219,6 +219,14 @@ impl Hotkey {
         }
     }
 
+    /// Lets an OS-registered global shortcut pass through the Windows browse hook.
+    pub fn set_registered_shortcut(shortcut: Option<String>) {
+        #[cfg(target_os = "windows")]
+        windows::set_registered_shortcut(shortcut.as_deref().and_then(parse_shortcut));
+        #[cfg(not(target_os = "windows"))]
+        let _ = shortcut;
+    }
+
     /// Starts or stops intercepting browse-mode navigation keys and the first printable
     /// character while the picker window is open without focus (Windows).
     /// Pass `null` to stop capturing.

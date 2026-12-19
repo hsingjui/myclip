@@ -1,7 +1,11 @@
 import { computed, signal } from "nsh";
 import { GlobalShortcut } from "nsh/desktop";
 import { t } from "nsh/i18n";
-import { isWindowsSystemShortcut, setSystemShortcut } from "./hotkey";
+import {
+	isWindowsSystemShortcut,
+	setRegisteredShortcut,
+	setSystemShortcut,
+} from "./hotkey";
 import { createLogger } from "./logger";
 
 const log = createLogger("shortcut");
@@ -170,16 +174,20 @@ export function createShortcutRegistrar(backend: ShortcutBackend) {
 }
 
 const systemBackend: ShortcutBackend = {
-	register(shortcut, onPress) {
-		return isWindowsSystemShortcut(shortcut)
-			? setSystemShortcut(shortcut, () => onPress())
-			: GlobalShortcut.register(shortcut, onPress);
+	async register(shortcut, onPress) {
+		if (isWindowsSystemShortcut(shortcut)) {
+			return setSystemShortcut(shortcut, () => onPress());
+		}
+		const registered = await GlobalShortcut.register(shortcut, onPress);
+		if (registered) setRegisteredShortcut(shortcut);
+		return registered;
 	},
 	unregister(shortcut) {
 		if (isWindowsSystemShortcut(shortcut)) {
 			setSystemShortcut(null);
 		} else {
 			GlobalShortcut.unregister(shortcut);
+			setRegisteredShortcut(null);
 		}
 	},
 };
