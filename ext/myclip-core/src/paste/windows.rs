@@ -50,7 +50,7 @@ use crate::{
 
 use super::{
     AccessibilityStatus, ClipboardWritePayload, FOCUS_RESTORE_TIMEOUT, PasteBackend, PasteError,
-    last_target_pid,
+    PasteTarget, last_target_pid,
 };
 
 /// `dwExtraInfo` tag stamped onto synthetic `SendInput` events produced by MyClip so
@@ -96,7 +96,7 @@ impl PasteBackend for WindowsPasteBackend {
         )
     }
 
-    fn send_paste_shortcut(&self) -> Result<(), PasteError> {
+    fn send_paste_shortcut(&self, _target: PasteTarget) -> Result<(), PasteError> {
         if is_foreground_blocked_by_uipi() {
             return Err(PasteError::Platform(
                 "UIPI: foreground window is elevated while MyClip is not".into(),

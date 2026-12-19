@@ -18,11 +18,7 @@ pub mod windows;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    fmt,
-    sync::atomic::{AtomicI32, Ordering},
-    time::Duration,
-};
+use std::{fmt, sync::Mutex, time::Duration};
 
 use nsh_core::prelude::*;
 
@@ -43,19 +39,50 @@ pub use transform::{
 /// Maximum wait time when polling for target application focus restoration.
 pub const FOCUS_RESTORE_TIMEOUT: Duration = Duration::from_millis(300);
 
-/// Last captured foreground application PID (0 = none).
-static LAST_TARGET_PID: AtomicI32 = AtomicI32::new(0);
+/// Foreground app and, on macOS, the focused element captured with it.
+#[derive(Default)]
+pub struct PasteTarget {
+    pub(crate) pid: Option<i32>,
+    #[cfg(target_os = "macos")]
+    pub(crate) focused_element: Option<crate::platform::FocusedElement>,
+}
 
-/// Records the target foreground application PID to restore focus to when
-/// `Paste.paste(..., { restoreFocus: true })` is called.
+static LAST_TARGET: Mutex<Option<PasteTarget>> = Mutex::new(None);
+
+pub(crate) fn set_paste_target(target: Option<PasteTarget>) {
+    if let Ok(mut last_target) = LAST_TARGET.lock() {
+        *last_target = target;
+    }
+}
+
+/// Records the target foreground application PID.
 pub fn set_target_pid(pid: Option<i32>) {
-    LAST_TARGET_PID.store(pid.unwrap_or(0).max(0), Ordering::SeqCst);
+    set_paste_target(pid.filter(|&pid| pid > 0).map(|pid| PasteTarget {
+        pid: Some(pid),
+        ..Default::default()
+    }));
 }
 
 /// Returns the last recorded target foreground application PID, if any.
 pub fn last_target_pid() -> Option<i32> {
-    let pid = LAST_TARGET_PID.load(Ordering::SeqCst);
-    if pid > 0 { Some(pid) } else { None }
+    LAST_TARGET
+        .lock()
+        .ok()
+        .and_then(|target| target.as_ref()?.pid)
+}
+
+fn take_paste_target() -> PasteTarget {
+    let Ok(mut target) = LAST_TARGET.lock() else {
+        return PasteTarget::default();
+    };
+    let Some(target) = target.as_mut() else {
+        return PasteTarget::default();
+    };
+    PasteTarget {
+        pid: target.pid,
+        #[cfg(target_os = "macos")]
+        focused_element: target.focused_element.take(),
+    }
 }
 
 /// Errors returned by paste and copy operations.
@@ -152,8 +179,8 @@ pub trait PasteBackend: Send + Sync {
     fn restore_focus(&self, target_pid: Option<i32>, timeout: Duration)
     -> Result<bool, PasteError>;
 
-    /// Synthesizes the platform paste shortcut (`Cmd+V` on macOS).
-    fn send_paste_shortcut(&self) -> Result<(), PasteError>;
+    /// Synthesizes the platform paste shortcut for the captured target.
+    fn send_paste_shortcut(&self, target: PasteTarget) -> Result<(), PasteError>;
 }
 
 /// Fallback backend for platforms where native paste synthesis is not yet implemented.
@@ -216,7 +243,7 @@ impl PasteBackend for FallbackPasteBackend {
         Ok(false)
     }
 
-    fn send_paste_shortcut(&self) -> Result<(), PasteError> {
+    fn send_paste_shortcut(&self, _target: PasteTarget) -> Result<(), PasteError> {
         Err(PasteError::Platform(
             "auto-paste shortcut synthesis is not implemented on this platform".into(),
         ))
@@ -260,6 +287,7 @@ pub async fn execute_paste(
     id: i64,
     opts: PasteOptions,
 ) -> Result<PasteOutcome, PasteError> {
+    let target = take_paste_target();
     let payload = load_payload_for_clip(store, id, opts.plain.unwrap_or(false)).await?;
     backend.write_payload(&payload)?;
 
@@ -269,10 +297,10 @@ pub async fn execute_paste(
     }
 
     if opts.restore_focus.unwrap_or(false) {
-        let _ = backend.restore_focus(last_target_pid(), FOCUS_RESTORE_TIMEOUT)?;
+        let _ = backend.restore_focus(target.pid, FOCUS_RESTORE_TIMEOUT)?;
     }
 
-    if backend.send_paste_shortcut().is_err() {
+    if backend.send_paste_shortcut(target).is_err() {
         store.touch_used(id, None).await?;
         return Ok(PasteOutcome::CopiedOnly);
     }
@@ -313,6 +341,41 @@ async fn load_payload_for_clip(
     })
 }
 
+async fn dispatch_paste_payload(
+    payload: ClipboardWritePayload,
+    restore_focus: bool,
+    target: PasteTarget,
+) -> Result<PasteOutcome, PasteError> {
+    tokio::task::spawn_blocking(move || -> Result<PasteOutcome, PasteError> {
+        let backend = default_backend();
+        backend.write_payload(&payload)?;
+
+        if backend.accessibility_status() == AccessibilityStatus::Denied {
+            return Ok(PasteOutcome::CopiedOnly);
+        }
+
+        if restore_focus {
+            let _ = backend.restore_focus(target.pid, FOCUS_RESTORE_TIMEOUT)?;
+        }
+
+        match backend.send_paste_shortcut(target) {
+            Ok(()) => Ok(PasteOutcome::Pasted),
+            Err(err) => {
+                log::warn!("paste shortcut failed, clip left on clipboard: {err}");
+                Ok(PasteOutcome::CopiedOnly)
+            }
+        }
+    })
+    .await
+    .map_err(|err| PasteError::Platform(format!("paste worker panicked: {err}")))?
+}
+
+async fn dispatch_copy_payload(payload: ClipboardWritePayload) -> Result<(), PasteError> {
+    tokio::task::spawn_blocking(move || default_backend().write_payload(&payload))
+        .await
+        .map_err(|err| PasteError::Platform(format!("copy worker panicked: {err}")))?
+}
+
 /// Native clipboard paste-back module exported to TypeScript as `Paste`.
 #[module]
 pub struct Paste;
@@ -327,45 +390,30 @@ impl Paste {
     /// Writes the clip's formats back to the system clipboard with the self-write
     /// marker and synthesizes `Cmd+V` (degrading to `"copiedOnly"` if Accessibility
     /// is not granted).
-    pub async fn paste(id: i64, opts: Option<PasteOptions>) -> Result<PasteOutcome, JsError> {
-        let store = global_store()?;
-        let opts = opts.unwrap_or_default();
-        let behavior = current_paste_behavior();
-        let payload = apply_text_transforms(
-            load_payload_for_clip(&store, id, opts.plain.unwrap_or(false)).await?,
-            behavior.trim_whitespace,
-            behavior.strip_tracking_params,
-        );
-        let restore_focus = opts.restore_focus.unwrap_or(false);
-        let target_pid = last_target_pid();
+    pub fn paste(id: i64, opts: Option<PasteOptions>) -> Later<PasteOutcome> {
+        // Bind the target in the JS call, before the task can outlive this picker session.
+        let target = take_paste_target();
+        Later::new(async move {
+            let store = global_store().map_err(JsError::from)?;
+            let opts = opts.unwrap_or_default();
+            let behavior = current_paste_behavior();
+            let payload = apply_text_transforms(
+                load_payload_for_clip(&store, id, opts.plain.unwrap_or(false))
+                    .await
+                    .map_err(JsError::from)?,
+                behavior.trim_whitespace,
+                behavior.strip_tracking_params,
+            );
+            let outcome =
+                dispatch_paste_payload(payload, opts.restore_focus.unwrap_or(false), target)
+                    .await
+                    .map_err(JsError::from)?;
 
-        let outcome = tokio::task::spawn_blocking(move || -> Result<PasteOutcome, PasteError> {
-            let backend = default_backend();
-            backend.write_payload(&payload)?;
-
-            if backend.accessibility_status() == AccessibilityStatus::Denied {
-                return Ok(PasteOutcome::CopiedOnly);
+            if behavior.move_to_top {
+                store.touch_used_async(id);
             }
-
-            if restore_focus {
-                let _ = backend.restore_focus(target_pid, FOCUS_RESTORE_TIMEOUT)?;
-            }
-
-            match backend.send_paste_shortcut() {
-                Ok(()) => Ok(PasteOutcome::Pasted),
-                Err(err) => {
-                    log::warn!("paste shortcut failed, clip left on clipboard: {err}");
-                    Ok(PasteOutcome::CopiedOnly)
-                }
-            }
+            Ok::<_, JsError>(outcome)
         })
-        .await
-        .map_err(|err| PasteError::Platform(format!("paste worker panicked: {err}")))??;
-
-        if behavior.move_to_top {
-            store.touch_used_async(id);
-        }
-        Ok(outcome)
     }
 
     /// Writes the clip's formats to the system clipboard with the self-write marker
@@ -380,9 +428,9 @@ impl Paste {
             behavior.strip_tracking_params,
         );
 
-        tokio::task::spawn_blocking(move || default_backend().write_payload(&payload))
+        dispatch_copy_payload(payload)
             .await
-            .map_err(|err| PasteError::Platform(format!("copy worker panicked: {err}")))??;
+            .map_err(JsError::from)?;
 
         if behavior.move_to_top {
             store.touch_used_async(id);

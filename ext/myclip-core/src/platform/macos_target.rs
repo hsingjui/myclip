@@ -7,6 +7,8 @@ use std::io::Cursor;
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use image::ImageFormat;
 use objc2::rc::autoreleasepool;
@@ -28,6 +30,12 @@ const K_AX_VALUE_TYPE_CG_SIZE: u32 = 2;
 const K_AX_VALUE_TYPE_CG_RECT: u32 = 3;
 /// Hard cap on cross-process AX IPC calls so sluggish foreground apps cannot stall popup latency.
 const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.15;
+
+pub(crate) struct FocusedElement(CfGuard);
+
+// SAFETY: This owns a retained AXUIElement proxy for another process, not an AppKit view.
+// The mutex transfers it from target capture to the paste worker without sharing it.
+unsafe impl Send for FocusedElement {}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -63,6 +71,7 @@ impl From<CGRect> for ScreenRect {
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
+    static kCFBooleanTrue: *const c_void;
     fn CFRelease(cf: *const c_void);
     fn CFEqual(a: *const c_void, b: *const c_void) -> u8;
     fn CFGetTypeID(cf: *const c_void) -> usize;
@@ -100,6 +109,11 @@ unsafe extern "C" {
         element: *const c_void,
         attribute: *const c_void,
         value: *mut *const c_void,
+    ) -> i32;
+    fn AXUIElementSetAttributeValue(
+        element: *const c_void,
+        attribute: *const c_void,
+        value: *const c_void,
     ) -> i32;
     fn AXUIElementCopyParameterizedAttributeValue(
         element: *const c_void,
@@ -429,6 +443,46 @@ fn focused_element(pid: i32) -> Option<CfGuard> {
     Some(focused)
 }
 
+/// Reuses the original responder after the picker gives up the keyboard.
+pub(crate) fn restore_focused_element(
+    pid: i32,
+    captured: Option<FocusedElement>,
+    timeout: Duration,
+) -> bool {
+    let Some(FocusedElement(original)) = captured else {
+        return true;
+    };
+    let is_focused = || {
+        focused_element(pid).is_some_and(|current| {
+            // SAFETY: Both pointers are live AXUIElementRefs.
+            unsafe { CFEqual(original.as_ptr(), current.as_ptr()) != 0 }
+        })
+    };
+    if is_focused() {
+        return true;
+    }
+
+    let Some(focused_attr) = cf_string(c"AXFocused") else {
+        return false;
+    };
+    // SAFETY: The retained target and attribute are valid CF references.
+    if unsafe {
+        AXUIElementSetAttributeValue(original.as_ptr(), focused_attr.as_ptr(), kCFBooleanTrue)
+    } != K_AX_ERROR_SUCCESS
+    {
+        return false;
+    }
+
+    let deadline = Instant::now() + timeout;
+    while !is_focused() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
 fn focused_caret_rect(focused_el: &CfGuard, display_bounds: &[ScreenRect]) -> Option<ScreenRect> {
     let range_val = copy_ax_attribute(focused_el, c"AXSelectedTextRange")?;
 
@@ -548,8 +602,9 @@ fn ensure_panel_liquid_glass_active() {
 pub(crate) fn capture_target_with_options(need_caret: bool) -> CaptureTarget {
     ensure_panel_liquid_glass_active();
     let cursor = mouse_cursor_position();
-    let Some((pid, app, app_name)) = frontmost_application() else {
-        crate::paste::set_target_pid(None);
+    let target = frontmost_application().filter(|(pid, ..)| *pid != std::process::id() as i32);
+    let Some((pid, app, app_name)) = target else {
+        crate::paste::set_paste_target(None);
         return CaptureTarget {
             caret: None,
             focused_input: None,
@@ -558,19 +613,8 @@ pub(crate) fn capture_target_with_options(need_caret: bool) -> CaptureTarget {
             app_name: None,
         };
     };
-    if pid == std::process::id() as i32 {
-        crate::paste::set_target_pid(None);
-        return CaptureTarget {
-            caret: None,
-            focused_input: None,
-            cursor,
-            app: None,
-            app_name: None,
-        };
-    }
-    crate::paste::set_target_pid(Some(pid));
+    let focused = focused_element(pid);
     let (caret, focused_input) = if need_caret {
-        let focused = focused_element(pid);
         let caret = focused
             .as_ref()
             .and_then(|element| focused_caret_rect(element, &active_display_bounds()));
@@ -583,6 +627,10 @@ pub(crate) fn capture_target_with_options(need_caret: bool) -> CaptureTarget {
     } else {
         (None, None)
     };
+    crate::paste::set_paste_target(Some(crate::paste::PasteTarget {
+        pid: Some(pid),
+        focused_element: focused.map(FocusedElement),
+    }));
     let resolved_name = app_name.or_else(|| app.as_deref().map(fallback_app_display_name));
     CaptureTarget {
         caret,

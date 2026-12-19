@@ -17,8 +17,8 @@ use crate::{
 
 use super::{
     AccessibilityStatus, ClipboardWritePayload, CopyOptions, FOCUS_RESTORE_TIMEOUT, PasteBackend,
-    PasteError, PasteOptions, PasteOutcome, check_files_for_ids, evaluate_clip_files, execute_copy,
-    execute_paste, prepare_payload, set_target_pid,
+    PasteError, PasteOptions, PasteOutcome, PasteTarget, check_files_for_ids, evaluate_clip_files,
+    execute_copy, execute_paste, prepare_payload, set_target_pid,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +81,7 @@ impl PasteBackend for MockPasteBackend {
         Ok(true)
     }
 
-    fn send_paste_shortcut(&self) -> Result<(), PasteError> {
+    fn send_paste_shortcut(&self, _target: PasteTarget) -> Result<(), PasteError> {
         self.calls.lock().unwrap().push(MockCall::SendShortcut);
         if let Some(ref msg) = self.shortcut_error {
             return Err(PasteError::Platform(msg.clone()));

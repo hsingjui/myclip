@@ -24,7 +24,7 @@ use objc2_app_kit::{
     NSEventType, NSRunningApplication, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_graphics::{
-    CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+    CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGPreflightPostEventAccess,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSBundle, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -32,11 +32,9 @@ use objc2_foundation::{
 };
 
 use crate::capture::SELF_WRITE_FORMAT;
-use crate::platform::ScreenRect;
+use crate::platform::{ScreenRect, restore_focused_element};
 
-use super::{
-    AccessibilityStatus, ClipboardWritePayload, PasteBackend, PasteError, last_target_pid,
-};
+use super::{AccessibilityStatus, ClipboardWritePayload, PasteBackend, PasteError, PasteTarget};
 
 /// Deep-link URL for macOS System Settings -> Privacy & Security -> Accessibility.
 pub const ACCESSIBILITY_SETTINGS_URL: &str =
@@ -153,12 +151,30 @@ impl PasteBackend for MacosPasteBackend {
         target_pid: Option<i32>,
         timeout: Duration,
     ) -> Result<bool, PasteError> {
-        restore_focus_to_pid(target_pid.or_else(last_target_pid), timeout)
+        restore_focus_to_pid(target_pid, timeout)
     }
 
-    fn send_paste_shortcut(&self) -> Result<(), PasteError> {
-        wait_for_panel_key_release(super::FOCUS_RESTORE_TIMEOUT);
-        send_cmd_v()
+    fn send_paste_shortcut(&self, target: PasteTarget) -> Result<(), PasteError> {
+        let target_pid = target
+            .pid
+            .ok_or_else(|| PasteError::Platform("no paste target was captured".into()))?;
+        wait_for_picker_dismissal(super::FOCUS_RESTORE_TIMEOUT)?;
+        if !restore_focus_to_pid(Some(target_pid), super::FOCUS_RESTORE_TIMEOUT)? {
+            return Err(PasteError::Platform(
+                "paste target did not return to the foreground".into(),
+            ));
+        }
+        if !restore_focused_element(
+            target_pid,
+            target.focused_element,
+            super::FOCUS_RESTORE_TIMEOUT,
+        ) || capture_frontmost_app_pid() != Some(target_pid)
+        {
+            return Err(PasteError::Platform(
+                "original paste target did not regain keyboard focus".into(),
+            ));
+        }
+        send_cmd_v(target_pid)
     }
 }
 
@@ -226,36 +242,36 @@ pub fn restore_focus_to_pid(
     })
 }
 
-/// Waits (up to `timeout`) until this app's non-activating picker panel gives up key status.
-///
-/// NSH `Window.hide()` is applied asynchronously on the main queue, so a `Cmd+V` posted
-/// right after `hidePicker()` can reach the still-key picker panel instead of the target app.
-fn wait_for_panel_key_release(timeout: Duration) {
+/// NSH hides the picker and preview asynchronously; losing key status can precede dismissal.
+fn wait_for_picker_dismissal(timeout: Duration) -> Result<(), PasteError> {
     let deadline = Instant::now() + timeout;
-    while panel_holds_key() && Instant::now() < deadline {
+    while picker_panels_are_open() {
+        if Instant::now() >= deadline {
+            return Err(PasteError::Platform(
+                "picker or preview did not close before paste".into(),
+            ));
+        }
         thread::sleep(FOCUS_POLL_INTERVAL);
     }
+    Ok(())
 }
 
-/// Whether the key window is still a visible non-activating panel of this app.
-///
-/// `NSApp.isActive` cannot be used here: AppKit reports the app active while one of its
-/// non-activating panels is key, even though another app stays frontmost.
-fn panel_holds_key() -> bool {
-    let mut holds = false;
+fn picker_panels_are_open() -> bool {
+    let mut open = false;
     DispatchQueue::main().exec_sync(|| {
-        holds = MainThreadMarker::new().is_some_and(|mtm| {
+        open = MainThreadMarker::new().is_some_and(|mtm| {
             NSApplication::sharedApplication(mtm)
-                .keyWindow()
-                .is_some_and(|window| {
-                    window.isVisible()
-                        && window
-                            .styleMask()
-                            .contains(NSWindowStyleMask::NonactivatingPanel)
+                .windows()
+                .iter()
+                .any(|window| {
+                    window
+                        .styleMask()
+                        .contains(NSWindowStyleMask::NonactivatingPanel)
+                        && (window.isVisible() || window.isKeyWindow())
                 })
         });
     });
-    holds
+    open
 }
 
 fn is_pid_frontmost(workspace: &NSWorkspace, pid: i32) -> bool {
@@ -264,9 +280,13 @@ fn is_pid_frontmost(workspace: &NSWorkspace, pid: i32) -> bool {
         .is_some_and(|app| app.processIdentifier() == pid)
 }
 
-/// Synthesizes a macOS `Cmd+V` keypress (`kVK_ANSI_V = 9` + `.maskCommand`) posted to
-/// `CGEventTapLocation::HIDEventTap`.
-pub fn send_cmd_v() -> Result<(), PasteError> {
+/// Sends Cmd+V directly to the captured app so WindowServer cannot route it to the picker.
+fn send_cmd_v(target_pid: i32) -> Result<(), PasteError> {
+    if !CGPreflightPostEventAccess() {
+        return Err(PasteError::Platform(
+            "macOS denied permission to post keyboard events".into(),
+        ));
+    }
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
 
     let key_down = CGEvent::new_keyboard_event(source.as_deref(), KVK_ANSI_V, true)
@@ -277,9 +297,9 @@ pub fn send_cmd_v() -> Result<(), PasteError> {
         .ok_or_else(|| PasteError::Platform("failed to create Cmd+V key-up CGEvent".into()))?;
     CGEvent::set_flags(Some(&key_up), CGEventFlags::MaskCommand);
 
-    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&key_down));
+    CGEvent::post_to_pid(target_pid, Some(&key_down));
     thread::sleep(KEY_EVENT_GAP);
-    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&key_up));
+    CGEvent::post_to_pid(target_pid, Some(&key_up));
 
     Ok(())
 }

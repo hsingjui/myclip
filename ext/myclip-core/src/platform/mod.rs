@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "macos")]
 mod macos_target;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_target::{FocusedElement, restore_focused_element};
 
 #[cfg(target_os = "windows")]
 mod windows_caret;
