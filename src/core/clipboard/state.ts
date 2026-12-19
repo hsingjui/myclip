@@ -17,6 +17,7 @@ export const CLIP_IMAGE_ROW_HEIGHT = 48;
 export const MACOS_CLIP_IMAGE_ROW_HEIGHT = 44;
 export const FOOTER_EXTRA_HEIGHT = 38;
 export const SEARCH_BAR_CLEARANCE = 40;
+const EMPTY_LIST_HEIGHT = 120;
 const CONTEXT_MENU_MIN_LIST_HEIGHT = 160;
 export const PICKER_SIZE = { width: 368, height: 388 } as const;
 export const MACOS_PICKER_SIZE = { width: 368, height: 386 } as const;
@@ -189,19 +190,17 @@ export const clipRowGap = computed(() =>
 
 export const targetClipListHeight = computed(() => {
 	const items = clipItems();
+	if (items.length === 0) {
+		return EMPTY_LIST_HEIGHT;
+	}
 	const gapExtra = Math.max(0, items.length - 1) * clipRowGap();
 	const imageExtra =
 		imageRowsCount() * (clipImageRowHeight() - CLIP_ROW_HEIGHT);
 	const fullHeight = baseListHeight() + gapExtra + imageExtra;
-	// Keep the first page stable when switching categories outside search.
-	if (
-		items.length >= pickerPageSize() ||
-		(pageIndex() === 0 && !hasSearchQuery())
-	) {
+	if (items.length >= pickerPageSize()) {
 		return fullHeight;
 	}
-	const rowsHeight =
-		Math.max(1, items.length) * CLIP_ROW_HEIGHT + gapExtra + imageExtra;
+	const rowsHeight = items.length * CLIP_ROW_HEIGHT + gapExtra + imageExtra;
 	const searchClearance = searchActive() ? SEARCH_BAR_CLEARANCE : 0;
 	const compactHeight = Math.min(
 		fullHeight,

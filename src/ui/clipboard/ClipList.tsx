@@ -36,6 +36,7 @@ import {
 	rowIndexToDigit,
 	SEARCH_BAR_CLEARANCE,
 	scheduleHoverPreview,
+	searchActive,
 	selectedIndex,
 	selectIndex,
 	setClipListOffsetY,
@@ -315,7 +316,7 @@ function EmptyClipState() {
 			class="flex-1 items-center justify-center"
 			style={{
 				...motion.style,
-				paddingBottom: hasSearchQuery() ? SEARCH_BAR_CLEARANCE : 0,
+				paddingBottom: searchActive() ? SEARCH_BAR_CLEARANCE : 0,
 			}}
 		>
 			<Text

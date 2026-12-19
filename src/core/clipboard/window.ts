@@ -56,7 +56,7 @@ const FOOTER_COLLAPSE_SETTLE_MS = 200;
 const PICKER_RESIZE_DURATION_MS = 160;
 
 let pickerResizeFrame: number | undefined;
-let pickerResizeTarget: number | null = null;
+let pickerResizeTarget: { height: number; animate: boolean } | null = null;
 let pickerHoverLeaveTimer: ReturnType<typeof setTimeout> | null = null;
 let pickerFooterShrinkTimer: ReturnType<typeof setTimeout> | null = null;
 let lastAppliedPickerBounds: Bounds | null = null;
@@ -145,35 +145,34 @@ export function handlePickerBoundsChange(windowBounds: Bounds): void {
 	}));
 }
 
-function resetPickerResize(): void {
+function resetPickerResize(height: number | null = null): void {
 	cancelAnimationFrame(pickerResizeFrame);
 	pickerResizeFrame = undefined;
 	pickerResizeTarget = null;
-	animatedClipListHeight.set(null);
+	animatedClipListHeight.set(height);
 }
 
 function syncPickerListHeight(): void {
 	const target = targetClipListHeight();
 	const animate = isAvailable && !reduceMotion() && !contextMenuOpen();
 	if (
-		target === pickerResizeTarget &&
-		(animate || pickerResizeFrame === undefined)
+		target === pickerResizeTarget?.height &&
+		animate === pickerResizeTarget.animate
 	) {
 		return;
 	}
 	cancelAnimationFrame(pickerResizeFrame);
 	pickerResizeFrame = undefined;
-	pickerResizeTarget = target;
+	pickerResizeTarget = { height: target, animate };
 	const from = untracked(clipListHeight);
-	if (!animate || from === target) {
-		animatedClipListHeight.set(target);
+	if (from === target) {
 		return;
 	}
-
+	const duration = animate ? PICKER_RESIZE_DURATION_MS : 0;
 	let start: number | undefined;
 	const step = (now: number) => {
 		start ??= now;
-		const progress = Math.min(1, (now - start) / PICKER_RESIZE_DURATION_MS);
+		const progress = duration === 0 ? 1 : Math.min(1, (now - start) / duration);
 		const eased = 1 - (1 - progress) ** 3;
 		pickerResizeFrame = progress < 1 ? requestAnimationFrame(step) : undefined;
 		animatedClipListHeight.set(Math.round(from + (target - from) * eased));
@@ -260,7 +259,8 @@ export function showPicker(options?: { trayBounds?: Bounds | null }): void {
 		setActivePreview(null);
 		pageIndex.set(0);
 		selectedIndex.set(0);
-		resetPickerResize();
+		// Seed the displayed height before the first page load can resize it.
+		resetPickerResize(isAvailable ? targetClipListHeight() : null);
 	});
 
 	const size = pickerSize();
