@@ -119,6 +119,7 @@ function SidebarRevealToggle() {
 function isMacOnlyRow(row: SettingRowDef): boolean {
 	return (
 		row.kind === "accessibility-drag" ||
+		row.kind === "onboarding-preview" ||
 		(row.kind === "action" &&
 			(row.id === "open-accessibility-settings" ||
 				row.id === "open-accessibility-guide"))
@@ -176,6 +177,7 @@ function settingRowKey(row: SettingRowDef): string {
 		case "clear-history":
 		case "accessibility-status":
 		case "accessibility-drag":
+		case "onboarding-preview":
 			return row.kind;
 		default:
 			return `${row.kind}:${row.key}`;

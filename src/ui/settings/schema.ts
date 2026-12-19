@@ -1,4 +1,4 @@
-import { computed, platform } from "nsh";
+import { appInfo, computed, platform } from "nsh";
 import { t } from "nsh/i18n";
 import type {
 	SelectOption,
@@ -157,6 +157,10 @@ export type SettingRowDef =
 			label: string;
 	  }
 	| {
+			kind: "onboarding-preview";
+			label: string;
+	  }
+	| {
 			kind: "action";
 			id: "open-accessibility-settings" | "open-accessibility-guide";
 			label: string;
@@ -273,6 +277,16 @@ export function getSettingsPageSections(
 								emphasis: "neutral",
 							},
 						],
+						...(appInfo().development
+							? [
+									[
+										{
+											kind: "onboarding-preview" as const,
+											label: t("settings.row.previewOnboarding"),
+										},
+									],
+								]
+							: []),
 					],
 				},
 			];

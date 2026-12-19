@@ -17,21 +17,32 @@ import {
 	type AccessibilityStatus,
 	beginAppIconDrag,
 	getAccessibilityStatus,
+	getSystemSettingsBounds,
 	openAccessibilitySettings,
+	type TargetRect,
 } from "./paste";
 
 const log = createLogger("permissions");
 
 export const ONBOARDING_STORAGE_KEY = "myclip:onboarding:v1";
 export const ACCESSIBILITY_POLL_INTERVAL_MS = 1000;
+const SETTINGS_FOLLOW_INTERVAL_MS = 300;
+const SETTINGS_WAIT_INTERVAL_MS = 60;
+const SETTINGS_WAIT_TIMEOUT_MS = 1000;
+const SETTINGS_DOCK_GAP = 12;
+const SETTINGS_DOCK_TOP_OFFSET = 72;
+const SETTINGS_DETACH_THRESHOLD = 24;
+const SETTINGS_ANIMATION_GRACE_MS = 450;
 export const APP_BUNDLE_ID = appInfo().id ?? nshConfig.id;
 export const TCC_RESET_COMMAND = `tccutil reset Accessibility ${APP_BUNDLE_ID}`;
 
-export const ONBOARDING_FULL_SIZE = { width: 420, height: 348 } as const;
+export const ONBOARDING_FULL_SIZE = { width: 460, height: 468 } as const;
 export const ONBOARDING_COMPACT_SIZE = { width: 244, height: 276 } as const;
 
 export type OnboardingStep = "accessibility" | "shortcut";
 export type OnboardingTrigger = "first-launch" | "paste-fallback" | "settings";
+export type OnboardingPreviewView = "accessibility" | "compact" | "shortcut";
+export type CompactDockSide = "right" | "left";
 
 export interface OnboardingStoredState {
 	completed: boolean;
@@ -47,7 +58,9 @@ export const accessibilityStatus = signal<AccessibilityStatus>("notNeeded");
 export const onboardingOpen = signal(false);
 export const onboardingStep = signal<OnboardingStep>("accessibility");
 export const onboardingCompact = signal(false);
+export const onboardingCompactDockSide = signal<CompactDockSide>("right");
 export const onboardingTrigger = signal<OnboardingTrigger>("first-launch");
+export const onboardingPreviewMode = signal(false);
 export const everGrantedAccessibility = signal(false);
 const pasteFallbackReason = signal<"accessibility" | "manual" | null>(null);
 export const pasteFallbackNotice = computed(() => {
@@ -82,6 +95,11 @@ export const accessibilityStatusLabel = computed(() => {
 });
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+let followTimer: ReturnType<typeof setInterval> | null = null;
+let dockWaitTimer: ReturnType<typeof setInterval> | null = null;
+let lastCompactOrigin: { x: number; y: number } | null = null;
+let lastCompactMoveAt = 0;
+let compactFollowDetached = false;
 let storedState: OnboardingStoredState = { ...DEFAULT_ONBOARDING_STATE };
 let promptedOnPaste = false;
 let initialized = false;
@@ -168,6 +186,270 @@ export function computeCompactOnboardingBounds(
 	};
 }
 
+export interface CompactOnboardingPlacement {
+	bounds: Bounds;
+	dockSide: CompactDockSide;
+}
+
+function findDisplayBoundsForRect(
+	rect: TargetRect,
+	allDisplays: readonly { visibleBounds: Bounds; primary?: boolean }[],
+	fallback: Bounds | undefined,
+): Bounds | undefined {
+	const cx = rect.x + rect.width / 2;
+	const cy = rect.y + rect.height / 2;
+	const containing = allDisplays.find(({ visibleBounds: vb }) => {
+		return (
+			cx >= vb.origin.x &&
+			cx <= vb.origin.x + vb.size.width &&
+			cy >= vb.origin.y &&
+			cy <= vb.origin.y + vb.size.height
+		);
+	});
+	return containing?.visibleBounds ?? fallback;
+}
+
+export function computeCompactOnboardingPlacement(
+	visibleBounds: Bounds | undefined,
+	settingsBounds: TargetRect | null,
+	allDisplays: readonly { visibleBounds: Bounds; primary?: boolean }[] = [],
+): CompactOnboardingPlacement {
+	if (!settingsBounds) {
+		return {
+			bounds: computeCompactOnboardingBounds(visibleBounds),
+			dockSide: "right",
+		};
+	}
+
+	const w = ONBOARDING_COMPACT_SIZE.width;
+	const h = ONBOARDING_COMPACT_SIZE.height;
+	const vb = findDisplayBoundsForRect(
+		settingsBounds,
+		allDisplays,
+		visibleBounds,
+	);
+	const rightX = Math.round(
+		settingsBounds.x + settingsBounds.width + SETTINGS_DOCK_GAP,
+	);
+	const leftX = Math.round(settingsBounds.x - w - SETTINGS_DOCK_GAP);
+	// Anchor relative to the top of System Settings so panel height changes don't jitter Y.
+	const rawY = Math.round(settingsBounds.y + SETTINGS_DOCK_TOP_OFFSET);
+
+	if (!vb) {
+		return {
+			bounds: {
+				origin: { x: rightX, y: rawY },
+				size: { ...ONBOARDING_COMPACT_SIZE },
+			},
+			dockSide: "right",
+		};
+	}
+
+	const margin = SETTINGS_DOCK_GAP;
+	const minX = vb.origin.x + margin;
+	const maxX = Math.max(minX, vb.origin.x + vb.size.width - w - margin);
+	const minY = vb.origin.y + margin;
+	const maxY = Math.max(minY, vb.origin.y + vb.size.height - h - margin);
+
+	let x: number;
+	let dockSide: CompactDockSide;
+	if (rightX <= maxX) {
+		x = rightX;
+		dockSide = "right";
+	} else if (leftX >= minX) {
+		x = leftX;
+		dockSide = "left";
+	} else {
+		const spaceRight =
+			vb.origin.x + vb.size.width - (settingsBounds.x + settingsBounds.width);
+		const spaceLeft = settingsBounds.x - vb.origin.x;
+		if (spaceRight >= spaceLeft) {
+			x = maxX;
+			dockSide = "right";
+		} else {
+			x = minX;
+			dockSide = "left";
+		}
+	}
+
+	const y = Math.min(maxY, Math.max(minY, rawY));
+	return {
+		bounds: {
+			origin: { x, y },
+			size: { ...ONBOARDING_COMPACT_SIZE },
+		},
+		dockSide,
+	};
+}
+
+function stopCompactSettingsWait(): void {
+	if (dockWaitTimer !== null) {
+		clearInterval(dockWaitTimer);
+		dockWaitTimer = null;
+	}
+}
+
+function stopCompactSettingsFollow(): void {
+	stopCompactSettingsWait();
+	if (followTimer !== null) {
+		clearInterval(followTimer);
+		followTimer = null;
+	}
+	lastCompactOrigin = null;
+	compactFollowDetached = false;
+}
+
+function applyCompactPlacement(
+	settingsBounds: TargetRect | null,
+	animated: boolean,
+	win = isAvailable ? Window.get("onboarding") : null,
+): void {
+	if (!win) {
+		return;
+	}
+	const allDisplays = displays();
+	const primary = allDisplays.find((d) => d.primary) ?? allDisplays[0];
+	const placement = computeCompactOnboardingPlacement(
+		primary?.visibleBounds,
+		settingsBounds,
+		allDisplays,
+	);
+	onboardingCompactDockSide.set(placement.dockSide);
+	lastCompactOrigin = { ...placement.bounds.origin };
+	lastCompactMoveAt = Date.now();
+	win.setBounds({
+		...placement.bounds,
+		animated: animated && !reduceMotion(),
+	});
+}
+
+function waitAndDockToSystemSettings(
+	animated: boolean,
+	onReady?: () => void,
+	win = isAvailable ? Window.get("onboarding") : null,
+): void {
+	stopCompactSettingsFollow();
+	compactFollowDetached = false;
+
+	if (platform.os !== "macos") {
+		if (onReady) {
+			onReady();
+			return;
+		}
+		applyCompactPlacement(null, animated, win);
+		return;
+	}
+
+	const immediate = getSystemSettingsBounds();
+	if (immediate) {
+		if (onReady) {
+			onReady();
+			return;
+		}
+		applyCompactPlacement(immediate, animated, win);
+		startCompactSettingsFollow();
+		return;
+	}
+
+	const startedAt = Date.now();
+	let lastSeen: TargetRect | null = null;
+	dockWaitTimer = setInterval(() => {
+		if (!onReady && (!onboardingOpen() || !onboardingCompact())) {
+			stopCompactSettingsWait();
+			return;
+		}
+		const rect = getSystemSettingsBounds();
+		const stabilized =
+			rect !== null &&
+			lastSeen !== null &&
+			Math.abs(rect.x - lastSeen.x) < 2 &&
+			Math.abs(rect.y - lastSeen.y) < 2 &&
+			Math.abs(rect.width - lastSeen.width) < 2;
+		if (rect) {
+			lastSeen = rect;
+		}
+		if (stabilized || Date.now() - startedAt >= SETTINGS_WAIT_TIMEOUT_MS) {
+			stopCompactSettingsWait();
+			if (onReady) {
+				onReady();
+				return;
+			}
+			const targetWin = isAvailable ? Window.get("onboarding") : null;
+			applyCompactPlacement(lastSeen, animated, targetWin);
+			startCompactSettingsFollow();
+		}
+	}, SETTINGS_WAIT_INTERVAL_MS);
+}
+
+function syncCompactWindowToSystemSettings(
+	animated: boolean,
+	win = isAvailable ? Window.get("onboarding") : null,
+): void {
+	if (!win || !onboardingOpen() || !onboardingCompact()) {
+		stopCompactSettingsFollow();
+		return;
+	}
+	if (compactFollowDetached) {
+		return;
+	}
+	const settingsBounds = getSystemSettingsBounds();
+	if (!settingsBounds) {
+		return;
+	}
+
+	// Stop auto-docking once the user manually drags the compact guide elsewhere.
+	if (
+		lastCompactOrigin &&
+		Date.now() - lastCompactMoveAt > SETTINGS_ANIMATION_GRACE_MS
+	) {
+		const currentOrigin = win.state()?.bounds.origin;
+		if (
+			currentOrigin &&
+			(Math.abs(currentOrigin.x - lastCompactOrigin.x) >
+				SETTINGS_DETACH_THRESHOLD ||
+				Math.abs(currentOrigin.y - lastCompactOrigin.y) >
+					SETTINGS_DETACH_THRESHOLD)
+		) {
+			compactFollowDetached = true;
+			return;
+		}
+	}
+
+	const allDisplays = displays();
+	const primary = allDisplays.find((d) => d.primary) ?? allDisplays[0];
+	const placement = computeCompactOnboardingPlacement(
+		primary?.visibleBounds,
+		settingsBounds,
+		allDisplays,
+	);
+	onboardingCompactDockSide.set(placement.dockSide);
+
+	const { x, y } = placement.bounds.origin;
+	if (
+		lastCompactOrigin &&
+		Math.abs(lastCompactOrigin.x - x) < 2 &&
+		Math.abs(lastCompactOrigin.y - y) < 2
+	) {
+		return;
+	}
+
+	lastCompactOrigin = { x, y };
+	lastCompactMoveAt = Date.now();
+	win.setBounds({
+		...placement.bounds,
+		animated: animated && !reduceMotion(),
+	});
+}
+
+function startCompactSettingsFollow(): void {
+	if (platform.os !== "macos" || followTimer !== null) {
+		return;
+	}
+	followTimer = setInterval(() => {
+		syncCompactWindowToSystemSettings(true);
+	}, SETTINGS_FOLLOW_INTERVAL_MS);
+}
+
 function applyOnboardingWindowLayout(
 	compact: boolean,
 	animated = false,
@@ -177,13 +459,17 @@ function applyOnboardingWindowLayout(
 		return;
 	}
 	const shouldAnimate = animated && !reduceMotion();
-	const primary = displays().find((d) => d.primary) ?? displays()[0];
+	const allDisplays = displays();
+	const primary = allDisplays.find((d) => d.primary) ?? allDisplays[0];
 	if (compact) {
-		win.setBounds({
-			...computeCompactOnboardingBounds(primary?.visibleBounds),
-			animated: shouldAnimate,
-		});
+		stopCompactSettingsWait();
+		compactFollowDetached = false;
+		const settingsBounds =
+			platform.os === "macos" ? getSystemSettingsBounds() : null;
+		applyCompactPlacement(settingsBounds, shouldAnimate, win);
+		startCompactSettingsFollow();
 	} else if (primary) {
+		stopCompactSettingsFollow();
 		const vb = primary.visibleBounds;
 		win.setBounds({
 			origin: {
@@ -197,6 +483,8 @@ function applyOnboardingWindowLayout(
 			size: { ...ONBOARDING_FULL_SIZE },
 			animated: shouldAnimate,
 		});
+	} else {
+		stopCompactSettingsFollow();
 	}
 }
 
@@ -211,7 +499,8 @@ function shouldPollAccessibility(): boolean {
 	if (
 		!initialized ||
 		platform.os !== "macos" ||
-		accessibilityStatus() !== "denied"
+		accessibilityStatus() !== "denied" ||
+		onboardingPreviewMode()
 	) {
 		return false;
 	}
@@ -266,7 +555,11 @@ export async function refreshAccessibilityStatus(): Promise<AccessibilityStatus>
 			everGrantedAccessibility.set(true);
 			void writeOnboardingState({ ...storedState, everGranted: true });
 		}
-		if (onboardingOpen() && onboardingStep() === "accessibility") {
+		if (
+			!onboardingPreviewMode() &&
+			onboardingOpen() &&
+			onboardingStep() === "accessibility"
+		) {
 			if (onboardingTrigger() === "first-launch") {
 				batch(() => {
 					onboardingCompact.set(false);
@@ -274,6 +567,7 @@ export async function refreshAccessibilityStatus(): Promise<AccessibilityStatus>
 				});
 				applyOnboardingWindowLayout(false, true);
 			} else {
+				stopCompactSettingsFollow();
 				batch(() => {
 					onboardingCompact.set(false);
 					onboardingOpen.set(false);
@@ -311,7 +605,9 @@ export async function initPermissions(): Promise<void> {
 }
 
 export function presentOnboardingWindow(win: WindowRef): void {
-	applyOnboardingWindowLayout(onboardingCompact(), false, win);
+	if (!(onboardingCompact() && dockWaitTimer !== null)) {
+		applyOnboardingWindowLayout(onboardingCompact(), false, win);
+	}
 	win.focus();
 }
 
@@ -324,6 +620,7 @@ export function openOnboarding(
 	}
 	const win = isAvailable ? Window.get("onboarding") : null;
 	batch(() => {
+		onboardingPreviewMode.set(false);
 		onboardingTrigger.set(trigger);
 		onboardingStep.set("accessibility");
 		onboardingCompact.set(compact);
@@ -336,8 +633,30 @@ export function openOnboarding(
 	}
 }
 
-export function closeOnboarding(): void {
+export function previewOnboarding(
+	view: OnboardingPreviewView = "accessibility",
+): void {
+	if (!appInfo().development) {
+		return;
+	}
+	const win = isAvailable ? Window.get("onboarding") : null;
 	batch(() => {
+		onboardingPreviewMode.set(true);
+		onboardingTrigger.set("first-launch");
+		onboardingStep.set(view === "shortcut" ? "shortcut" : "accessibility");
+		onboardingCompact.set(view === "compact");
+		onboardingOpen.set(true);
+		tccCommandCopied.set(false);
+	});
+	if (win) {
+		presentOnboardingWindow(win);
+	}
+}
+
+export function closeOnboarding(): void {
+	stopCompactSettingsFollow();
+	batch(() => {
+		onboardingPreviewMode.set(false);
 		onboardingOpen.set(false);
 		onboardingCompact.set(false);
 	});
@@ -345,24 +664,40 @@ export function closeOnboarding(): void {
 }
 
 export function skipOnboarding(): void {
+	const preview = onboardingPreviewMode();
 	promptedOnPaste = false;
 	closeOnboarding();
-	void writeOnboardingState({ ...storedState, completed: true });
+	if (!preview) {
+		void writeOnboardingState({ ...storedState, completed: true });
+	}
 }
 
 export function completeOnboarding(): void {
+	const preview = onboardingPreviewMode();
 	closeOnboarding();
-	void writeOnboardingState({ ...storedState, completed: true });
+	if (!preview) {
+		void writeOnboardingState({ ...storedState, completed: true });
+	}
 }
 
 export function openSystemAccessibilityAndCompact(): void {
 	openAccessibilitySettings();
+	if (onboardingPreviewMode()) {
+		onboardingCompact.set(true);
+		waitAndDockToSystemSettings(true);
+		return;
+	}
 	if (!onboardingOpen()) {
-		openOnboarding("settings", true);
+		if (platform.os !== "macos") {
+			return;
+		}
+		waitAndDockToSystemSettings(false, () => {
+			openOnboarding("settings", true);
+		});
 		return;
 	}
 	onboardingCompact.set(true);
-	applyOnboardingWindowLayout(true, true);
+	waitAndDockToSystemSettings(true);
 	startAccessibilityPolling();
 }
 
@@ -404,10 +739,12 @@ export async function copyTccResetCommand(): Promise<void> {
 export function cleanupPermissions(): void {
 	permissionsSessionId += 1;
 	stopAccessibilityPolling();
+	stopCompactSettingsFollow();
 	initialized = false;
 	permissionsSettingsVisible = false;
 	promptedOnPaste = false;
 	batch(() => {
+		onboardingPreviewMode.set(false);
 		onboardingOpen.set(false);
 		onboardingCompact.set(false);
 		pasteFallbackReason.set(null);

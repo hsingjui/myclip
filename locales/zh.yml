@@ -81,9 +81,13 @@ onboarding:
   copyResetCommandA11y: 复制重置命令
   grantTitle: 授权辅助功能
   dragIconToAccessibilityA11y: 拖动 MyClip 应用图标到辅助功能
-  grantDescription: 点击打开设置后，将图标拖入辅助功能列表
+  grantDescription: 允许 MyClip 在选择历史记录后自动粘贴到当前应用
+  stepOpenSettings: 点击下方「打开系统设置」
+  stepDragIcon: 开启 MyClip，未出现则拖入上方图标
   later: 稍后设置
   shortcutTitle: 设置唤起快捷键
+  shortcutDescription: 在任意应用中按下快捷键，快速唤起剪贴板历史
+  shortcutHint: 点击按钮可重新录制，随时可在设置中修改
   recordShortcutA11y: 录制唤起快捷键
   finish: 完成
 
@@ -122,6 +126,7 @@ settings:
     accessibilityDrag: 拖动图标授权
     openAccessibilitySettings: 系统辅助功能列表
     openAccessibilityGuide: 浮动拖动引导
+    previewOnboarding: 预览引导页面
     popupPosition: 弹出位置
     fallbackPosition: 备用位置
     hoverPreview: 鼠标悬停时自动预览
@@ -153,6 +158,9 @@ settings:
     dragIntoListA11y: 按住图标拖入辅助功能列表
     copyResetCommand: 复制重置命令
     copiedResetCommand: 已复制重置命令
+    previewAccessibility: 授权页
+    previewCompact: 浮动小窗
+    previewShortcut: 快捷键
   option:
     appearance:
       system: 跟随系统

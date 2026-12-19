@@ -81,9 +81,13 @@ onboarding:
   copyResetCommandA11y: Copy reset command
   grantTitle: Grant Accessibility
   dragIconToAccessibilityA11y: Drag MyClip app icon to Accessibility
-  grantDescription: Open System Settings, then drag the icon into the Accessibility list
+  grantDescription: Allow MyClip to paste selected clips directly into your active app
+  stepOpenSettings: Click Open System Settings below
+  stepDragIcon: Enable MyClip, or drag the icon above
   later: Later
   shortcutTitle: Set Quick Menu Shortcut
+  shortcutDescription: Press this shortcut anywhere to summon your clipboard history
+  shortcutHint: Click to record a new shortcut — changeable anytime in Settings
   recordShortcutA11y: Record Quick Menu shortcut
   finish: Done
 
@@ -122,6 +126,7 @@ settings:
     accessibilityDrag: Drag icon to grant
     openAccessibilitySettings: System Accessibility list
     openAccessibilityGuide: Floating drag guide
+    previewOnboarding: Preview onboarding
     popupPosition: Popup position
     fallbackPosition: Fallback position
     hoverPreview: Preview on hover
@@ -153,6 +158,9 @@ settings:
     dragIntoListA11y: Press and drag icon into Accessibility list
     copyResetCommand: Copy Reset Command
     copiedResetCommand: Reset Command Copied
+    previewAccessibility: Grant
+    previewCompact: Compact
+    previewShortcut: Shortcut
   option:
     appearance:
       system: Follow System

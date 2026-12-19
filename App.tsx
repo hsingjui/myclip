@@ -243,6 +243,7 @@ function App() {
 					}
 				}}
 				title="MyClip"
+				titleBar={{ style: "hidden", height: 40 }}
 				level={onboardingCompact() ? "floating" : "normal"}
 				defaultSize={ONBOARDING_FULL_SIZE}
 				defaultPosition="center"

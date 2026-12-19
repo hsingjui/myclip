@@ -427,6 +427,20 @@ impl Paste {
         }
     }
 
+    /// Returns the on-screen bounds of the main macOS System Settings window in NSH screen
+    /// coordinates so the compact Accessibility guide can dock beside it. Returns `None` when
+    /// System Settings is not open or on non-macOS platforms.
+    pub fn system_settings_bounds() -> Option<crate::platform::ScreenRect> {
+        #[cfg(target_os = "macos")]
+        {
+            macos::system_settings_window_bounds()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
     /// Initiates a native macOS `NSDraggingSource` file-URL drag of `MyClip.app`
     /// from the current window so the user can drop it directly into System Settings
     /// -> Privacy & Security -> Accessibility. Always dispatches onto the main queue

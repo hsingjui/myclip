@@ -22,6 +22,7 @@ import {
 import {
 	SettingAccessibilityDrag,
 	SettingAccessibilityStatus,
+	SettingOnboardingPreview,
 } from "./settings/PermissionsControls";
 import type { SettingRowDef } from "./settings/schema";
 import {
@@ -39,6 +40,7 @@ function hasSettingKey(
 	| { kind: "clear-history" }
 	| { kind: "accessibility-status" }
 	| { kind: "accessibility-drag" }
+	| { kind: "onboarding-preview" }
 > {
 	return (
 		row.kind !== "action" &&
@@ -46,7 +48,8 @@ function hasSettingKey(
 		row.kind !== "prune-history" &&
 		row.kind !== "clear-history" &&
 		row.kind !== "accessibility-status" &&
-		row.kind !== "accessibility-drag"
+		row.kind !== "accessibility-drag" &&
+		row.kind !== "onboarding-preview"
 	);
 }
 
@@ -154,6 +157,8 @@ export function SettingRow(props: { row: SettingRowDef }) {
 			{kind === "accessibility-status" && <SettingAccessibilityStatus />}
 
 			{kind === "accessibility-drag" && <SettingAccessibilityDrag />}
+
+			{kind === "onboarding-preview" && <SettingOnboardingPreview />}
 
 			{kind === "action" && (
 				<Button

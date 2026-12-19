@@ -5,8 +5,9 @@
 
 use std::{
     cell::RefCell,
+    ffi::c_void,
     path::{Path, PathBuf},
-    thread,
+    ptr, thread,
     time::{Duration, Instant},
 };
 
@@ -31,6 +32,7 @@ use objc2_foundation::{
 };
 
 use crate::capture::SELF_WRITE_FORMAT;
+use crate::platform::ScreenRect;
 
 use super::{
     AccessibilityStatus, ClipboardWritePayload, PasteBackend, PasteError, last_target_pid,
@@ -39,6 +41,14 @@ use super::{
 /// Deep-link URL for macOS System Settings -> Privacy & Security -> Accessibility.
 pub const ACCESSIBILITY_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
+/// Bundle identifier of macOS System Settings (formerly System Preferences).
+const SYSTEM_SETTINGS_BUNDLE_ID: &str = "com.apple.systempreferences";
+
+const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1 << 0;
+const K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
+const K_CF_NUMBER_SINT32_TYPE: isize = 3;
+const MIN_SYSTEM_SETTINGS_WINDOW_SIZE: f64 = 200.0;
 
 /// Drag preview icon dimension in points.
 const DRAG_ICON_SIZE: f64 = 64.0;
@@ -52,9 +62,72 @@ const FOCUS_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// Brief delay between Cmd+V key-down and key-up `CGEvent`s.
 const KEY_EVENT_GAP: Duration = Duration::from_millis(8);
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct CfPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct CfSize {
+    width: f64,
+    height: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct CfRect {
+    origin: CfPoint,
+    size: CfSize,
+}
+
+struct CfOwned(*const c_void);
+
+impl Drop for CfOwned {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `CfOwned` exclusively owns a retained CFTypeRef.
+            unsafe { CFRelease(self.0) };
+        }
+    }
+}
+
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
+    static kAXTrustedCheckOptionPrompt: *const c_void;
     fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    static kCFBooleanTrue: *const c_void;
+    static kCFTypeDictionaryKeyCallBacks: u8;
+    static kCFTypeDictionaryValueCallBacks: u8;
+    fn CFDictionaryCreate(
+        allocator: *const c_void,
+        keys: *const *const c_void,
+        values: *const *const c_void,
+        num_values: isize,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> *const c_void;
+    fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
+    fn CFArrayGetCount(array: *const c_void) -> isize;
+    fn CFArrayGetValueAtIndex(array: *const c_void, idx: isize) -> *const c_void;
+    fn CFNumberGetValue(number: *const c_void, the_type: isize, value_ptr: *mut c_void) -> bool;
+    fn CFRelease(cf: *const c_void);
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    static kCGWindowOwnerPID: *const c_void;
+    static kCGWindowLayer: *const c_void;
+    static kCGWindowBounds: *const c_void;
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
+    fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut CfRect) -> bool;
 }
 
 /// Live macOS paste backend backed by `clipboard-rs`, `NSWorkspace`,
@@ -272,8 +345,37 @@ pub(crate) fn write_payload_macos(payload: &ClipboardWritePayload) -> Result<(),
         .map_err(|err| PasteError::Platform(err.to_string()))
 }
 
+/// Prompts macOS Accessibility trust when currently untrusted so the system
+/// registers this app into the Accessibility list automatically.
+fn prompt_accessibility_if_untrusted() {
+    if is_accessibility_trusted() {
+        return;
+    }
+    // SAFETY: `kAXTrustedCheckOptionPrompt` and `kCFBooleanTrue` are immutable
+    // framework-owned CFTypeRef constants; `options` is owned and released by `CfOwned`.
+    unsafe {
+        let keys = [kAXTrustedCheckOptionPrompt];
+        let values = [kCFBooleanTrue];
+        let raw = CFDictionaryCreate(
+            ptr::null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            1,
+            (&raw const kCFTypeDictionaryKeyCallBacks).cast(),
+            (&raw const kCFTypeDictionaryValueCallBacks).cast(),
+        );
+        if !raw.is_null() {
+            let options = CfOwned(raw);
+            let _ = AXIsProcessTrustedWithOptions(options.0);
+        }
+    }
+}
+
 /// Opens macOS System Settings -> Privacy & Security -> Accessibility.
+/// When Accessibility is not yet granted, also asks macOS to register this app
+/// in the Accessibility list via `AXIsProcessTrustedWithOptions`.
 pub fn open_accessibility_settings() -> Result<(), PasteError> {
+    prompt_accessibility_if_untrusted();
     autoreleasepool(|_| {
         let url_str = NSString::from_str(ACCESSIBILITY_SETTINGS_URL);
         let url = NSURL::URLWithString(&url_str).ok_or_else(|| {
@@ -288,6 +390,103 @@ pub fn open_accessibility_settings() -> Result<(), PasteError> {
             ))
         }
     })
+}
+
+fn cf_dict_i32(dict: *const c_void, key: *const c_void) -> Option<i32> {
+    // SAFETY: `dict` is a valid CFDictionaryRef and `key` is a valid CFStringRef.
+    let val = unsafe { CFDictionaryGetValue(dict, key) };
+    if val.is_null() {
+        return None;
+    }
+    let mut out: i32 = 0;
+    // SAFETY: `val` is a CFNumberRef from `CGWindowListCopyWindowInfo`.
+    let ok = unsafe {
+        CFNumberGetValue(
+            val,
+            K_CF_NUMBER_SINT32_TYPE,
+            (&raw mut out).cast::<c_void>(),
+        )
+    };
+    ok.then_some(out)
+}
+
+/// Returns the on-screen bounds of the main macOS System Settings window in NSH screen
+/// coordinates (top-left of primary display is `(0, 0)`, `y` down, points).
+/// Uses `CGWindowListCopyWindowInfo`, which requires neither Accessibility nor Screen Recording.
+pub fn system_settings_window_bounds() -> Option<ScreenRect> {
+    let pids: Vec<i32> = autoreleasepool(|_| {
+        let bundle_id = NSString::from_str(SYSTEM_SETTINGS_BUNDLE_ID);
+        let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&bundle_id);
+        apps.iter()
+            .filter(|app| !app.isTerminated())
+            .map(|app| app.processIdentifier())
+            .filter(|&pid| pid > 0)
+            .collect()
+    });
+    if pids.is_empty() {
+        return None;
+    }
+
+    // SAFETY: `CGWindowListCopyWindowInfo` returns an owned CFArrayRef (or null).
+    let list_raw = unsafe {
+        CGWindowListCopyWindowInfo(
+            K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
+            0,
+        )
+    };
+    if list_raw.is_null() {
+        return None;
+    }
+    let list = CfOwned(list_raw);
+
+    // SAFETY: `list.0` is a valid CFArrayRef of CFDictionaryRef window entries.
+    let count = unsafe { CFArrayGetCount(list.0) };
+    let mut best: Option<(f64, ScreenRect)> = None;
+
+    for idx in 0..count {
+        // SAFETY: `0 <= idx < count` for valid CFArrayRef `list.0`.
+        let entry = unsafe { CFArrayGetValueAtIndex(list.0, idx) };
+        if entry.is_null() {
+            continue;
+        }
+        let pid = unsafe { cf_dict_i32(entry, kCGWindowOwnerPID) };
+        if !pid.is_some_and(|p| pids.contains(&p)) {
+            continue;
+        }
+        if unsafe { cf_dict_i32(entry, kCGWindowLayer) } != Some(0) {
+            continue;
+        }
+        // SAFETY: `entry` is a valid CFDictionaryRef and `kCGWindowBounds` is a valid key.
+        let bounds_dict = unsafe { CFDictionaryGetValue(entry, kCGWindowBounds) };
+        if bounds_dict.is_null() {
+            continue;
+        }
+        let mut rect = CfRect::default();
+        // SAFETY: `bounds_dict` is a valid dictionary from `kCGWindowBounds`.
+        let ok = unsafe { CGRectMakeWithDictionaryRepresentation(bounds_dict, &raw mut rect) };
+        if !ok
+            || !rect.origin.x.is_finite()
+            || !rect.origin.y.is_finite()
+            || rect.size.width < MIN_SYSTEM_SETTINGS_WINDOW_SIZE
+            || rect.size.height < MIN_SYSTEM_SETTINGS_WINDOW_SIZE
+        {
+            continue;
+        }
+        let area = rect.size.width * rect.size.height;
+        if best.is_none_or(|(best_area, _)| area > best_area) {
+            best = Some((
+                area,
+                ScreenRect {
+                    x: rect.origin.x,
+                    y: rect.origin.y,
+                    width: rect.size.width,
+                    height: rect.size.height,
+                },
+            ));
+        }
+    }
+
+    best.map(|(_, rect)| rect)
 }
 
 /// Walks `path` and its ancestors to find the enclosing `.app` bundle directory, if any.

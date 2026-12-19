@@ -111,6 +111,27 @@ export function openAccessibilitySettings(): void {
 	}
 }
 
+export function getSystemSettingsBounds(): TargetRect | null {
+	try {
+		const paste = Paste as typeof Paste & {
+			systemSettingsBounds?: () => TargetRect | null;
+		};
+		const rect = paste.systemSettingsBounds?.() ?? null;
+		if (
+			rect &&
+			Number.isFinite(rect.x) &&
+			Number.isFinite(rect.y) &&
+			rect.width > 0 &&
+			rect.height > 0
+		) {
+			return rect;
+		}
+	} catch {
+		// Ignore when native Paste module is unavailable in tests.
+	}
+	return null;
+}
+
 export function beginAppIconDrag(): void {
 	try {
 		Paste.beginAppIconDrag();

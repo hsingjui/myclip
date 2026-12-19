@@ -6,6 +6,8 @@ import {
 	accessibilityStatus,
 	accessibilityStatusLabel,
 	copyTccResetCommand,
+	type OnboardingPreviewView,
+	previewOnboarding,
 	stalePermissionHintVisible,
 	tccCommandCopied,
 	triggerAppIconDrag,
@@ -116,5 +118,55 @@ export function SettingAccessibilityDrag() {
 				{t("settings.action.dragIntoList")}
 			</Text>
 		</Button>
+	);
+}
+
+const PREVIEW_VIEWS: readonly {
+	view: OnboardingPreviewView;
+	testID: string;
+	labelKey:
+		| "settings.action.previewAccessibility"
+		| "settings.action.previewCompact"
+		| "settings.action.previewShortcut";
+}[] = [
+	{
+		view: "accessibility",
+		testID: "settings-preview-onboarding-accessibility",
+		labelKey: "settings.action.previewAccessibility",
+	},
+	{
+		view: "compact",
+		testID: "settings-preview-onboarding-compact",
+		labelKey: "settings.action.previewCompact",
+	},
+	{
+		view: "shortcut",
+		testID: "settings-preview-onboarding-shortcut",
+		labelKey: "settings.action.previewShortcut",
+	},
+];
+
+export function SettingOnboardingPreview() {
+	return (
+		<View class="flex-row items-center gap-2">
+			<Each of={PREVIEW_VIEWS} key="view">
+				{(item) => (
+					<Button
+						testID={item().testID}
+						accessibilityLabel={t(item().labelKey)}
+						onPress={() => previewOnboarding(item().view)}
+						class="h-8 items-center justify-center rounded-[8px] border border-border/80 bg-card px-3 transition-all duration-150 hover:border-border hover:bg-secondary/50 active:scale-[0.97] motion-reduce:active:scale-100"
+						style={{
+							...easeStyle(),
+							boxShadow: controlPalette().controlShadow,
+						}}
+					>
+						<Text class="-translate-y-[0.5px] text-[13px] leading-5 font-medium text-muted-foreground">
+							{t(item().labelKey)}
+						</Text>
+					</Button>
+				)}
+			</Each>
+		</View>
 	);
 }
