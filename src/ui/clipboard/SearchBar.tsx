@@ -6,7 +6,6 @@ import {
 	linkedSignal,
 	platform,
 	reduceMotion,
-	signal,
 	Text,
 	token,
 	View,
@@ -42,16 +41,18 @@ const SEARCH_BAR_ENTER_SCALE = 0.95;
 const WINDOWS_SEARCH_BEFORE_LIMIT = 14;
 const SEARCH_CARET_BLINK_MS = 530;
 
-function WindowsSearchField() {
-	const caretVisible = signal(true);
-	let blinkTimer: ReturnType<typeof setInterval> | null = null;
+function shouldBlinkSearchCaret(): boolean {
+	// Typing or moving the caret restarts the blink.
+	searchQuery();
+	searchCursor();
+	return pickerVisible() && searchActive() && !reduceMotion();
+}
 
-	const clearBlinkTimer = () => {
-		if (blinkTimer !== null) {
-			clearInterval(blinkTimer);
-			blinkTimer = null;
-		}
-	};
+function WindowsSearchField() {
+	const caretVisible = linkedSignal(() => {
+		shouldBlinkSearchCaret();
+		return true;
+	});
 
 	const parts = computed(() => {
 		const chars = Array.from(searchQuery());
@@ -66,23 +67,13 @@ function WindowsSearchField() {
 	});
 
 	effect(() => {
-		const active = pickerVisible() && searchActive();
-		searchQuery();
-		searchCursor();
-		const reduced = reduceMotion();
-
-		clearBlinkTimer();
-		caretVisible.set(true);
-		if (!active || reduced) {
+		if (!shouldBlinkSearchCaret()) {
 			return;
 		}
-		blinkTimer = setInterval(() => {
+		const timer = setInterval(() => {
 			caretVisible.update((v) => !v);
 		}, SEARCH_CARET_BLINK_MS);
-	});
-
-	cleanup(() => {
-		clearBlinkTimer();
+		return () => clearInterval(timer);
 	});
 
 	return (
