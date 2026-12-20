@@ -57,21 +57,21 @@ MyClip 在后台安静常驻，自动记录本地剪贴板历史；按下全局�
 
 ## 快捷键
 
-| 操作                                         | macOS                                                                 | Windows                                                                  |
-| -------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| 唤起快捷菜单 / 已打开时循环切换分类（可自定义） | <kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>V</kbd>                            | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd>                        |
-| 上下移动选中项                               | <kbd>↑</kbd> / <kbd>↓</kbd>                                           | <kbd>↑</kbd> / <kbd>↓</kbd>                                              |
-| 进入预览 / 返回上一级（浏览态）               | <kbd>→</kbd> / <kbd>←</kbd>                                           | <kbd>→</kbd> / <kbd>←</kbd>                                              |
-| 翻页（下一页 / 上一页）                      | <kbd>Tab</kbd> / <kbd>⇧</kbd> + <kbd>Tab</kbd>                        | <kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd>                       |
+| 操作                                                     | macOS                                                                 | Windows                                                                  |
+| -------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| 唤起快捷菜单 / 已打开时循环切换分类（可自定义）          | <kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>V</kbd>                            | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd>                        |
+| 上下移动选中项                                           | <kbd>↑</kbd> / <kbd>↓</kbd>                                           | <kbd>↑</kbd> / <kbd>↓</kbd>                                              |
+| 进入预览 / 返回上一级（浏览态）                          | <kbd>→</kbd> / <kbd>←</kbd>                                           | <kbd>→</kbd> / <kbd>←</kbd>                                              |
+| 翻页（下一页 / 上一页）                                  | <kbd>Tab</kbd> / <kbd>⇧</kbd> + <kbd>Tab</kbd>                        | <kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd>                       |
 | 粘贴或复制选中项（二级预览仅有一项时，使用处理后的内容） | <kbd>Enter</kbd>                                                      | <kbd>Enter</kbd>                                                         |
-| 切换纯文本 / 原格式粘贴                      | <kbd>⇧</kbd> + <kbd>Enter</kbd>                                       | <kbd>Shift</kbd> + <kbd>Enter</kbd>                                      |
-| 快速执行当页第 1–10 项                       | <kbd>1</kbd>–<kbd>0</kbd> 或 <kbd>⌘</kbd> + <kbd>1</kbd>–<kbd>0</kbd> | <kbd>1</kbd>–<kbd>0</kbd> 或 <kbd>Ctrl</kbd> + <kbd>1</kbd>–<kbd>0</kbd> |
-| 仅定位当页第 1–10 项                         | <kbd>⌥</kbd> + <kbd>1</kbd>–<kbd>0</kbd>                              | <kbd>Alt</kbd> + <kbd>1</kbd>–<kbd>0</kbd>                               |
-| 仅复制到剪贴板                               | <kbd>⌘</kbd> + <kbd>C</kbd>                                           | <kbd>Ctrl</kbd> + <kbd>C</kbd>                                           |
-| 收藏 / 取消收藏                              | <kbd>⌘</kbd> + <kbd>P</kbd>                                           | <kbd>Ctrl</kbd> + <kbd>P</kbd>                                           |
-| 预览 / 删除选中项（浏览态）                  | <kbd>Space</kbd> / <kbd>Delete</kbd>                                  | <kbd>Space</kbd> / <kbd>Delete</kbd>                                     |
-| 即时搜索                                     | 直接键入字符或 <kbd>⌘</kbd> + <kbd>F</kbd>                            | 直接键入字符或 <kbd>Ctrl</kbd> + <kbd>F</kbd>                            |
-| 清空搜索 / 关闭窗口                          | <kbd>Esc</kbd>                                                        | <kbd>Esc</kbd>                                                           |
+| 切换纯文本 / 原格式粘贴                                  | <kbd>⇧</kbd> + <kbd>Enter</kbd>                                       | <kbd>Shift</kbd> + <kbd>Enter</kbd>                                      |
+| 快速执行当页第 1–10 项                                   | <kbd>1</kbd>–<kbd>0</kbd> 或 <kbd>⌘</kbd> + <kbd>1</kbd>–<kbd>0</kbd> | <kbd>1</kbd>–<kbd>0</kbd> 或 <kbd>Ctrl</kbd> + <kbd>1</kbd>–<kbd>0</kbd> |
+| 仅定位当页第 1–10 项                                     | <kbd>⌥</kbd> + <kbd>1</kbd>–<kbd>0</kbd>                              | <kbd>Alt</kbd> + <kbd>1</kbd>–<kbd>0</kbd>                               |
+| 仅复制到剪贴板                                           | <kbd>⌘</kbd> + <kbd>C</kbd>                                           | <kbd>Ctrl</kbd> + <kbd>C</kbd>                                           |
+| 收藏 / 取消收藏                                          | <kbd>⌘</kbd> + <kbd>P</kbd>                                           | <kbd>Ctrl</kbd> + <kbd>P</kbd>                                           |
+| 预览 / 删除选中项（浏览态）                              | <kbd>Space</kbd> / <kbd>Delete</kbd>                                  | <kbd>Space</kbd> / <kbd>Delete</kbd>                                     |
+| 即时搜索                                                 | 直接键入字符或 <kbd>⌘</kbd> + <kbd>F</kbd>                            | 直接键入字符或 <kbd>Ctrl</kbd> + <kbd>F</kbd>                            |
+| 清空搜索 / 关闭窗口                                      | <kbd>Esc</kbd>                                                        | <kbd>Esc</kbd>                                                           |
 
 ## 技术架构
 

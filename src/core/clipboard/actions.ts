@@ -86,9 +86,7 @@ function buildRowContextMenuActions(
 	actions.push(
 		{
 			id: "pin",
-			label: item.pinned
-				? t("clipboard.menu.unpin")
-				: t("clipboard.menu.pin"),
+			label: item.pinned ? t("clipboard.menu.unpin") : t("clipboard.menu.pin"),
 			separatorBefore: true,
 			run: () => void togglePinClip(item),
 		},
@@ -147,7 +145,9 @@ export function openRowContextMenu(
 				}
 				const selectedId = current.actions[rowContextMenuIndex()]?.id;
 				batch(() => {
-					rowContextMenuIndex.set(nextActions.findIndex((a) => a.id === selectedId));
+					rowContextMenuIndex.set(
+						nextActions.findIndex((a) => a.id === selectedId),
+					);
 					rowContextMenu.set({ ...current, actions: nextActions });
 				});
 			})

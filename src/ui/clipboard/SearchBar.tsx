@@ -126,7 +126,7 @@ function WindowsSearchField() {
 }
 
 export function FloatingSearchBar() {
-	const surface = computed(() => {
+	const searchSurface = computed(() => {
 		const surface = quickMenuSurface();
 		// Blur the list beneath this overlay, not the desktop behind the window.
 		const backdropFilter = surface.windowsBackdrop
@@ -298,9 +298,9 @@ export function FloatingSearchBar() {
 			<If when={rendered()}>
 				<View
 					testID="picker-search-bar"
-					macos={{ backdrop: surface().macosBackdrop }}
+					macos={{ backdrop: searchSurface().macosBackdrop }}
 					class="w-[172px] flex-row items-center gap-[8px] rounded-[10px] border border-border px-[11px]"
-					style={surface().style}
+					style={searchSurface().style}
 				>
 					<Reicon
 						name="search"

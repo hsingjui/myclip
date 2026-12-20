@@ -57,21 +57,21 @@ Download the latest release (or daily Nightly build) from [GitHub Releases](http
 
 ## Keyboard Shortcuts
 
-| Action                                                | macOS                                                                 | Windows                                                                  |
-| ----------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Open quick menu / cycle category when open (customizable) | <kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>V</kbd>                            | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd>                        |
-| Move selection up / down                              | <kbd>↑</kbd> / <kbd>↓</kbd>                                           | <kbd>↑</kbd> / <kbd>↓</kbd>                                              |
-| Enter preview / go back one level (browse mode)        | <kbd>→</kbd> / <kbd>←</kbd>                                           | <kbd>→</kbd> / <kbd>←</kbd>                                              |
-| Next / previous page                                  | <kbd>Tab</kbd> / <kbd>⇧</kbd> + <kbd>Tab</kbd>                        | <kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd>                       |
+| Action                                                                                                  | macOS                                                                 | Windows                                                                  |
+| ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Open quick menu / cycle category when open (customizable)                                               | <kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>V</kbd>                            | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd>                        |
+| Move selection up / down                                                                                | <kbd>↑</kbd> / <kbd>↓</kbd>                                           | <kbd>↑</kbd> / <kbd>↓</kbd>                                              |
+| Enter preview / go back one level (browse mode)                                                         | <kbd>→</kbd> / <kbd>←</kbd>                                           | <kbd>→</kbd> / <kbd>←</kbd>                                              |
+| Next / previous page                                                                                    | <kbd>Tab</kbd> / <kbd>⇧</kbd> + <kbd>Tab</kbd>                        | <kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd>                       |
 | Paste or copy the selected item (the processed result if it is the only one in the open detail preview) | <kbd>Enter</kbd>                                                      | <kbd>Enter</kbd>                                                         |
-| Toggle plain-text / original-format paste             | <kbd>⇧</kbd> + <kbd>Enter</kbd>                                       | <kbd>Shift</kbd> + <kbd>Enter</kbd>                                      |
-| Quick-activate item 1–10 on current page              | <kbd>1</kbd>–<kbd>0</kbd> or <kbd>⌘</kbd> + <kbd>1</kbd>–<kbd>0</kbd> | <kbd>1</kbd>–<kbd>0</kbd> or <kbd>Ctrl</kbd> + <kbd>1</kbd>–<kbd>0</kbd> |
-| Focus item 1–10 without pasting                       | <kbd>⌥</kbd> + <kbd>1</kbd>–<kbd>0</kbd>                              | <kbd>Alt</kbd> + <kbd>1</kbd>–<kbd>0</kbd>                               |
-| Copy selected item only                               | <kbd>⌘</kbd> + <kbd>C</kbd>                                           | <kbd>Ctrl</kbd> + <kbd>C</kbd>                                           |
-| Pin / unpin selected item                             | <kbd>⌘</kbd> + <kbd>P</kbd>                                           | <kbd>Ctrl</kbd> + <kbd>P</kbd>                                           |
-| Preview / delete selected item (browse mode)          | <kbd>Space</kbd> / <kbd>Delete</kbd>                                  | <kbd>Space</kbd> / <kbd>Delete</kbd>                                     |
-| Live search                                           | Start typing or <kbd>⌘</kbd> + <kbd>F</kbd>                           | Start typing or <kbd>Ctrl</kbd> + <kbd>F</kbd>                           |
-| Clear search / close menu                             | <kbd>Esc</kbd>                                                        | <kbd>Esc</kbd>                                                           |
+| Toggle plain-text / original-format paste                                                               | <kbd>⇧</kbd> + <kbd>Enter</kbd>                                       | <kbd>Shift</kbd> + <kbd>Enter</kbd>                                      |
+| Quick-activate item 1–10 on current page                                                                | <kbd>1</kbd>–<kbd>0</kbd> or <kbd>⌘</kbd> + <kbd>1</kbd>–<kbd>0</kbd> | <kbd>1</kbd>–<kbd>0</kbd> or <kbd>Ctrl</kbd> + <kbd>1</kbd>–<kbd>0</kbd> |
+| Focus item 1–10 without pasting                                                                         | <kbd>⌥</kbd> + <kbd>1</kbd>–<kbd>0</kbd>                              | <kbd>Alt</kbd> + <kbd>1</kbd>–<kbd>0</kbd>                               |
+| Copy selected item only                                                                                 | <kbd>⌘</kbd> + <kbd>C</kbd>                                           | <kbd>Ctrl</kbd> + <kbd>C</kbd>                                           |
+| Pin / unpin selected item                                                                               | <kbd>⌘</kbd> + <kbd>P</kbd>                                           | <kbd>Ctrl</kbd> + <kbd>P</kbd>                                           |
+| Preview / delete selected item (browse mode)                                                            | <kbd>Space</kbd> / <kbd>Delete</kbd>                                  | <kbd>Space</kbd> / <kbd>Delete</kbd>                                     |
+| Live search                                                                                             | Start typing or <kbd>⌘</kbd> + <kbd>F</kbd>                           | Start typing or <kbd>Ctrl</kbd> + <kbd>F</kbd>                           |
+| Clear search / close menu                                                                               | <kbd>Esc</kbd>                                                        | <kbd>Esc</kbd>                                                           |
 
 ## Architecture
 

@@ -170,9 +170,7 @@ function parseDateString(trimmed: string): Date | null {
 
 	if (tz) {
 		const normalizedTz =
-			tz === "Z" || tz.includes(":")
-				? tz
-				: `${tz.slice(0, 3)}:${tz.slice(3)}`;
+			tz === "Z" || tz.includes(":") ? tz : `${tz.slice(0, 3)}:${tz.slice(3)}`;
 		const iso = `${pad(year, 4)}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:${pad(second)}.${pad(millis, 3)}${normalizedTz}`;
 		const parsed = new Date(iso);
 		return Number.isNaN(parsed.getTime()) ? null : parsed;

@@ -275,10 +275,6 @@ function SmartDetailHeader(props: {
 		props.smart.preview?.type === "code"
 			? props.smart.preview.primaryAction
 			: null;
-	const actionLabel = () =>
-		settingsValues().quickMenuDefaultAction === "copy-only"
-			? t("preview.copy")
-			: t("preview.paste");
 
 	return (
 		<View class="h-[36px] shrink-0 flex-row items-center justify-between gap-[8px] px-[12px] pt-[8px] pb-[4px]">
@@ -322,7 +318,9 @@ function SmartDetailHeader(props: {
 						style={easeStyle()}
 					>
 						<Text class="text-[12px] leading-[16px] font-medium text-primary">
-							{actionLabel()}
+							{settingsValues().quickMenuDefaultAction === "copy-only"
+								? t("preview.copy")
+								: t("preview.paste")}
 						</Text>
 					</View>
 				)}
@@ -391,6 +389,14 @@ function RawTextScroll(props: { detail: ClipPreview }) {
 
 function TextPreviewBody(props: { detail: ClipPreview }) {
 	const smart = () => resolveClipPreviewSmartContent(props.detail);
+	const previewRows = () => {
+		const preview = smart()?.preview;
+		return preview?.type === "kv" ? preview.rows : [];
+	};
+	const previewCode = () => {
+		const preview = smart()?.preview;
+		return preview?.type === "code" ? preview.content : "";
+	};
 	const detailOpen = () => previewSmartOpen() && smart()?.preview != null;
 	const pageMotion = createMotion();
 	let lastDetailId = props.detail.id;
@@ -453,14 +459,7 @@ function TextPreviewBody(props: { detail: ClipPreview }) {
 									testID="preview-smart-kv"
 									contentClass="gap-[4px] px-[8px] pt-[4px] pb-[4px]"
 								>
-									<Each
-										of={
-											resolved().preview?.type === "kv"
-												? resolved().preview.rows
-												: []
-										}
-										key={(row) => row.id}
-									>
+									<Each of={previewRows()} key={(row) => row.id}>
 										{(row) => <SmartKvRowView row={row()} />}
 									</Each>
 								</PreviewScroll>
@@ -474,9 +473,7 @@ function TextPreviewBody(props: { detail: ClipPreview }) {
 									testID="preview-smart-code"
 									class="font-mono text-[13px] leading-[20px] font-normal text-foreground"
 								>
-									{resolved().preview?.type === "code"
-										? resolved().preview.content
-										: ""}
+									{previewCode()}
 								</Text>
 							</PreviewScroll>
 						</If>

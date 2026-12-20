@@ -315,7 +315,9 @@ pub(crate) fn exec_get_preview(
                 }
                 _ => {
                     let full_text = match raw_row {
-                        Some((Some(bytes), _)) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+                        Some((Some(bytes), _)) => {
+                            Some(String::from_utf8_lossy(&bytes).into_owned())
+                        }
                         Some((None, Some(rel))) => fs::read(data_dir.join(rel))
                             .ok()
                             .map(|b| String::from_utf8_lossy(&b).into_owned()),

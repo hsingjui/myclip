@@ -464,9 +464,7 @@ impl Paste {
             html: None,
             rtf: None,
         };
-        dispatch_copy_payload(payload)
-            .await
-            .map_err(JsError::from)
+        dispatch_copy_payload(payload).await.map_err(JsError::from)
     }
 
     /// Checks on-disk existence for the referenced paths of one or more `files` clips
