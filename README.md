@@ -15,7 +15,7 @@
   <a href="https://github.com/hsingjui/myclip/releases"><img src="https://img.shields.io/github/v/release/hsingjui/myclip?style=flat-square&label=Release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-4B5563?style=flat-square" alt="Platform: macOS | Windows">
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024-3776AB?style=flat-square" alt="Rust 2024 edition"></a>
-  <a href="https://nsh.dev/"><img src="https://img.shields.io/badge/nsh-0.10.0-3776AB?style=flat-square" alt="nsh 0.10.0"></a>
+  <a href="https://nsh.dev/"><img src="https://img.shields.io/badge/nsh-0.10.1-3776AB?style=flat-square" alt="nsh 0.10.1"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-4B5563?style=flat-square" alt="Apache-2.0 License"></a>
 </p>
 
@@ -89,7 +89,7 @@ UI, state management, and desktop workflows live in TypeScript and TSX. The Rust
 
 ## Development
 
-Requires a stable Rust toolchain, Node.js 22+, `pnpm`, and the [NSH CLI](https://nsh.dev/) (`0.10.0`).
+Requires a stable Rust toolchain, Node.js 22+, `pnpm`, and the [NSH CLI](https://nsh.dev/) (`0.10.1`).
 
 | Command              | Purpose                                                         |
 | -------------------- | --------------------------------------------------------------- |

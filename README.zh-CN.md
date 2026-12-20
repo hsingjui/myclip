@@ -15,7 +15,7 @@
   <a href="https://github.com/hsingjui/myclip/releases"><img src="https://img.shields.io/github/v/release/hsingjui/myclip?style=flat-square&label=Release" alt="最新版本"></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-4B5563?style=flat-square" alt="支持平台：macOS | Windows">
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024-3776AB?style=flat-square" alt="Rust 2024 edition"></a>
-  <a href="https://nsh.dev/"><img src="https://img.shields.io/badge/nsh-0.10.0-3776AB?style=flat-square" alt="nsh 0.10.0"></a>
+  <a href="https://nsh.dev/"><img src="https://img.shields.io/badge/nsh-0.10.1-3776AB?style=flat-square" alt="nsh 0.10.1"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-4B5563?style=flat-square" alt="Apache-2.0 开源许可证"></a>
 </p>
 
@@ -89,7 +89,7 @@ UI、状态管理与桌面交互优先由 TypeScript + TSX 实现；Rust `nshm`�
 
 ## 本地开发
 
-环境要求：Rust（stable）、Node.js 22+、`pnpm`、[NSH CLI](https://nsh.dev/)（`0.10.0`）。
+环境要求：Rust（stable）、Node.js 22+、`pnpm`、[NSH CLI](https://nsh.dev/)（`0.10.1`）。
 
 | 命令                 | 用途                                                     |
 | -------------------- | -------------------------------------------------------- |

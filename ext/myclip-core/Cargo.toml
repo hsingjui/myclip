@@ -17,7 +17,7 @@ image = { version = "0.25", default-features = false, features = [
 ] }
 log = "0.4"
 memchr = "2"
-nsh-core = "0.10.0"
+nsh-core = "0.10.1"
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde_json = "1"
