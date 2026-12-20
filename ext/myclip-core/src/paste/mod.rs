@@ -59,7 +59,8 @@ pub(crate) fn set_paste_target(target: Option<PasteTarget>) {
 pub fn set_target_pid(pid: Option<i32>) {
     set_paste_target(pid.filter(|&pid| pid > 0).map(|pid| PasteTarget {
         pid: Some(pid),
-        ..Default::default()
+        #[cfg(target_os = "macos")]
+        focused_element: None,
     }));
 }
 
