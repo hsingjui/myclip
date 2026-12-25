@@ -463,6 +463,11 @@ export function getSettingsPageSections(
 							},
 							{
 								kind: "switch",
+								key: "storagePrivacyFilter",
+								label: t("settings.row.privacyFilter"),
+							},
+							{
+								kind: "switch",
 								key: "storageSaveImages",
 								label: t("settings.row.saveImages"),
 							},

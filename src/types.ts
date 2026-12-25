@@ -54,6 +54,7 @@ export interface CaptureOptions {
 	saveImages: boolean;
 	saveFiles: boolean;
 	autoDeduplicate: boolean;
+	privacyFilter: boolean;
 }
 
 export interface StoreUsage {

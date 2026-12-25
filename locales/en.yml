@@ -165,6 +165,7 @@ settings:
     trimWhitespace: Trim surrounding whitespace
     stripTrackingParams: Strip link tracking parameters
     autoDeduplicate: Merge duplicate clips
+    privacyFilter: Filter private content
     saveImages: Save images
     maxImageBytes: Max size per image
     saveFiles: Save files

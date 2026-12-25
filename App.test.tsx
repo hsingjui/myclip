@@ -132,6 +132,7 @@ function createStoreStub(initialItems: ClipItem[]) {
 		saveImages: boolean;
 		saveFiles: boolean;
 		autoDeduplicate: boolean;
+		privacyFilter: boolean;
 	}> = [];
 	const pasteOptionCalls: Array<{
 		moveToTop: boolean;
@@ -196,6 +197,7 @@ function createStoreStub(initialItems: ClipItem[]) {
 				saveImages: boolean;
 				saveFiles: boolean;
 				autoDeduplicate: boolean;
+				privacyFilter: boolean;
 			}) => {
 				captureOptionCalls.push(opts);
 			},
@@ -1293,6 +1295,7 @@ describe("settings pages & runtime wiring", () => {
 			saveImages: false,
 			saveFiles: true,
 			autoDeduplicate: true,
+			privacyFilter: true,
 		});
 		expect(stub.pasteOptionCalls.at(-1)).toEqual({
 			moveToTop: true,

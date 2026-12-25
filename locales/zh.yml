@@ -165,6 +165,7 @@ settings:
     trimWhitespace: 去除首尾空白字符
     stripTrackingParams: 清理链接追踪参数
     autoDeduplicate: 自动合并重复记录
+    privacyFilter: 过滤隐私内容
     saveImages: 记录图片
     maxImageBytes: 单张图片上限
     saveFiles: 记录文件

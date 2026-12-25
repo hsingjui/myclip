@@ -45,6 +45,7 @@ export interface SettingsValues {
 
 	// 存储与记录
 	listAutoDeduplicate: boolean;
+	storagePrivacyFilter: boolean;
 	storageRetentionDays: string;
 	storageMaxItems: string;
 	storageMaxBytes: string;
@@ -81,6 +82,7 @@ export const DEFAULT_SETTINGS: SettingsValues = {
 
 	// 存储与记录（默认值对齐 docs/technical-design.md §2.5 / §5）
 	listAutoDeduplicate: true,
+	storagePrivacyFilter: true,
 	storageRetentionDays: String(DEFAULT_STORE_LIMITS.maxAgeDays),
 	storageMaxItems: String(DEFAULT_STORE_LIMITS.maxCount),
 	storageMaxBytes: String(DEFAULT_STORE_LIMITS.maxBytes),
@@ -100,6 +102,7 @@ const STORAGE_LIMIT_KEYS = new Set<SettingKey>([
 
 const CAPTURE_OPTION_KEYS = new Set<SettingKey>([
 	"listAutoDeduplicate",
+	"storagePrivacyFilter",
 	"storageSaveImages",
 	"storageSaveFiles",
 ]);
@@ -144,6 +147,7 @@ export function syncCaptureOptions(
 			saveImages: values.storageSaveImages,
 			saveFiles: values.storageSaveFiles,
 			autoDeduplicate: values.listAutoDeduplicate,
+			privacyFilter: values.storagePrivacyFilter,
 		});
 		return true;
 	} catch (error) {
