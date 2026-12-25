@@ -114,7 +114,7 @@ impl Store {
         store.set_limits(opts).await.map_err(JsError::from)
     }
 
-    /// Updates clipboard capture preferences (`saveImages`, `saveFiles`, `autoDeduplicate`).
+    /// Updates clipboard capture preferences (`saveImages`, `saveFiles`, `autoDeduplicate`, `privacyFilter`).
     pub fn set_capture_options(opts: CaptureOptions) -> Result<(), JsError> {
         let store = global_store()?;
         store.set_capture_options(opts);

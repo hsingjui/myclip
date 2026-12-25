@@ -1202,6 +1202,7 @@ async fn capture_options_persist_control_dedup_and_touch_emits_touch_reason() {
             save_images: false,
             save_files: false,
             auto_deduplicate: false,
+            privacy_filter: false,
         });
 
         let UpsertOutcome::Inserted(id1) = engine
@@ -1239,6 +1240,7 @@ async fn capture_options_persist_control_dedup_and_touch_emits_touch_reason() {
             save_images: false,
             save_files: false,
             auto_deduplicate: false,
+            privacy_filter: false,
         }
     );
     assert!(reopened.get_clip(clip_id).await.unwrap().is_some());
@@ -1630,6 +1632,7 @@ async fn prune_with_options_respects_keep_pinned_and_image_size_limit_and_cleans
         save_images: false,
         save_files: true,
         auto_deduplicate: true,
+        privacy_filter: true,
     });
     // Temporarily raise max_count so pinned_big_img would only be pruned if image limit ran.
     engine
@@ -1655,6 +1658,7 @@ async fn prune_with_options_respects_keep_pinned_and_image_size_limit_and_cleans
         save_images: true,
         save_files: true,
         auto_deduplicate: true,
+        privacy_filter: true,
     });
     let img_res = engine
         .prune_with_options(PruneOptions { keep_pinned: false }, Some(now))

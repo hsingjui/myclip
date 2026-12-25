@@ -183,8 +183,19 @@ pub fn should_skip_can_include_history(raw: Option<&[u8]>) -> bool {
     }
 }
 
-fn has_skip_marker(source: &dyn ClipboardSource) -> bool {
+fn is_self_write(formats: &[String], source: &dyn ClipboardSource) -> bool {
+    formats
+        .iter()
+        .any(|fmt| fmt.eq_ignore_ascii_case(SELF_WRITE_FORMAT))
+        || (formats.is_empty() && source.has(ContentFormat::Other(SELF_WRITE_FORMAT.to_owned())))
+}
+
+fn has_skip_marker(source: &dyn ClipboardSource, privacy_filter: bool) -> bool {
     let formats = source.available_formats();
+    if !privacy_filter {
+        return is_self_write(&formats, source);
+    }
+
     if should_skip_formats(&formats) {
         return true;
     }
@@ -220,12 +231,12 @@ pub fn capture_once(
         return Ok(CaptureOutcome::SkippedPaused);
     }
 
-    if has_skip_marker(source) {
+    let capture_opts = store.capture_options();
+    if has_skip_marker(source, capture_opts.privacy_filter) {
         return Ok(CaptureOutcome::SkippedMarker);
     }
 
     let source_app = source.source_app();
-    let capture_opts = store.capture_options();
 
     // Priority: files > image > rich > text
     if source.has(ContentFormat::Files)

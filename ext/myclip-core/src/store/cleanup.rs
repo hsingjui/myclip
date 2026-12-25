@@ -100,6 +100,10 @@ pub(crate) fn load_persisted_capture_options(data_dir: &Path) -> CaptureOptions 
             .get("autoDeduplicate")
             .and_then(|v| v.as_bool())
             .unwrap_or(defaults.auto_deduplicate),
+        privacy_filter: val
+            .get("privacyFilter")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.privacy_filter),
     }
 }
 
@@ -112,6 +116,7 @@ pub(crate) fn save_persisted_capture_options(
         "saveImages": opts.save_images,
         "saveFiles": opts.save_files,
         "autoDeduplicate": opts.auto_deduplicate,
+        "privacyFilter": opts.privacy_filter,
     });
     let bytes =
         serde_json::to_vec(&payload).map_err(|err| StoreError::InvalidData(err.to_string()))?;

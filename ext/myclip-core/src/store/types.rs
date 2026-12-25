@@ -167,6 +167,8 @@ pub struct CaptureOptions {
     pub save_files: bool,
     /// Whether identical clips are merged by bumping the existing entry instead of inserting duplicates.
     pub auto_deduplicate: bool,
+    /// Whether clips marked concealed, transient, or excluded from clipboard history are skipped.
+    pub privacy_filter: bool,
 }
 
 impl Default for CaptureOptions {
@@ -175,6 +177,7 @@ impl Default for CaptureOptions {
             save_images: true,
             save_files: true,
             auto_deduplicate: true,
+            privacy_filter: true,
         }
     }
 }

@@ -261,7 +261,7 @@ impl StoreEngine {
             .unwrap_or_default()
     }
 
-    /// Updates and persists clipboard capture preferences (`saveImages`, `saveFiles`, `autoDeduplicate`).
+    /// Updates and persists clipboard capture preferences (`saveImages`, `saveFiles`, `autoDeduplicate`, `privacyFilter`).
     pub fn set_capture_options(&self, opts: CaptureOptions) {
         if let Ok(mut guard) = self.capture_options.lock() {
             *guard = opts.clone();
